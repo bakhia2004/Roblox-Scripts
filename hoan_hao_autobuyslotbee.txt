@@ -2,88 +2,387 @@ local Players = game:GetService("Players")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
-local GuiService = game:GetService("GuiService")
 local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
 
 local player = Players.LocalPlayer
-local CONFIG_FILE_NAME = "AutoHiveSlot_Config.json"
-local COOLDOWN_SECONDS = 30 * 60 -- 30 phút = 1800 giây
+local CONFIG_FILE_NAME = "AutoHiveSlot_Config_v6.json"
 local SHOP_POS = CFrame.new(-17, 176, -140)
 local TARGET_ITEM_KEYWORD = "hive slot"
 
--- HÀM LƯU & ĐỌC DỮ LIỆU (TRẠNG THÁI + THỜI GIAN CÒN LẠI)
-local function saveConfigData(isRunning, timeLeft)
-    local clampedTime = math.clamp(math.floor(timeLeft), 0, COOLDOWN_SECONDS)
-    local env = (typeof(getgenv) == "function" and getgenv()) or _G
-    env.AutoHiveSlot_SavedData = {
-        running = isRunning,
-        remainingTime = clampedTime
-    }
+local function saveConfigData(isRunning, savedPrice, lagLevel)
+	local validPrice = (type(savedPrice) == "number" and savedPrice >= 100000) and savedPrice or nil
+	local validLevel = (type(lagLevel) == "number" and lagLevel >= 0 and lagLevel <= 3) and math.floor(lagLevel) or 0
+	local env = (typeof(getgenv) == "function" and getgenv()) or _G
+	env.AutoHiveSlot_SavedData = {
+		running = isRunning,
+		slotPrice = validPrice,
+		potatoLevel = validLevel
+	}
 
-    if typeof(writefile) == "function" then
-        pcall(function()
-            local data = HttpService:JSONEncode({
-                running = isRunning,
-                remainingTime = clampedTime
-            })
-            writefile(CONFIG_FILE_NAME, data)
-        end)
-    end
+	if typeof(writefile) == "function" then
+		pcall(function()
+			local data = HttpService:JSONEncode({
+				running = isRunning,
+				slotPrice = validPrice,
+				potatoLevel = validLevel
+			})
+			writefile(CONFIG_FILE_NAME, data)
+		end)
+	end
 end
 
 local function loadConfigData()
-    if typeof(isfile) == "function" and typeof(readfile) == "function" then
-        local ok, result = pcall(function()
-            if isfile(CONFIG_FILE_NAME) then
-                local raw = readfile(CONFIG_FILE_NAME)
-                local decoded = HttpService:JSONDecode(raw)
-                if type(decoded) == "table" then
-                    local savedRun = (type(decoded.running) == "boolean") and decoded.running or true
-                    local savedTime = (type(decoded.remainingTime) == "number")
-                        and math.clamp(math.floor(decoded.remainingTime), 1, COOLDOWN_SECONDS)
-                        or COOLDOWN_SECONDS
-                    return { running = savedRun, remainingTime = savedTime }
-                end
-            end
-            return nil
-        end)
-        if ok and result ~= nil then
-            return result.running, result.remainingTime
-        end
-    end
+	if typeof(isfile) == "function" and typeof(readfile) == "function" then
+		local ok, result = pcall(function()
+			if isfile(CONFIG_FILE_NAME) then
+				local raw = readfile(CONFIG_FILE_NAME)
+				local decoded = HttpService:JSONDecode(raw)
+				if type(decoded) == "table" then
+					local savedRun = (type(decoded.running) == "boolean") and decoded.running or true
+					local savedPrice = (type(decoded.slotPrice) == "number" and decoded.slotPrice >= 100000)
+						and decoded.slotPrice
+						or nil
+					local savedLevel = (type(decoded.potatoLevel) == "number" and decoded.potatoLevel >= 0 and decoded.potatoLevel <= 3)
+						and math.floor(decoded.potatoLevel)
+						or 0
+					return { running = savedRun, slotPrice = savedPrice, potatoLevel = savedLevel }
+				end
+			end
+			return nil
+		end)
+		if ok and result ~= nil then
+			return result.running, result.slotPrice, result.potatoLevel
+		end
+	end
 
-    local env = (typeof(getgenv) == "function" and getgenv()) or _G
-    if type(env.AutoHiveSlot_SavedData) == "table" then
-        local savedRun = (type(env.AutoHiveSlot_SavedData.running) == "boolean") and env.AutoHiveSlot_SavedData.running or true
-        local savedTime = (type(env.AutoHiveSlot_SavedData.remainingTime) == "number")
-            and math.clamp(math.floor(env.AutoHiveSlot_SavedData.remainingTime), 1, COOLDOWN_SECONDS)
-            or COOLDOWN_SECONDS
-        return savedRun, savedTime
-    end
+	local env = (typeof(getgenv) == "function" and getgenv()) or _G
+	if type(env.AutoHiveSlot_SavedData) == "table" then
+		local savedRun = (type(env.AutoHiveSlot_SavedData.running) == "boolean") and env.AutoHiveSlot_SavedData.running or true
+		local savedPrice = (type(env.AutoHiveSlot_SavedData.slotPrice) == "number" and env.AutoHiveSlot_SavedData.slotPrice >= 100000)
+			and env.AutoHiveSlot_SavedData.slotPrice
+			or nil
+		local savedLevel = (type(env.AutoHiveSlot_SavedData.potatoLevel) == "number" and env.AutoHiveSlot_SavedData.potatoLevel >= 0 and env.AutoHiveSlot_SavedData.potatoLevel <= 3)
+			and math.floor(env.AutoHiveSlot_SavedData.potatoLevel)
+			or 0
+		return savedRun, savedPrice, savedLevel
+	end
 
-    return true, COOLDOWN_SECONDS
+	return true, nil, 0
 end
 
-local running, remainingTime = loadConfigData()
+local running, detectedSlotPrice, potatoLevel = loadConfigData()
 local isBuyingNow = false
+local lastCheckAttempt = 0
+local statusLockUntil = 0
 
--- Xóa GUI cũ của chính script này nếu chạy lại
-local existingGui = player:FindFirstChild("PlayerGui") and player.PlayerGui:FindFirstChild("AutoBuySlots")
+-- Xóa GUI cũ nếu chạy lại script
+local playerGui = player:WaitForChild("PlayerGui")
+local existingGui = playerGui:FindFirstChild("AutoBuySlots")
 if existingGui then
-    existingGui:Destroy()
+	existingGui:Destroy()
 end
 
--- GUI
+-- =========================================================================
+-- 2. HỆ THỐNG FIX LAG 3 CHẾ ĐỘ (KHÔI PHỤC SẠCH PHẤN HOA & TOKEN KHI TẮT)
+-- =========================================================================
+local potatoDescendantConn
+local originalBackup = {
+	parts = {},
+	decals = {},
+	surfaceApps = {},
+	effects = {},
+	lighting = nil,
+	terrain = nil,
+}
+
+local function quantizeToPlasticColor(c)
+	local r = math.floor(c.R * 4 + 0.5) / 4
+	local g = math.floor(c.G * 4 + 0.5) / 4
+	local b = math.floor(c.B * 4 + 0.5) / 4
+	return Color3.new(r, g, b)
+end
+
+local function isFieldFlowerOrTokenOrBee(obj)
+	local cur = obj
+	for _ = 1, 6 do
+		if not cur or cur == workspace then break end
+		local n = cur.Name:lower()
+		if n == "flowers" or n == "collectibles" or n == "bees" or n == "particles"
+			or n:find("flower") or n:find("pollen") or n:find("token") or n:find("collectible") then
+			if not n:find("honeycomb") then
+				return true
+			end
+		end
+		cur = cur.Parent
+	end
+	return false
+end
+
+local function backupBasePart(obj)
+	if originalBackup.parts[obj] == nil then
+		originalBackup.parts[obj] = {
+			Material = obj.Material,
+			Reflectance = obj.Reflectance,
+			CastShadow = obj.CastShadow,
+			Color = obj.Color,
+			Transparency = obj.Transparency,
+			TextureID = obj:IsA("MeshPart") and obj.TextureID or nil
+		}
+	end
+end
+
+local function processObjectForLevel(obj, level)
+	if not obj or level <= 0 then return end
+	if player.Character and obj:IsDescendantOf(player.Character) then return end
+
+	pcall(function()
+		if obj:IsA("BasePart") then
+			backupBasePart(obj)
+			obj.CastShadow = false
+			obj.Reflectance = 0
+
+			if level >= 2 then
+				obj.Material = Enum.Material.SmoothPlastic
+				if obj:IsA("MeshPart") then
+					obj.TextureID = ""
+				end
+			end
+
+			if level >= 3 then
+				if isFieldFlowerOrTokenOrBee(obj) then
+					obj.Transparency = 1
+				elseif obj.Transparency < 0.95 then
+					obj.Color = quantizeToPlasticColor(obj.Color)
+				end
+			end
+		elseif obj:IsA("Decal") or obj:IsA("Texture") then
+			if level >= 2 then
+				if originalBackup.decals[obj] == nil then
+					originalBackup.decals[obj] = obj.Transparency
+				end
+				obj.Transparency = 1
+			end
+		elseif obj:IsA("SurfaceAppearance") then
+			if level >= 2 and originalBackup.surfaceApps[obj] == nil and obj.Parent then
+				originalBackup.surfaceApps[obj] = obj.Parent
+				obj.Parent = nil
+			end
+		elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
+			if level >= 2 then
+				if originalBackup.effects[obj] == nil then
+					originalBackup.effects[obj] = obj.Enabled
+				end
+				obj.Enabled = false
+			end
+		elseif obj:IsA("PostEffect") then
+			if originalBackup.effects[obj] == nil then
+				originalBackup.effects[obj] = obj.Enabled
+			end
+			obj.Enabled = false
+		elseif obj:IsA("BillboardGui") or obj:IsA("SurfaceGui") then
+			if level >= 3 and isFieldFlowerOrTokenOrBee(obj) then
+				if originalBackup.effects[obj] == nil then
+					originalBackup.effects[obj] = obj.Enabled
+				end
+				obj.Enabled = false
+			end
+		end
+	end)
+end
+
+local function restoreNormalGraphics()
+	pcall(function()
+		settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic
+		settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.DistanceBased
+	end)
+
+	if originalBackup.lighting then
+		pcall(function()
+			Lighting.GlobalShadows = originalBackup.lighting.GlobalShadows
+			Lighting.FogEnd = originalBackup.lighting.FogEnd
+			Lighting.Brightness = originalBackup.lighting.Brightness
+			Lighting.EnvironmentDiffuseScale = originalBackup.lighting.EnvironmentDiffuseScale
+			Lighting.EnvironmentSpecularScale = originalBackup.lighting.EnvironmentSpecularScale
+			Lighting.OutdoorAmbient = originalBackup.lighting.OutdoorAmbient
+			Lighting.Ambient = originalBackup.lighting.Ambient
+		end)
+	end
+
+	local terrain = workspace:FindFirstChildOfClass("Terrain")
+	if terrain and originalBackup.terrain then
+		pcall(function()
+			terrain.WaterWaveSize = originalBackup.terrain.WaterWaveSize
+			terrain.WaterWaveSpeed = originalBackup.terrain.WaterWaveSpeed
+			terrain.WaterReflectance = originalBackup.terrain.WaterReflectance
+			terrain.WaterTransparency = originalBackup.terrain.WaterTransparency
+			terrain.Decoration = originalBackup.terrain.Decoration
+		end)
+	end
+
+	task.spawn(function()
+		local count = 0
+
+		-- 1. Khôi phục toàn bộ BasePart
+		for part, props in pairs(originalBackup.parts) do
+			if part and part.Parent then
+				pcall(function()
+					part.Material = props.Material
+					part.Reflectance = props.Reflectance
+					part.CastShadow = props.CastShadow
+					part.Color = props.Color
+					part.Transparency = props.Transparency
+					if part:IsA("MeshPart") and props.TextureID ~= nil then
+						part.TextureID = props.TextureID
+					end
+				end)
+			end
+			originalBackup.parts[part] = nil
+			count += 1
+			if count % 500 == 0 then task.wait() end
+		end
+
+		-- 2. Khôi phục toàn bộ Decal / Texture (bông hoa, phấn hoa, mặt token)
+		for decal, oldTrans in pairs(originalBackup.decals) do
+			if decal and decal.Parent then
+				pcall(function()
+					decal.Transparency = oldTrans
+				end)
+			end
+			originalBackup.decals[decal] = nil
+		end
+
+		-- 3. Khôi phục SurfaceAppearance
+		for surfApp, oldParent in pairs(originalBackup.surfaceApps) do
+			if surfApp and oldParent and oldParent.Parent then
+				pcall(function()
+					surfApp.Parent = oldParent
+				end)
+			end
+			originalBackup.surfaceApps[surfApp] = nil
+		end
+
+		-- 4. Khôi phục toàn bộ hạt phấn hoa, Trail, BillboardGui token
+		for eff, oldEnabled in pairs(originalBackup.effects) do
+			if eff and eff.Parent then
+				pcall(function()
+					eff.Enabled = oldEnabled
+				end)
+			end
+			originalBackup.effects[eff] = nil
+		end
+
+		-- 5. Quét bổ sung thư mục Flowers & Collectibles để chắc chắn 100% phấn hoa hiện lại
+		for _, folderName in ipairs({"Flowers", "Collectibles", "Particles", "Bees"}) do
+			local folder = workspace:FindFirstChild(folderName)
+			if folder then
+				for _, item in ipairs(folder:GetDescendants()) do
+					pcall(function()
+						if item:IsA("Decal") or item:IsA("Texture") then
+							if item.Transparency >= 1 then item.Transparency = 0 end
+						elseif item:IsA("ParticleEmitter") or item:IsA("Trail") or item:IsA("BillboardGui") or item:IsA("SurfaceGui") then
+							item.Enabled = true
+						elseif item:IsA("BasePart") and folderName == "Collectibles" then
+							if item.Transparency >= 1 then item.Transparency = 0 end
+						end
+					end)
+				end
+			end
+		end
+	end)
+end
+local function applyFixLagLevel(level)
+if level <= 0 then
+restoreNormalGraphics()
+return
+end
+restoreNormalGraphics()
+task.wait(0.15)
+pcall(function()
+if level == 1 then
+settings().Rendering.QualityLevel = Enum.QualityLevel.Level03
+else
+settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01
+end
+end)
+pcall(function()
+if not originalBackup.lighting then
+originalBackup.lighting = {
+GlobalShadows = Lighting.GlobalShadows,
+FogEnd = Lighting.FogEnd,
+Brightness = Lighting.Brightness,
+EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+OutdoorAmbient = Lighting.OutdoorAmbient,
+Ambient = Lighting.Ambient,
+}
+end
+Lighting.GlobalShadows = false
+Lighting.FogEnd = 9e9
+if level >= 2 then
+Lighting.EnvironmentDiffuseScale = 0
+Lighting.EnvironmentSpecularScale = 0
+end
+if level >= 3 then
+Lighting.Brightness = 1.2
+Lighting.OutdoorAmbient = Color3.fromRGB(170, 170, 170)
+Lighting.Ambient = Color3.fromRGB(155, 155, 155)
+end
+end)
+for _, effect in ipairs(Lighting:GetDescendants()) do
+processObjectForLevel(effect, level)
+end
+if level >= 2 then
+local terrain = workspace:FindFirstChildOfClass("Terrain")
+if terrain then
+pcall(function()
+if not originalBackup.terrain then
+originalBackup.terrain = {
+WaterWaveSize = terrain.WaterWaveSize,
+WaterWaveSpeed = terrain.WaterWaveSpeed,
+WaterReflectance = terrain.WaterReflectance,
+WaterTransparency = terrain.WaterTransparency,
+Decoration = terrain.Decoration,
+}
+end
+terrain.WaterWaveSize = 0
+terrain.WaterWaveSpeed = 0
+terrain.WaterReflectance = 0
+terrain.WaterTransparency = 0
+terrain.Decoration = false
+end)
+end
+end
+task.spawn(function()
+local descendants = workspace:GetDescendants()
+for i = 1, #descendants do
+if potatoLevel ~= level then break end
+processObjectForLevel(descendants[i], level)
+if i % 500 == 0 then
+task.wait()
+end
+end
+end)
+if not potatoDescendantConn then
+potatoDescendantConn = workspace.DescendantAdded:Connect(function(desc)
+if potatoLevel > 0 then
+processObjectForLevel(desc, potatoLevel)
+end
+end)
+end
+end
+-- =========================================================================
+-- 3. KHỞI TẠO GIAO DIỆN HACKER HUD + THẺ "BY: TUAN" + NÚT 3 CHẾ ĐỘ CHẠY
+-- =========================================================================
 local gui = Instance.new("ScreenGui")
 gui.Name = "AutoBuySlots"
 gui.ResetOnSpawn = false
 gui.DisplayOrder = 999
-gui.Parent = player:WaitForChild("PlayerGui")
-
--- HACKER HUD
+gui.Parent = playerGui
 local frame = Instance.new("Frame")
 frame.Name = "HackerHUD"
-frame.Size = UDim2.fromOffset(265, 140)
+frame.Size = UDim2.fromOffset(275, 198)
 frame.AnchorPoint = Vector2.new(1, 1)
 frame.Position = UDim2.new(1, -15, 1, -85)
 frame.BackgroundColor3 = Color3.fromRGB(5, 12, 12)
@@ -92,16 +391,11 @@ frame.Active = true
 frame.Draggable = true
 frame.Parent = gui
 Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
-
--- VIỀN NEON KHUNG CHÍNH
 local border = Instance.new("UIStroke")
 border.Color = running and Color3.fromRGB(0, 255, 150) or Color3.fromRGB(255, 0, 0)
 border.Thickness = 1.5
 border.Parent = frame
-
--- =========================================================================
--- THẺ NGUỒN "BY: TUAN" PHÍA TRÊN UI VỚI VIỀN SÁNG CHẠY XUNG QUANH
--- =========================================================================
+-- Thẻ nguồn "by: Tuan"
 local creditContainer = Instance.new("Frame")
 creditContainer.Name = "CreditBadge"
 creditContainer.Size = UDim2.fromOffset(136, 26)
@@ -111,23 +405,20 @@ creditContainer.BackgroundColor3 = Color3.fromRGB(4, 18, 16)
 creditContainer.BorderSizePixel = 0
 creditContainer.Parent = frame
 Instance.new("UICorner", creditContainer).CornerRadius = UDim.new(0, 8)
-
 local creditStroke = Instance.new("UIStroke")
 creditStroke.Color = Color3.fromRGB(255, 255, 255)
 creditStroke.Thickness = 2
 creditStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 creditStroke.Parent = creditContainer
-
 local runningBorderGradient = Instance.new("UIGradient")
 runningBorderGradient.Color = ColorSequence.new({
-    ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 80, 60)),
-    ColorSequenceKeypoint.new(0.35, Color3.fromRGB(0, 255, 170)),
-    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(180, 255, 240)),
-    ColorSequenceKeypoint.new(0.65, Color3.fromRGB(0, 220, 255)),
-    ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 80, 60))
+ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 80, 60)),
+ColorSequenceKeypoint.new(0.35, Color3.fromRGB(0, 255, 170)),
+ColorSequenceKeypoint.new(0.5, Color3.fromRGB(180, 255, 240)),
+ColorSequenceKeypoint.new(0.65, Color3.fromRGB(0, 220, 255)),
+ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 80, 60))
 })
 runningBorderGradient.Parent = creditStroke
-
 local creditLabel = Instance.new("TextLabel")
 creditLabel.Size = UDim2.new(1, 0, 1, 0)
 creditLabel.BackgroundTransparency = 1
@@ -136,93 +427,88 @@ creditLabel.TextColor3 = Color3.fromRGB(0, 255, 200)
 creditLabel.TextSize = 14
 creditLabel.Font = Enum.Font.Code
 creditLabel.Parent = creditContainer
-
--- SCALE HUD
 local scale = Instance.new("UIScale")
 scale.Parent = frame
-
 local function updateScale()
-    local camera = workspace.CurrentCamera
-    if not camera then return end
-    local viewport = camera.ViewportSize
-    scale.Scale = math.clamp(math.min(viewport.X / 1000, viewport.Y / 650), 0.65, 1)
+local camera = workspace.CurrentCamera
+if not camera then return end
+local viewport = camera.ViewportSize
+scale.Scale = math.clamp(math.min(viewport.X / 1000, viewport.Y / 650), 0.65, 1)
 end
 updateScale()
-
+local viewportConn
 local function connectViewport()
-    local camera = workspace.CurrentCamera
-    if camera then
-        camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
-    end
+if viewportConn then viewportConn:Disconnect() end
+local camera = workspace.CurrentCamera
+if camera then
+viewportConn = camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
+end
 end
 connectViewport()
-
-workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-    task.wait()
-    connectViewport()
-    updateScale()
+local camConn = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+task.wait()
+connectViewport()
+updateScale()
 end)
-
--- TITLE
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -16, 0, 26)
+title.Size = UDim2.new(1, -16, 0, 24)
 title.Position = UDim2.fromOffset(8, 4)
 title.BackgroundTransparency = 1
-title.Text = ">> AUTO HIVE SLOT (SAVED)"
+title.Text = ">> AUTO HIVE SLOT [SILENT]"
 title.TextColor3 = Color3.fromRGB(0, 255, 150)
 title.TextSize = 13
 title.Font = Enum.Font.Code
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Parent = frame
-
--- DIVIDER
 local line = Instance.new("Frame")
-line.Position = UDim2.fromOffset(8, 30)
+line.Position = UDim2.fromOffset(8, 29)
 line.Size = UDim2.new(1, -16, 0, 1)
 line.BackgroundColor3 = Color3.fromRGB(0, 130, 90)
 line.BorderSizePixel = 0
 line.Parent = frame
-
--- COORDINATE UI
 local coordinateText = Instance.new("TextLabel")
-coordinateText.Position = UDim2.fromOffset(10, 35)
-coordinateText.Size = UDim2.new(1, -20, 0, 20)
+coordinateText.Position = UDim2.fromOffset(10, 33)
+coordinateText.Size = UDim2.new(1, -20, 0, 18)
 coordinateText.BackgroundTransparency = 1
 coordinateText.Text = "X: 0 | Y: 0"
 coordinateText.TextColor3 = Color3.fromRGB(0, 255, 180)
-coordinateText.TextSize = 13
+coordinateText.TextSize = 12
 coordinateText.Font = Enum.Font.Code
 coordinateText.TextXAlignment = Enum.TextXAlignment.Left
 coordinateText.Parent = frame
-
--- TIMER UI
-local timerText = Instance.new("TextLabel")
-timerText.Position = UDim2.fromOffset(10, 57)
-timerText.Size = UDim2.new(1, -20, 0, 24)
-timerText.BackgroundTransparency = 1
-timerText.Text = "NEXT BUY: 30:00"
-timerText.TextColor3 = Color3.fromRGB(0, 255, 220)
-timerText.TextSize = 15
-timerText.Font = Enum.Font.Code
-timerText.TextXAlignment = Enum.TextXAlignment.Left
-timerText.Parent = frame
-
--- STATUS
+local priceText = Instance.new("TextLabel")
+priceText.Position = UDim2.fromOffset(10, 54)
+priceText.Size = UDim2.new(1, -20, 0, 22)
+priceText.BackgroundTransparency = 1
+priceText.Text = "NEXT SLOT: CHECKING..."
+priceText.TextColor3 = Color3.fromRGB(255, 220, 80)
+priceText.TextSize = 14
+priceText.Font = Enum.Font.Code
+priceText.TextXAlignment = Enum.TextXAlignment.Left
+priceText.Parent = frame
+local moneyText = Instance.new("TextLabel")
+moneyText.Position = UDim2.fromOffset(10, 77)
+moneyText.Size = UDim2.new(1, -20, 0, 20)
+moneyText.BackgroundTransparency = 1
+moneyText.Text = "HONEY: 0 [WAIT CHECK]"
+moneyText.TextColor3 = Color3.fromRGB(180, 255, 180)
+moneyText.TextSize = 12
+moneyText.Font = Enum.Font.Code
+moneyText.TextXAlignment = Enum.TextXAlignment.Left
+moneyText.Parent = frame
 local status = Instance.new("TextLabel")
-status.Position = UDim2.fromOffset(10, 84)
+status.Position = UDim2.fromOffset(10, 100)
 status.Size = UDim2.new(1, -20, 0, 22)
 status.BackgroundTransparency = 1
 status.Text = running and "SYSTEM: ONLINE" or "SYSTEM: PAUSED (SAVED)"
 status.TextColor3 = running and Color3.fromRGB(0, 255, 80) or Color3.fromRGB(255, 0, 0)
-status.TextSize = 13
+status.TextSize = 12
 status.Font = Enum.Font.Code
 status.TextXAlignment = Enum.TextXAlignment.Left
 status.Parent = frame
-
--- NÚT TEST MUA NGAY
 local buyNowBtn = Instance.new("TextButton")
-buyNowBtn.Position = UDim2.fromOffset(10, 110)
-buyNowBtn.Size = UDim2.fromOffset(118, 22)
+buyNowBtn.Position = UDim2.fromOffset(10, 128)
+buyNowBtn.Size = UDim2.fromOffset(122, 24)
 buyNowBtn.BackgroundColor3 = Color3.fromRGB(0, 45, 30)
 buyNowBtn.Text = "[BUY NOW]"
 buyNowBtn.TextColor3 = Color3.fromRGB(0, 255, 150)
@@ -230,539 +516,523 @@ buyNowBtn.TextSize = 12
 buyNowBtn.Font = Enum.Font.Code
 buyNowBtn.Parent = frame
 Instance.new("UICorner", buyNowBtn).CornerRadius = UDim.new(0, 5)
-
 local toggleBtn = Instance.new("TextButton")
-toggleBtn.Position = UDim2.fromOffset(137, 110)
-toggleBtn.Size = UDim2.fromOffset(118, 22)
+toggleBtn.Position = UDim2.fromOffset(143, 128)
+toggleBtn.Size = UDim2.fromOffset(122, 24)
 toggleBtn.BackgroundColor3 = Color3.fromRGB(0, 45, 30)
 toggleBtn.Text = running and "[RUNNING: ON]" or "[RUNNING: OFF]"
-toggleBtn.TextColor3 = running and Color3.fromRGB(0, 255, 80) or Color3.fromRGB(255, 80, 80)
+toggleBtn.TextColor3 = running and Color3.fromRGB(0, 255, 80) or Color3.fromRGB(255, 60, 60)
 toggleBtn.TextSize = 12
 toggleBtn.Font = Enum.Font.Code
 toggleBtn.Parent = frame
 Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 5)
-
-local function formatTime(sec)
-    local clamped = math.max(0, math.floor(sec))
-    local mins = math.floor(clamped / 60)
-    local secs = clamped % 60
-    return string.format("%02d:%02d", mins, secs)
+local potatoBtn = Instance.new("TextButton")
+potatoBtn.Position = UDim2.fromOffset(10, 160)
+potatoBtn.Size = UDim2.new(1, -20, 0, 27)
+potatoBtn.BackgroundColor3 = Color3.fromRGB(16, 26, 26)
+potatoBtn.Text = "[FIX LAG CUC NHUA: OFF]"
+potatoBtn.TextColor3 = Color3.fromRGB(180, 200, 200)
+potatoBtn.TextSize = 12
+potatoBtn.Font = Enum.Font.Code
+potatoBtn.Parent = frame
+Instance.new("UICorner", potatoBtn).CornerRadius = UDim.new(0, 6)
+local potatoStroke = Instance.new("UIStroke")
+potatoStroke.Color = Color3.fromRGB(255, 255, 255)
+potatoStroke.Thickness = 1.8
+potatoStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+potatoStroke.Parent = potatoBtn
+local potatoRunningGradient = Instance.new("UIGradient")
+potatoRunningGradient.Color = ColorSequence.new({
+ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 70, 55)),
+ColorSequenceKeypoint.new(0.35, Color3.fromRGB(0, 255, 190)),
+ColorSequenceKeypoint.new(0.5, Color3.fromRGB(220, 255, 250)),
+ColorSequenceKeypoint.new(0.65, Color3.fromRGB(0, 210, 255)),
+ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 70, 55))
+})
+potatoRunningGradient.Enabled = false
+potatoRunningGradient.Parent = potatoStroke
+-- =========================================================================
+-- 4. CÁC HÀM TIỆN ÍCH & ĐỌC DỮ LIỆU GAME AN TOÀN
+-- =========================================================================
+local function setStatus(text, color, holdSeconds)
+status.Text = text
+if color then
+status.TextColor3 = color
 end
-
--- CẬP NHẬT TỌA ĐỘ CHUỘT, ĐỒNG HỒ & HIỆU ỨNG VIỀN CHẠY QUANH "BY: TUAN"
-local gradientAngle = 0
-RunService.RenderStepped:Connect(function(dt)
-    local mouse = UserInputService:GetMouseLocation()
-    coordinateText.Text = string.format("X: %d | Y: %d", mouse.X, mouse.Y)
-    if isBuyingNow then
-        timerText.Text = "NEXT BUY: BUYING..."
-    elseif not running then
-timerText.Text = "PAUSED AT: " .. formatTime(remainingTime)
+if holdSeconds and holdSeconds > 0 then
+statusLockUntil = os.clock() + holdSeconds
+end
+end
+local function formatNumber(n)
+if not n then return "???" end
+if n >= 1e12 then
+return string.format("%.2fT", n / 1e12)
+elseif n >= 1e9 then
+return string.format("%.2fB", n / 1e9)
+elseif n >= 1e6 then
+return string.format("%.2fM", n / 1e6)
+elseif n >= 1e3 then
+return string.format("%.1fK", n / 1e3)
 else
-timerText.Text = "NEXT BUY: " .. formatTime(remainingTime)
-end
-gradientAngle = (gradientAngle + (dt * 180)) % 360
-runningBorderGradient.Rotation = gradientAngle
-end)
--- NHẤN PHÍM E
-local function pressE()
-VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-task.wait(0.12)
-VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
-end
--- HÀM KÍCH HOẠT NGẦM CHÍNH XÁC DUY NHẤT ĐỐI TƯỢNG MỤC TIÊU
-local function triggerTargetButtonSilently(uiObj)
-if not uiObj or not uiObj:IsA("GuiButton") then return false end
-local fired = false
-if typeof(getconnections) == "function" then
-local events = { uiObj.MouseButton1Click, uiObj.Activated, uiObj.MouseButton1Down, uiObj.MouseButton1Up }
-for _, sig in ipairs(events) do
-local ok, conns = pcall(getconnections, sig)
-if ok and type(conns) == "table" then
-for _, conn in ipairs(conns) do
-if conn.Enabled then
-pcall(function()
-if conn.Fire then
-conn:Fire()
-elseif conn.Function then
-task.spawn(conn.Function)
-end
-end)
-fired = true
+return tostring(math.floor(n))
 end
 end
+local function getCurrentHoney()
+local coreStats = player:FindFirstChild("CoreStats")
+if coreStats and coreStats:FindFirstChild("Honey") then
+return tonumber(coreStats.Honey.Value) or 0
 end
+local leaderstats = player:FindFirstChild("leaderstats")
+if leaderstats and leaderstats:FindFirstChild("Honey") then
+return tonumber(leaderstats.Honey.Value) or 0
 end
+return 0
 end
-if not fired and typeof(firesignal) == "function" then
-pcall(function() firesignal(uiObj.MouseButton1Down) end)
-task.wait(0.04)
-pcall(function() firesignal(uiObj.MouseButton1Up) end)
-pcall(function() firesignal(uiObj.MouseButton1Click) end)
-pcall(function() firesignal(uiObj.Activated) end)
-fired = true
-end
-if not fired then
-local inset = GuiService:GetGuiInset()
-local pos = uiObj.AbsolutePosition
-local size = uiObj.AbsoluteSize
-local clickX = pos.X + (size.X / 2) + inset.X
-local clickY = pos.Y + (size.Y / 2) + inset.Y
-VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, true, game, 1)
-task.wait(0.08)
-VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, false, game, 1)
-end
-return true
-end
--- KHÓA / MỞ KHÓA CHÂN NHÂN VẬT TẠI SHOP
-local function setCharacterLocked(locked)
-local char = player.Character
-local root = char and char:FindFirstChild("HumanoidRootPart")
-if root then
-root.AssemblyLinearVelocity = Vector3.zero
-root.AssemblyAngularVelocity = Vector3.zero
-if locked then
-root.CFrame = SHOP_POS
-end
-root.Anchored = locked
-end
-end
--- QUẢN LÝ ẨN TẠM THỜI CÁC UI SCRIPT NGOÀI & KHÔI PHỤC LẠI SAU KHI MUA XONG
-local SYSTEM_PROTECTED_GUIS = {
-["AutoBuySlots"] = true,
-["Chat"] = true,
-["BubbleChat"] = true,
-["Freecam"] = true,
-["TouchGui"] = true
-}
-local hiddenStateRecords = {}
-local blockedExternalButtons = {}
-local function hideExternalScriptUIsOnly()
-for _, record in ipairs(hiddenStateRecords) do
-if record.obj and record.obj.Parent then
-pcall(function() record.obj[record.prop] = record.oldVal end)
-end
-end
-hiddenStateRecords = {}
-blockedExternalButtons = {}
-local pg = player:FindFirstChild("PlayerGui")
-if not pg then return end
-for _, screenGui in ipairs(pg:GetChildren()) do
-if screenGui:IsA("ScreenGui") and not SYSTEM_PROTECTED_GUIS[screenGui.Name] then
-local sgName = screenGui.Name:lower()
-if sgName ~= "screengui" then
-for _, desc in ipairs(screenGui:GetDescendants()) do
-if desc:IsA("GuiButton") then
-blockedExternalButtons[desc] = true
-end
-end
-if screenGui.Enabled then
-table.insert(hiddenStateRecords, { obj = screenGui, prop = "Enabled", oldVal = true })
-screenGui.Enabled = false
-end
-end
-end
-end
-end
-local function restoreHiddenUIs()
-for _, record in ipairs(hiddenStateRecords) do
-if record.obj and record.obj.Parent then
-pcall(function()
-record.obj[record.prop] = record.oldVal
-end)
-end
-end
-hiddenStateRecords = {}
-blockedExternalButtons = {}
-end
--- LẤY SCREENGUI GỐC CỦA ĐỐI TƯỢNG
-local function getRootScreenGui(obj)
-local current = obj.Parent
-while current and current ~= player.PlayerGui do
-if current:IsA("ScreenGui") then
-return current
-end
-current = current.Parent
-end
+local function parsePriceFromText(str)
+if type(str) ~= "string" or str == "" then return nil end
+local clean = str:gsub(",", ""):gsub("%s+", "")
+local lowerClean = clean:lower()
+if lowerClean:find("%%") or lowerClean:find("lvl") or lowerClean:find("slot") or lowerClean:find("max") then
 return nil
 end
--- KIỂM TRA ĐỐI TƯỢNG UI CÓ ĐANG HIỂN THỊ VÀ THUỘC VỀ GAME (KHÔNG PHẢI SCRIPT KHÁC)
-local function isGuiObjectActuallyVisible(obj)
-if not obj or not obj.Parent then return false end
-if not obj:IsA("GuiObject") or not obj.Visible then return false end
-if obj:IsDescendantOf(gui) then return false end
-if blockedExternalButtons[obj] then return false end
-if obj.AbsoluteSize.X <= 1 or obj.AbsoluteSize.Y <= 1 then return false end
-local parent = obj.Parent
-while parent and parent ~= player.PlayerGui do
-if parent:IsA("ScreenGui") then
-if not parent.Enabled or SYSTEM_PROTECTED_GUIS[parent.Name] or parent.Name:lower() ~= "screengui" then
-return false
+local numStr, suffix = clean:match("([%d%.]+)([KMBTkmbt]?)")
+local num = tonumber(numStr)
+if not num or num <= 0 then return nil end
+suffix = suffix:upper()
+if suffix == "K" then num = num * 1e3
+elseif suffix == "M" then num = num * 1e6
+elseif suffix == "B" then num = num * 1e9
+elseif suffix == "T" then num = num * 1e12
 end
-elseif parent:IsA("GuiObject") and not parent.Visible then
+return math.floor(num)
+end
+local function isVisible(obj)
+if not obj or not obj:IsA("GuiObject") or not obj.Visible then return false end
+if obj:IsDescendantOf(gui) then return false end
+if obj.AbsoluteSize.X <= 1 or obj.AbsoluteSize.Y <= 1 then return false end
+if obj:IsA("TextButton") and obj.TextTransparency >= 0.95 then return false end
+if obj:IsA("ImageButton") and obj.ImageTransparency >= 0.95 then return false end
+if obj:IsA("TextLabel") and obj.TextTransparency >= 0.95 then return false end
+local parent = obj.Parent
+while parent and parent ~= playerGui do
+if parent:IsA("GuiObject") and not parent.Visible then
 return false
 end
 parent = parent.Parent
 end
 return true
 end
--- KIỂM TRA NÚT HỢP LỆ TRONG SHOP UI
-local function isValidShopButton(obj)
-if not isGuiObjectActuallyVisible(obj) then return false end
-if not obj:IsA("GuiButton") or not obj.Active then return false end
-if obj:IsA("TextButton") and obj.TextTransparency >= 0.95 then return false end
-if obj:IsA("ImageButton") and obj.ImageTransparency >= 0.95 then return false end
+local function getActiveHiveSlotContainer()
+for _, obj in ipairs(playerGui:GetDescendants()) do
+if isVisible(obj) and (obj:IsA("TextLabel") or obj:IsA("TextButton")) then
+local txtLower = obj.Text:lower()
+if txtLower:find(TARGET_ITEM_KEYWORD, 1, true) then
+local container = obj.Parent
+for _ = 1, 5 do
+if container and container.Parent and container.Parent ~= playerGui then
+local hasButton = container:FindFirstChildWhichIsA("GuiButton", true)
+if hasButton then
+return container
+end
+container = container.Parent
+else
+break
+end
+end
+return obj.Parent
+end
+end
+end
+return nil
+end
+local function isAnyShopOpen()
+if getActiveHiveSlotContainer() then return true end
+for _, obj in ipairs(playerGui:GetDescendants()) do
+if isVisible(obj) and obj:IsA("GuiButton") then
+local n = obj.Name:lower()
+local t = obj:IsA("TextButton") and obj.Text:lower() or ""
+if n:find("left") or n:find("right") or t == "<" or t == ">" then
 return true
 end
--- KIỂM TRA XEM NÚT CÓ PHẢI NÚT MŨI TÊN CHUYỂN TRANG KHÔNG
-local function isArrowStyleButton(obj)
-local name = obj.Name:lower()
-if name:find("left") or name:find("right") or name:find("previous") or name:find("next") or name:find("arrow") then
-return true
-end
-if obj:IsA("TextButton") then
-local txt = obj.Text
-if txt:find("◀", 1, true) or txt:find("‹", 1, true) or txt:find("❮", 1, true) or txt:find("<", 1, true)
-or txt:find("▶", 1, true) or txt:find("›", 1, true) or txt:find("❯", 1, true) or txt:find(">", 1, true) then
-return true
 end
 end
 return false
 end
--- NHẬN DIỆN NÚT MŨI TÊN TRÁI (<) / PHẢI (>) CỦA SHOP
-local function findArrowButton(direction)
-local pg = player:FindFirstChild("PlayerGui")
-if not pg then return nil end
-for _, obj in ipairs(pg:GetDescendants()) do
-if isValidShopButton(obj) then
-local name = obj.Name:lower()
-if obj:IsA("TextButton") then
+local function scanPriceFromHiveSlotOnly()
+local container = getActiveHiveSlotContainer()
+if not container then return nil end
+for _, obj in ipairs(container:GetDescendants()) do
+if isVisible(obj) and (obj:IsA("TextLabel") or obj:IsA("TextButton")) then
 local txt = obj.Text
-if direction == "left" then
-if txt:find("◀", 1, true) or txt:find("‹", 1, true) or txt:find("❮", 1, true) or txt:find("<", 1, true)
-or name:find("left") or name:find("previous") then
-return obj
+local lower = txt:lower()
+local nameLower = obj.Name:lower()
+local parentNameLower = (obj.Parent and obj.Parent.Name:lower()) or ""
+if not lower:find(TARGET_ITEM_KEYWORD, 1, true) then
+local isPriceField = lower:find("honey")
+or nameLower:find("cost")
+or nameLower:find("price")
+or nameLower:find("purchase")
+or nameLower:find("buy")
+or parentNameLower:find("cost")
+or parentNameLower:find("price")
+or parentNameLower:find("purchase")
+if isPriceField then
+local val = parsePriceFromText(txt)
+if val and val >= 100000 then
+if detectedSlotPrice ~= val then
+detectedSlotPrice = val
+saveConfigData(running, detectedSlotPrice, potatoLevel)
 end
-elseif direction == "right" then
-if txt:find("▶", 1, true) or txt:find("›", 1, true) or txt:find("❯", 1, true) or txt:find(">", 1, true)
-or name:find("right") or name:find("next") then
-return obj
+return val
 end
-end
-elseif obj:IsA("ImageButton") then
-if direction == "left" and (name:find("left") or name:find("previous")) then
-return obj
-elseif direction == "right" and (name:find("right") or name:find("next")) then
-return obj
 end
 end
 end
 end
 return nil
 end
-local function waitForShopOpen(timeout)
-local deadline = os.clock() + (timeout or 2.5)
-while os.clock() < deadline do
-local left = findArrowButton("left")
-if left then return left end
-local right = findArrowButton("right")
-if right then return right end
+-- =========================================================================
+-- 5. CLICK ẨN & TƯƠNG TÁC SHOP NGẦM
+-- =========================================================================
+local function fireSignalSafe(signalObj)
+if not signalObj then return false end
+local fired = false
+if typeof(firesignal) == "function" then
+local ok = pcall(firesignal, signalObj)
+if ok then fired = true end
+end
+if not fired and typeof(getconnections) == "function" then
+local ok, conns = pcall(getconnections, signalObj)
+if ok and type(conns) == "table" then
+for _, conn in ipairs(conns) do
+if conn.Enabled then
+pcall(function()
+conn:Fire()
+fired = true
+end)
+end
+end
+end
+end
+return fired
+end
+local function clickGuiHidden(uiObj)
+if not uiObj or not uiObj:IsA("GuiButton") then return false end
+fireSignalSafe(uiObj.MouseButton1Down)
+task.wait(0.03)
+fireSignalSafe(uiObj.MouseButton1Up)
+local a = fireSignalSafe(uiObj.MouseButton1Click)
+local b = fireSignalSafe(uiObj.Activated)
+task.wait(0.08)
+return (a or b)
+end
+local function triggerShopInteract()
+local firedPrompt = false
+if typeof(fireproximityprompt) == "function" then
+local char = player.Character
+local hrp = char and char:FindFirstChild("HumanoidRootPart")
+if hrp then
+for _, obj in ipairs(workspace:GetDescendants()) do
+if obj:IsA("ProximityPrompt") and obj.Enabled then
+local parentPart = obj.Parent and (obj.Parent:IsA("BasePart") and obj.Parent or obj.Parent:FindFirstChildWhichIsA("BasePart"))
+if parentPart and (parentPart.Position - hrp.Position).Magnitude <= (obj.MaxActivationDistance + 14) then
+pcall(fireproximityprompt, obj)
+firedPrompt = true
+break
+end
+end
+end
+end
+end
+if not firedPrompt then
+VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+task.wait(0.1)
+VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+end
+end
+local function findArrowButtons()
+local leftBtn, rightBtn
+for _, obj in ipairs(playerGui:GetDescendants()) do
+if isVisible(obj) and obj:IsA("GuiButton") then
+local nameLower = obj.Name:lower()
+local textLower = obj:IsA("TextButton") and obj.Text:lower() or ""
+if nameLower:find("left") or textLower == "<" or textLower:find("prev") then
+leftBtn = obj
+elseif nameLower:find("right") or textLower == ">" or textLower:find("next") then
+rightBtn = obj
+end
+end
+end
+return leftBtn, rightBtn
+end
+local function findHiveSlotBuyButton()
+local container = getActiveHiveSlotContainer()
+if not container then return nil end
+for _, obj in ipairs(container:GetDescendants()) do
+if isVisible(obj) and obj:IsA("GuiButton") then
+local nameLower = obj.Name:lower()
+local textLower = obj:IsA("TextButton") and obj.Text:lower() or ""
+if nameLower:find("purchase") or nameLower:find("buy") or textLower:find("purchase") or textLower:find("buy") or textLower:find("honey") then
+return obj
+end
+end
+end
+return nil
+end
+local function ensureHiveSlotTab()
+if getActiveHiveSlotContainer() then return true end
+for _ = 1, 8 do
+if getActiveHiveSlotContainer() then return true end
+local leftBtn = findArrowButtons()
+if leftBtn then
+clickGuiHidden(leftBtn)
+task.wait(0.35)
+else
+break
+end
+end
+for _ = 1, 8 do
+if getActiveHiveSlotContainer() then return true end
+local _, rightBtn = findArrowButtons()
+if rightBtn then
+clickGuiHidden(rightBtn)
+task.wait(0.35)
+else
+break
+end
+end
+return getActiveHiveSlotContainer() ~= nil
+end
+-- =========================================================================
+-- 6. QUY TRÌNH TELE CHECK GIÁ & MUA AN TOÀN
+-- =========================================================================
+local function visitShop(allowBuy, isManualClick)
+if isBuyingNow then return end
+local char = player.Character
+local hrp = char and char:FindFirstChild("HumanoidRootPart")
+local hum = char and char:FindFirstChildOfClass("Humanoid")
+if not hrp or not hum or hum.Health <= 0 then return end
+isBuyingNow = true
+lastCheckAttempt = os.clock()
+local oldCFrame = hrp.CFrame
+local ok, err = pcall(function()
+setStatus(
+isManualClick and "STATUS: MANUAL TELEPORTING..." or (allowBuy and "STATUS: TELEPORTING TO BUY..." or "STATUS: AUTO CHECKING SLOT..."),
+Color3.fromRGB(0, 255, 180)
+)
+for _ = 1, 7 do
+if hrp and hrp.Parent then
+hrp.CFrame = SHOP_POS
+end
 task.wait(0.1)
 end
-return nil
+if not isAnyShopOpen() then
+triggerShopInteract()
+task.wait(0.75)
 end
--- KIỂM TRA TRANG HIỆN TẠI CÓ HIỆN CHỮ "HIVE SLOT" KHÔNG
-local function isHiveSlotCurrentlyDisplayed(shopRoot)
-local pg = player:FindFirstChild("PlayerGui")
-local roots = {}
-if shopRoot then table.insert(roots, shopRoot) end
-if pg and pg ~= shopRoot then table.insert(roots, pg) end
-for _, rootToScan in ipairs(roots) do
-for _, obj in ipairs(rootToScan:GetDescendants()) do
-if isGuiObjectActuallyVisible(obj) and (obj:IsA("TextLabel") or obj:IsA("TextButton")) then
-if obj.TextTransparency < 0.95 then
-local txt = obj.Text:lower()
-if txt:find(TARGET_ITEM_KEYWORD, 1, true) then
-return true
-end
-end
-end
-end
-end
-return false
-end
--- VÀO SHOP LÀ BẤM NGẦM QUA TRÁI NGAY ĐỂ TÌM ĐÚNG "HIVE SLOT"
-local function findAndSelectHiveSlot(shopRoot)
-local firstLeft = findArrowButton("left")
-if firstLeft then
-status.Text = "SILENT LEFT (1)..."
-triggerTargetButtonSilently(firstLeft)
-task.wait(0.35)
-end
-if isHiveSlotCurrentlyDisplayed(shopRoot) then
-return true
-end
-for i = 2, 15 do
-local leftArrow = findArrowButton("left")
-if not leftArrow then break end
-status.Text = string.format("SEEKING HIVE SLOT (<- %d)...", i)
-triggerTargetButtonSilently(leftArrow)
-task.wait(0.35)
-if isHiveSlotCurrentlyDisplayed(shopRoot) then
-return true
-end
-end
-for i = 1, 10 do
-local rightArrow = findArrowButton("right")
-if not rightArrow then break end
-status.Text = string.format("SCANNING RIGHT (-> %d)...", i)
-triggerTargetButtonSilently(rightArrow)
-task.wait(0.35)
-if isHiveSlotCurrentlyDisplayed(shopRoot) then
-return true
-end
-end
-return false
-end
--- TÌM NÚT MUA NẰM Ở GIỮA 2 MŨI TÊN:  <  [NÚT MUA]  >
-local function findCenterBuyButtonBetweenArrows(savedLeftX, savedRightX, savedY, shopRoot)
-local pg = player:FindFirstChild("PlayerGui")
-if not pg then return nil end
-local searchRoot = shopRoot or pg
-local curLeft = findArrowButton("left")
-local curRight = findArrowButton("right")
-local leftX = curLeft and (curLeft.AbsolutePosition.X + curLeft.AbsoluteSize.X / 2) or savedLeftX
-local rightX = curRight and (curRight.AbsolutePosition.X + curRight.AbsoluteSize.X / 2) or savedRightX
-local targetY = (curLeft and (curLeft.AbsolutePosition.Y + curLeft.AbsoluteSize.Y / 2))
-or (curRight and (curRight.AbsolutePosition.Y + curRight.AbsoluteSize.Y / 2))
-or savedY
-local bestButton = nil
-local bestScore = math.huge
-for _, obj in ipairs(searchRoot:GetDescendants()) do
-if isValidShopButton(obj) and not isArrowStyleButton(obj) then
-local btnCenterX = obj.AbsolutePosition.X + (obj.AbsoluteSize.X / 2)
-local btnCenterY = obj.AbsolutePosition.Y + (obj.AbsoluteSize.Y / 2)
-local diffY = math.abs(btnCenterY - targetY)
-if diffY <= 45 then
-if leftX and rightX and rightX > leftX then
-if btnCenterX > leftX and btnCenterX < rightX then
-local midX = (leftX + rightX) / 2
-local score = math.abs(btnCenterX - midX) + diffY
-if score < bestScore then
-bestScore = score
-bestButton = obj
-end
-end
-elseif rightX then
-local diffFromRight = rightX - btnCenterX
-if diffFromRight > 10 and diffFromRight < 350 then
-local score = diffFromRight + diffY
-if score < bestScore then
-bestScore = score
-bestButton = obj
-end
-end
-elseif leftX then
-local diffFromLeft = btnCenterX - leftX
-if diffFromLeft > 10 and diffFromLeft < 350 then
-local score = diffFromLeft + diffY
-if score < bestScore then
-bestScore = score
-bestButton = obj
+setStatus("STATUS: FINDING HIVE SLOT TAB...", Color3.fromRGB(0, 255, 180))
+local isOnHiveSlot = ensureHiveSlotTab()
+if isOnHiveSlot then
+local livePrice = scanPriceFromHiveSlotOnly()
+task.wait(0.2)
+if allowBuy and livePrice then
+local currentHoney = getCurrentHoney()
+if currentHoney >= livePrice then
+if ensureHiveSlotTab() then
+local buyBtn = findHiveSlotBuyButton()
+if buyBtn then
+setStatus("STATUS: SILENT BUYING SLOT...", Color3.fromRGB(0, 255, 120))
+clickGuiHidden(buyBtn)
+task.wait(0.7)
+local oldPrice = detectedSlotPrice
+detectedSlotPrice = nil
+if ensureHiveSlotTab() then
+local nextPrice = scanPriceFromHiveSlotOnly()
+if not nextPrice or nextPrice == oldPrice then
+detectedSlotPrice = nil
+saveConfigData(running, nil, potatoLevel)
 end
 end
 end
 end
-end
-end
-return bestButton
-end
--- KIỂM TRA NÚT MUA CÓ HỢP LỆ VÀ CHƯA SỞ HỮU KHÔNG
-local function isSafeToPurchase(buyBtn)
-if not buyBtn then return false end
-local textToCheck = ""
-if buyBtn:IsA("TextButton") then
-textToCheck = buyBtn.Text:lower()
 else
-for _, child in ipairs(buyBtn:GetDescendants()) do
-if child:IsA("TextLabel") then
-textToCheck = textToCheck .. " " .. child.Text:lower()
-end
-end
-end
-if textToCheck:find("owned") or textToCheck:find("equipped")
-or textToCheck:find("max") or textToCheck:find("bought")
-or textToCheck:find("sold out") then
-return false
-end
-return true
-end
--- DỊCH CHUYỂN VÀ KHÓA CHÂN TẠI SHOP
-local function teleportAndLockAtShop()
-local char = player.Character or player.CharacterAdded:Wait()
-local root = char:WaitForChild("HumanoidRootPart")
-root.CFrame = SHOP_POS
-setCharacterLocked(true)
+local missing = livePrice - currentHoney
+setStatus(
+string.format("STATUS: KHONG DU TIEN! (THIEU %s)", formatNumber(missing)),
+Color3.fromRGB(255, 80, 80),
+3.5
+)
 task.wait(1.0)
 end
--- QUY TRÌNH MUA HIVE SLOT
-local function buyHiveSlot()
-status.Text = "HIDING EXTERNAL UIS..."
-hideExternalScriptUIsOnly()
-task.wait(0.25)
-local arrowRef = waitForShopOpen(0.4)
-if not arrowRef then
-status.Text = "OPENING SHOP..."
-pressE()
-arrowRef = waitForShopOpen(2.5)
 end
-if not arrowRef then
-status.Text = "RETRY OPENING SHOP..."
-pressE()
-arrowRef = waitForShopOpen(2.5)
-end
-if not arrowRef then
-status.Text = "SHOP UI NOT FOUND"
-warn("[AUTO BUY] Không mở được giao diện Shop")
-return false
-end
-local initLeft = findArrowButton("left")
-local initRight = findArrowButton("right")
-local savedLeftX = initLeft and (initLeft.AbsolutePosition.X + initLeft.AbsoluteSize.X / 2) or nil
-local savedRightX = initRight and (initRight.AbsolutePosition.X + initRight.AbsoluteSize.X / 2) or nil
-local savedY = arrowRef.AbsolutePosition.Y + (arrowRef.AbsoluteSize.Y / 2)
-local shopRoot = getRootScreenGui(arrowRef) or (arrowRef.Parent and arrowRef.Parent.Parent)
-local foundHiveSlot = findAndSelectHiveSlot(shopRoot)
-if not foundHiveSlot then
-status.Text = "HIVE SLOT NOT FOUND!"
-warn("[AUTO BUY] Không tìm thấy mục 'Hive Slot', hủy mua!")
-task.wait(0.4)
-pressE()
-return false
-end
-status.Text = "FOUND HIVE SLOT!"
-task.wait(0.25)
-local buyBtn = findCenterBuyButtonBetweenArrows(savedLeftX, savedRightX, savedY, shopRoot)
-if not buyBtn then
-status.Text = "CENTER BUY BTN NOT FOUND"
-warn("[AUTO BUY] Không tìm thấy nút mua ở giữa 2 mũi tên")
-pressE()
-return false
-end
-if not isSafeToPurchase(buyBtn) then
-status.Text = "HIVE SLOT OWNED/MAX"
-warn("[AUTO BUY] Hive Slot đã sở hữu hoặc đạt tối đa, bỏ qua!")
-task.wait(0.4)
-pressE()
-return false
-end
-status.Text = "SILENT BUYING HIVE SLOT..."
-triggerTargetButtonSilently(buyBtn)
-task.wait(0.8)
-status.Text = "CLOSING SHOP..."
-pressE()
+else
+setStatus("STATUS: HIVE SLOT TAB NOT FOUND", Color3.fromRGB(255, 80, 80), 2.5)
 task.wait(0.6)
-if waitForShopOpen(0.3) then
-pressE()
-task.wait(0.4)
 end
-status.Text = "HIVE SLOT PURCHASED!"
-return true
+if isAnyShopOpen() then
+triggerShopInteract()
+task.wait(0.35)
 end
-local function executePurchaseRun(forceManual)
-if (not running and not forceManual) or isBuyingNow then return end
-isBuyingNow = true
-local success, err = pcall(function()
-status.Text = "TELEPORTING & LOCKING..."
-teleportAndLockAtShop()
-buyHiveSlot()
+if hrp and hrp.Parent then
+hrp.CFrame = oldCFrame
+end
 end)
-if not success then
-warn("[AUTO BUY ERROR]:", err)
-status.Text = "ERROR - UI RESTORED"
+if not ok then
+warn("[AutoHiveSlot] Error:", err)
 end
-restoreHiddenUIs()
-setCharacterLocked(false)
-remainingTime = COOLDOWN_SECONDS
-saveConfigData(running, remainingTime) -- Lưu lại mốc 30:00 mới sau khi mua xong
 isBuyingNow = false
-if not running then
-status.Text = "SYSTEM: PAUSED (SAVED)"
+if os.clock() >= statusLockUntil then
+setStatus(
+running and "STATUS: ONLINE" or "STATUS: PAUSED (SAVED)",
+running and Color3.fromRGB(0, 255, 80) or Color3.fromRGB(255, 0, 0)
+)
 end
 end
--- NÚT BẤM ĐIỀU KHIỂN TRÊN HUD
+-- =========================================================================
+-- 7. CẬP NHẬT UI NÚT FIX LAG 3 CHẾ ĐỘ (BẤM ĐỔI TRỰC TIẾP)
+-- =========================================================================
+local function syncPotatoButtonUI()
+if potatoLevel == 1 then
+potatoBtn.Text = "⚡ [FIX LAG 1: NHE] ⚡"
+potatoBtn.TextColor3 = Color3.fromRGB(120, 255, 180)
+potatoBtn.BackgroundColor3 = Color3.fromRGB(0, 50, 40)
+potatoRunningGradient.Color = ColorSequence.new({
+ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 80, 50)),
+ColorSequenceKeypoint.new(0.5, Color3.fromRGB(120, 255, 180)),
+ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 80, 50))
+})
+potatoRunningGradient.Enabled = true
+potatoStroke.Color = Color3.fromRGB(255, 255, 255)
+elseif potatoLevel == 2 then
+potatoBtn.Text = "⚡ [FIX LAG 2: VUA (NHUA)] ⚡"
+potatoBtn.TextColor3 = Color3.fromRGB(0, 235, 255)
+potatoBtn.BackgroundColor3 = Color3.fromRGB(0, 55, 70)
+potatoRunningGradient.Color = ColorSequence.new({
+ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 60, 90)),
+ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 240, 255)),
+ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 60, 90))
+})
+potatoRunningGradient.Enabled = true
+potatoStroke.Color = Color3.fromRGB(255, 255, 255)
+elseif potatoLevel == 3 then
+potatoBtn.Text = "🔥 [FIX LAG 3: SIEU NHUA] 🔥"
+potatoBtn.TextColor3 = Color3.fromRGB(255, 210, 80)
+potatoBtn.BackgroundColor3 = Color3.fromRGB(65, 45, 10)
+potatoRunningGradient.Color = ColorSequence.new({
+ColorSequenceKeypoint.new(0.0, Color3.fromRGB(120, 40, 0)),
+ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 220, 90)),
+ColorSequenceKeypoint.new(1.0, Color3.fromRGB(120, 40, 0))
+})
+potatoRunningGradient.Enabled = true
+potatoStroke.Color = Color3.fromRGB(255, 255, 255)
+else
+potatoBtn.Text = "[FIX LAG CUC NHUA: OFF]"
+potatoBtn.TextColor3 = Color3.fromRGB(180, 200, 200)
+potatoBtn.BackgroundColor3 = Color3.fromRGB(16, 26, 26)
+potatoRunningGradient.Enabled = false
+potatoStroke.Color = Color3.fromRGB(40, 85, 70)
+end
+end
+syncPotatoButtonUI()
+if potatoLevel > 0 then
+applyFixLagLevel(potatoLevel)
+end
+potatoBtn.MouseButton1Click:Connect(function()
+potatoLevel = (potatoLevel + 1) % 4
+syncPotatoButtonUI()
+if potatoLevel == 1 then
+setStatus("STATUS: FIX LAG 1 (NHE) ON!", Color3.fromRGB(120, 255, 180), 2.5)
+elseif potatoLevel == 2 then
+setStatus("STATUS: FIX LAG 2 (NHUA VUA) ON!", Color3.fromRGB(0, 235, 255), 2.5)
+elseif potatoLevel == 3 then
+setStatus("STATUS: SIEU CUC DAI (XOA HOA/TOKEN)!", Color3.fromRGB(255, 210, 80), 3)
+else
+setStatus("STATUS: DA TAT FIX LAG (TRA LAI PHAN HOA)!", Color3.fromRGB(255, 160, 160), 2.5)
+end
+applyFixLagLevel(potatoLevel)
+saveConfigData(running, detectedSlotPrice, potatoLevel)
+end)
+-- =========================================================================
+-- 8. RENDER STEPPED & VÒNG LẶP ĐỦ TIỀN LÀ TỰ LÊN MUA NGAY
+-- =========================================================================
+local gradRot = 0
+local potatoGradRot = 0
+local renderConn
+renderConn = RunService.RenderStepped:Connect(function(dt)
+if not gui or not gui.Parent then
+if renderConn then renderConn:Disconnect() end
+if viewportConn then viewportConn:Disconnect() end
+if camConn then camConn:Disconnect() end
+if potatoDescendantConn then potatoDescendantConn:Disconnect() end
+return
+end
+gradRot = (gradRot + dt * 140) % 360
+runningBorderGradient.Rotation = gradRot
+if potatoLevel > 0 then
+local speed = (potatoLevel == 3) and 280 or ((potatoLevel == 2) and 210 or 150)
+potatoGradRot = (potatoGradRot + dt * speed) % 360
+potatoRunningGradient.Rotation = potatoGradRot
+end
+local mouse = UserInputService:GetMouseLocation()
+coordinateText.Text = string.format("X: %d | Y: %d", mouse.X, mouse.Y)
+scanPriceFromHiveSlotOnly()
+local honey = getCurrentHoney()
+if not detectedSlotPrice then
+priceText.Text = "NEXT SLOT: CHECKING..."
+priceText.TextColor3 = Color3.fromRGB(255, 190, 70)
+moneyText.Text = string.format("HONEY: %s [AUTO CHECK]", formatNumber(honey))
+moneyText.TextColor3 = Color3.fromRGB(200, 200, 200)
+else
+priceText.Text = string.format("NEXT SLOT: %s", formatNumber(detectedSlotPrice))
+if honey >= detectedSlotPrice then
+priceText.TextColor3 = Color3.fromRGB(0, 255, 150)
+moneyText.Text = string.format("HONEY: %s [ENOUGH -> BUY!]", formatNumber(honey))
+moneyText.TextColor3 = Color3.fromRGB(0, 255, 120)
+else
+local need = detectedSlotPrice - honey
+priceText.TextColor3 = Color3.fromRGB(255, 220, 80)
+moneyText.Text = string.format("HONEY: %s (NEED %s)", formatNumber(honey), formatNumber(need))
+moneyText.TextColor3 = Color3.fromRGB(255, 180, 70)
+end
+end
+end)
 buyNowBtn.MouseButton1Click:Connect(function()
-if isBuyingNow then return end
 task.spawn(function()
-executePurchaseRun(true)
+visitShop(true, true)
 end)
 end)
 toggleBtn.MouseButton1Click:Connect(function()
 running = not running
-saveConfigData(running, remainingTime) -- Lưu ngay cả trạng thái bật/tắt và thời gian hiện tại
 if running then
 toggleBtn.Text = "[RUNNING: ON]"
 toggleBtn.TextColor3 = Color3.fromRGB(0, 255, 80)
-status.Text = "SYSTEM: ONLINE"
+border.Color = Color3.fromRGB(0, 255, 150)
+setStatus("STATUS: ONLINE", Color3.fromRGB(0, 255, 80))
 else
 toggleBtn.Text = "[RUNNING: OFF]"
-toggleBtn.TextColor3 = Color3.fromRGB(255, 80, 80)
-status.Text = "SYSTEM: PAUSED (SAVED)"
-restoreHiddenUIs()
-setCharacterLocked(false)
+toggleBtn.TextColor3 = Color3.fromRGB(255, 60, 60)
+border.Color = Color3.fromRGB(255, 0, 0)
+setStatus("STATUS: PAUSED (SAVED)", Color3.fromRGB(255, 0, 0))
 end
+saveConfigData(running, detectedSlotPrice, potatoLevel)
 end)
--- VÒNG LẶP ĐẾM NGƯỢC & TỰ ĐỘNG LƯU THỜI GIAN MỖI 5 GIÂY
-local saveTickCounter = 0
 task.spawn(function()
-while true do
+while gui and gui.Parent do
 task.wait(1)
 if running and not isBuyingNow then
-remainingTime -= 1
-saveTickCounter += 1
-if saveTickCounter >= 5 then
-saveTickCounter = 0
-saveConfigData(running, remainingTime)
+if not detectedSlotPrice then
+if (os.clock() - lastCheckAttempt) >= 30 then
+visitShop(false, false)
+elseif os.clock() >= statusLockUntil then
+local waitSec = math.ceil(30 - (os.clock() - lastCheckAttempt))
+setStatus(string.format("STATUS: RETRY CHECK IN %ds...", waitSec), Color3.fromRGB(255, 190, 70))
 end
-if remainingTime <= 0 then
-saveTickCounter = 0
-executePurchaseRun(false)
+elseif getCurrentHoney() >= detectedSlotPrice then
+visitShop(true, false)
+task.wait(3)
+elseif os.clock() >= statusLockUntil then
+setStatus("STATUS: FARMING HONEY...", Color3.fromRGB(0, 255, 80))
 end
 end
-end
-end)
--- LƯU NGAY LẬP TỨC KHI NGƯỜI CHƠI THOÁT GAME
-Players.PlayerRemoving:Connect(function(leavingPlayer)
-if leavingPlayer == player then
-saveConfigData(running, remainingTime)
-end
-end)
--- CẬP NHẬT MÀU VIỀN KHUNG CHÍNH & THẺ "BY: TUAN" THEO TRẠNG THÁI
-local lastVisualState = nil
-RunService.Heartbeat:Connect(function()
-if lastVisualState == running then return end
-lastVisualState = running
-if running then
-status.TextColor3 = Color3.fromRGB(0, 255, 80)
-border.Color = Color3.fromRGB(0, 255, 150)
-creditLabel.TextColor3 = Color3.fromRGB(0, 255, 200)
-runningBorderGradient.Color = ColorSequence.new({
-ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 80, 60)),
-ColorSequenceKeypoint.new(0.35, Color3.fromRGB(0, 255, 170)),
-ColorSequenceKeypoint.new(0.5, Color3.fromRGB(180, 255, 240)),
-ColorSequenceKeypoint.new(0.65, Color3.fromRGB(0, 220, 255)),
-ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 80, 60))
-})
-else
-status.TextColor3 = Color3.fromRGB(255, 0, 0)
-border.Color = Color3.fromRGB(255, 0, 0)
-creditLabel.TextColor3 = Color3.fromRGB(255, 90, 90)
-runningBorderGradient.Color = ColorSequence.new({
-ColorSequenceKeypoint.new(0.0, Color3.fromRGB(90, 15, 15)),
-ColorSequenceKeypoint.new(0.45, Color3.fromRGB(255, 50, 50)),
-ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 180, 180)),
-ColorSequenceKeypoint.new(0.55, Color3.fromRGB(255, 50, 50)),
-ColorSequenceKeypoint.new(1.0, Color3.fromRGB(90, 15, 15))
-})
 end
 end)
