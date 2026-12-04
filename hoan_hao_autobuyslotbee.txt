@@ -11,46 +11,60 @@ local COOLDOWN_SECONDS = 30 * 60 -- 30 phút = 1800 giây
 local SHOP_POS = CFrame.new(-17, 176, -140)
 local TARGET_ITEM_KEYWORD = "hive slot"
 
--- HÀM ĐỌC / LƯU TRẠNG THÁI NÚT BẬT TẮT KHI THOÁT GAME VÀO LẠI
-local function saveRunningState(state)
+-- HÀM LƯU & ĐỌC DỮ LIỆU (TRẠNG THÁI + THỜI GIAN CÒN LẠI)
+local function saveConfigData(isRunning, timeLeft)
+    local clampedTime = math.clamp(math.floor(timeLeft), 0, COOLDOWN_SECONDS)
     local env = (typeof(getgenv) == "function" and getgenv()) or _G
-    env.AutoHiveSlot_SavedRunning = state
+    env.AutoHiveSlot_SavedData = {
+        running = isRunning,
+        remainingTime = clampedTime
+    }
 
     if typeof(writefile) == "function" then
         pcall(function()
-            local data = HttpService:JSONEncode({ running = state })
+            local data = HttpService:JSONEncode({
+                running = isRunning,
+                remainingTime = clampedTime
+            })
             writefile(CONFIG_FILE_NAME, data)
         end)
     end
 end
 
-local function loadRunningState()
+local function loadConfigData()
     if typeof(isfile) == "function" and typeof(readfile) == "function" then
         local ok, result = pcall(function()
             if isfile(CONFIG_FILE_NAME) then
                 local raw = readfile(CONFIG_FILE_NAME)
                 local decoded = HttpService:JSONDecode(raw)
-                if type(decoded) == "table" and type(decoded.running) == "boolean" then
-                    return decoded.running
+                if type(decoded) == "table" then
+                    local savedRun = (type(decoded.running) == "boolean") and decoded.running or true
+                    local savedTime = (type(decoded.remainingTime) == "number")
+                        and math.clamp(math.floor(decoded.remainingTime), 1, COOLDOWN_SECONDS)
+                        or COOLDOWN_SECONDS
+                    return { running = savedRun, remainingTime = savedTime }
                 end
             end
             return nil
         end)
         if ok and result ~= nil then
-            return result
+            return result.running, result.remainingTime
         end
     end
 
     local env = (typeof(getgenv) == "function" and getgenv()) or _G
-    if type(env.AutoHiveSlot_SavedRunning) == "boolean" then
-        return env.AutoHiveSlot_SavedRunning
+    if type(env.AutoHiveSlot_SavedData) == "table" then
+        local savedRun = (type(env.AutoHiveSlot_SavedData.running) == "boolean") and env.AutoHiveSlot_SavedData.running or true
+        local savedTime = (type(env.AutoHiveSlot_SavedData.remainingTime) == "number")
+            and math.clamp(math.floor(env.AutoHiveSlot_SavedData.remainingTime), 1, COOLDOWN_SECONDS)
+            or COOLDOWN_SECONDS
+        return savedRun, savedTime
     end
 
-    return true
+    return true, COOLDOWN_SECONDS
 end
 
-local running = loadRunningState()
-local remainingTime = COOLDOWN_SECONDS
+local running, remainingTime = loadConfigData()
 local isBuyingNow = false
 
 -- Xóa GUI cũ của chính script này nếu chạy lại
@@ -99,12 +113,11 @@ creditContainer.Parent = frame
 Instance.new("UICorner", creditContainer).CornerRadius = UDim.new(0, 8)
 
 local creditStroke = Instance.new("UIStroke")
-creditStroke.Color = Color3.fromRGB(255, 255, 255) -- Dùng màu trắng làm nền cho UIGradient hiển thị chuẩn màu
+creditStroke.Color = Color3.fromRGB(255, 255, 255)
 creditStroke.Thickness = 2
 creditStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 creditStroke.Parent = creditContainer
 
--- Dải màu chạy quanh viền
 local runningBorderGradient = Instance.new("UIGradient")
 runningBorderGradient.Color = ColorSequence.new({
     ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 80, 60)),
@@ -244,30 +257,24 @@ RunService.RenderStepped:Connect(function(dt)
     if isBuyingNow then
         timerText.Text = "NEXT BUY: BUYING..."
     elseif not running then
-        timerText.Text = "NEXT BUY: PAUSED"
-    else
-        timerText.Text = "NEXT BUY: " .. formatTime(remainingTime)
-    end
-
-    -- Xoay dải sáng chạy xung quanh thẻ "by: Tuan"
-    gradientAngle = (gradientAngle + (dt * 180)) % 360
-    runningBorderGradient.Rotation = gradientAngle
+timerText.Text = "PAUSED AT: " .. formatTime(remainingTime)
+else
+timerText.Text = "NEXT BUY: " .. formatTime(remainingTime)
+end
+gradientAngle = (gradientAngle + (dt * 180)) % 360
+runningBorderGradient.Rotation = gradientAngle
 end)
-
 -- NHẤN PHÍM E
 local function pressE()
-    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-    task.wait(0.12)
-    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+task.wait(0.12)
+VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
 end
-
 -- HÀM KÍCH HOẠT NGẦM CHÍNH XÁC DUY NHẤT ĐỐI TƯỢNG MỤC TIÊU
 local function triggerTargetButtonSilently(uiObj)
-    if not uiObj or not uiObj:IsA("GuiButton") then return false end
-
-    local fired = false
-
-    if typeof(getconnections) == "function" then
+if not uiObj or not uiObj:IsA("GuiButton") then return false end
+local fired = false
+if typeof(getconnections) == "function" then
 local events = { uiObj.MouseButton1Click, uiObj.Activated, uiObj.MouseButton1Down, uiObj.MouseButton1Up }
 for _, sig in ipairs(events) do
 local ok, conns = pcall(getconnections, sig)
@@ -674,10 +681,10 @@ if not success then
 warn("[AUTO BUY ERROR]:", err)
 status.Text = "ERROR - UI RESTORED"
 end
--- Trả lại đầy đủ các UI đã ẩn và mở khóa chân
 restoreHiddenUIs()
 setCharacterLocked(false)
 remainingTime = COOLDOWN_SECONDS
+saveConfigData(running, remainingTime) -- Lưu lại mốc 30:00 mới sau khi mua xong
 isBuyingNow = false
 if not running then
 status.Text = "SYSTEM: PAUSED (SAVED)"
@@ -692,7 +699,7 @@ end)
 end)
 toggleBtn.MouseButton1Click:Connect(function()
 running = not running
-saveRunningState(running)
+saveConfigData(running, remainingTime) -- Lưu ngay cả trạng thái bật/tắt và thời gian hiện tại
 if running then
 toggleBtn.Text = "[RUNNING: ON]"
 toggleBtn.TextColor3 = Color3.fromRGB(0, 255, 80)
@@ -705,16 +712,29 @@ restoreHiddenUIs()
 setCharacterLocked(false)
 end
 end)
--- VÒNG LẶP ĐẾM NGƯỢC 30 PHÚT
+-- VÒNG LẶP ĐẾM NGƯỢC & TỰ ĐỘNG LƯU THỜI GIAN MỖI 5 GIÂY
+local saveTickCounter = 0
 task.spawn(function()
 while true do
 task.wait(1)
 if running and not isBuyingNow then
 remainingTime -= 1
+saveTickCounter += 1
+if saveTickCounter >= 5 then
+saveTickCounter = 0
+saveConfigData(running, remainingTime)
+end
 if remainingTime <= 0 then
+saveTickCounter = 0
 executePurchaseRun(false)
 end
 end
+end
+end)
+-- LƯU NGAY LẬP TỨC KHI NGƯỜI CHƠI THOÁT GAME
+Players.PlayerRemoving:Connect(function(leavingPlayer)
+if leavingPlayer == player then
+saveConfigData(running, remainingTime)
 end
 end)
 -- CẬP NHẬT MÀU VIỀN KHUNG CHÍNH & THẺ "BY: TUAN" THEO TRẠNG THÁI
