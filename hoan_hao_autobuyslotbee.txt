@@ -1,0 +1,489 @@
+local Players = game:GetService("Players")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local GuiService = game:GetService("GuiService")
+
+local player = Players.LocalPlayer
+
+local running = true
+local COOLDOWN_SECONDS = 30 * 60 -- 30 phút = 1800 giây
+local SHOP_POS = CFrame.new(-17, 176, -140)
+local remainingTime = COOLDOWN_SECONDS
+local isBuyingNow = false
+
+-- Xóa GUI cũ nếu chạy lại script
+local existingGui = player:FindFirstChild("PlayerGui") and player.PlayerGui:FindFirstChild("AutoBuySlots")
+if existingGui then
+    existingGui:Destroy()
+end
+
+-- GUI
+local gui = Instance.new("ScreenGui")
+gui.Name = "AutoBuySlots"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 999
+gui.Parent = player:WaitForChild("PlayerGui")
+
+-- HACKER HUD
+local frame = Instance.new("Frame")
+frame.Name = "HackerHUD"
+frame.Size = UDim2.fromOffset(260, 140)
+frame.AnchorPoint = Vector2.new(1, 1)
+frame.Position = UDim2.new(1, -15, 1, -85)
+frame.BackgroundColor3 = Color3.fromRGB(5, 12, 12)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Parent = gui
+
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+-- VIỀN NEON
+local border = Instance.new("UIStroke")
+border.Color = Color3.fromRGB(0, 255, 150)
+border.Thickness = 1.5
+border.Parent = frame
+
+-- NGUỒN SCRIPT NỔI BẬT PHÍA TRÊN UI (BY: TUAN)
+local creditBadge = Instance.new("TextLabel")
+creditBadge.Name = "CreditBadge"
+creditBadge.Size = UDim2.fromOffset(110, 22)
+creditBadge.Position = UDim2.new(0.5, -55, 0, -28) -- Nằm ngay phía trên giữa khung UI
+creditBadge.BackgroundColor3 = Color3.fromRGB(5, 25, 18)
+creditBadge.Text = "by: Tuan"
+creditBadge.TextColor3 = Color3.fromRGB(0, 255, 180)
+creditBadge.TextSize = 14
+creditBadge.Font = Enum.Font.Code
+creditBadge.Parent = frame
+
+Instance.new("UICorner", creditBadge).CornerRadius = UDim.new(0, 6)
+
+local creditStroke = Instance.new("UIStroke")
+creditStroke.Color = Color3.fromRGB(0, 255, 150)
+creditStroke.Thickness = 1.5
+creditStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+creditStroke.Parent = creditBadge
+
+-- SCALE HUD
+local scale = Instance.new("UIScale")
+scale.Parent = frame
+
+local function updateScale()
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+    local viewport = camera.ViewportSize
+    scale.Scale = math.clamp(
+        math.min(viewport.X / 1000, viewport.Y / 650),
+        0.65,
+        1
+    )
+end
+
+updateScale()
+
+local function connectViewport()
+    local camera = workspace.CurrentCamera
+    if camera then
+        camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
+    end
+end
+
+connectViewport()
+workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    task.wait()
+    connectViewport()
+    updateScale()
+end)
+
+-- TITLE
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -16, 0, 26)
+title.Position = UDim2.fromOffset(8, 4)
+title.BackgroundTransparency = 1
+title.Text = ">> AUTO BUY SYSTEM"
+title.TextColor3 = Color3.fromRGB(0, 255, 150)
+title.TextSize = 14
+title.Font = Enum.Font.Code
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = frame
+
+-- DIVIDER
+local line = Instance.new("Frame")
+line.Position = UDim2.fromOffset(8, 30)
+line.Size = UDim2.new(1, -16, 0, 1)
+line.BackgroundColor3 = Color3.fromRGB(0, 130, 90)
+line.BorderSizePixel = 0
+line.Parent = frame
+
+-- COORDINATE UI
+local coordinateText = Instance.new("TextLabel")
+coordinateText.Position = UDim2.fromOffset(10, 35)
+coordinateText.Size = UDim2.new(1, -20, 0, 20)
+coordinateText.BackgroundTransparency = 1
+coordinateText.Text = "X: 0 | Y: 0"
+coordinateText.TextColor3 = Color3.fromRGB(0, 255, 180)
+coordinateText.TextSize = 13
+coordinateText.Font = Enum.Font.Code
+coordinateText.TextXAlignment = Enum.TextXAlignment.Left
+coordinateText.Parent = frame
+
+-- TIMER UI (ĐỒNG HỒ ĐẾM NGƯỢC 30 PHÚT)
+local timerText = Instance.new("TextLabel")
+timerText.Position = UDim2.fromOffset(10, 57)
+timerText.Size = UDim2.new(1, -20, 0, 24)
+timerText.BackgroundTransparency = 1
+timerText.Text = "NEXT BUY: 30:00"
+timerText.TextColor3 = Color3.fromRGB(0, 255, 220)
+timerText.TextSize = 15
+timerText.Font = Enum.Font.Code
+timerText.TextXAlignment = Enum.TextXAlignment.Left
+timerText.Parent = frame
+
+-- STATUS
+local status = Instance.new("TextLabel")
+status.Position = UDim2.fromOffset(10, 84)
+status.Size = UDim2.new(1, -20, 0, 22)
+status.BackgroundTransparency = 1
+status.Text = "SYSTEM: ONLINE"
+status.TextColor3 = Color3.fromRGB(0, 255, 80)
+status.TextSize = 13
+status.Font = Enum.Font.Code
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.Parent = frame
+
+-- NÚT TEST MUA NGAY (TÙY CHỌN TIỆN KIỂM TRA)
+local buyNowBtn = Instance.new("TextButton")
+buyNowBtn.Position = UDim2.fromOffset(10, 110)
+buyNowBtn.Size = UDim2.fromOffset(115, 22)
+buyNowBtn.BackgroundColor3 = Color3.fromRGB(0, 45, 30)
+buyNowBtn.Text = "[BUY NOW]"
+buyNowBtn.TextColor3 = Color3.fromRGB(0, 255, 150)
+buyNowBtn.TextSize = 12
+buyNowBtn.Font = Enum.Font.Code
+buyNowBtn.Parent = frame
+Instance.new("UICorner", buyNowBtn).CornerRadius = UDim.new(0, 5)
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Position = UDim2.fromOffset(135, 110)
+toggleBtn.Size = UDim2.fromOffset(115, 22)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(0, 45, 30)
+toggleBtn.Text = "[RUNNING: ON]"
+toggleBtn.TextColor3 = Color3.fromRGB(0, 255, 80)
+toggleBtn.TextSize = 12
+toggleBtn.Font = Enum.Font.Code
+toggleBtn.Parent = frame
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 5)
+
+local function formatTime(sec)
+    local clamped = math.max(0, math.floor(sec))
+    local mins = math.floor(clamped / 60)
+    local secs = clamped % 60
+    return string.format("%02d:%02d", mins, secs)
+end
+
+-- CẬP NHẬT TỌA ĐỘ CHUỘT & ĐỒNG HỒ
+RunService.RenderStepped:Connect(function()
+    local mouse = UserInputService:GetMouseLocation()
+    coordinateText.Text = string.format("X: %d | Y: %d", mouse.X, mouse.Y)
+
+    if isBuyingNow then
+        timerText.Text = "NEXT BUY: BUYING..."
+    else
+        timerText.Text = "NEXT BUY: " .. formatTime(remainingTime)
+    end
+end)
+
+-- CLICK HIGHLIGHT
+local function showClick(x, y)
+    local circle = Instance.new("Frame")
+    circle.AnchorPoint = Vector2.new(0.5, 0.5)
+    circle.Position = UDim2.fromOffset(x, y)
+    circle.Size = UDim2.fromOffset(12, 12)
+    circle.BackgroundColor3 = Color3.fromRGB(0, 255, 150)
+    circle.BackgroundTransparency = 0.1
+    circle.ZIndex = 100
+    circle.Parent = gui
+
+    Instance.new("UICorner", circle).CornerRadius = UDim.new(1, 0)
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(255, 255, 255)
+    stroke.Thickness = 2
+    stroke.Parent = circle
+
+    local tween = TweenService:Create(
+        circle,
+        TweenInfo.new(0.45),
+        {
+            Size = UDim2.fromOffset(45, 45),
+            BackgroundTransparency = 1
+        }
+    )
+
+    local fade = TweenService:Create(stroke, TweenInfo.new(0.45), { Transparency = 1 })
+
+    tween:Play()
+    fade:Play()
+
+    tween.Completed:Connect(function()
+        circle:Destroy()
+    end)
+end
+
+-- NHẤN PHÍM E
+local function pressE()
+    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+    task.wait(0.12)
+    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+end
+
+-- CLICK TRỰC TIẾP VÀO ĐỐI TƯỢNG UI (FIX ĂN NGAY LẦN ĐẦU)
+local function clickGuiObject(uiObj)
+    if not uiObj or not uiObj:IsA("GuiButton") then return false end
+
+    local inset = GuiService:GetGuiInset()
+    local pos = uiObj.AbsolutePosition
+    local size = uiObj.AbsoluteSize
+    if size.X <= 0 or size.Y <= 0 then return false end
+
+    local visualX = pos.X + (size.X / 2)
+    local visualY = pos.Y + (size.Y / 2)
+    local clickX = visualX + inset.X
+    local clickY = visualY + inset.Y
+
+    showClick(visualX, visualY)
+
+    -- Di chuyển chuột 2 nhịp để UI kịp nhận hover/focus ngay lần đầu
+    VirtualInputManager:SendMouseMoveEvent(clickX, clickY, game)
+    task.wait(0.08)
+    VirtualInputManager:SendMouseMoveEvent(clickX + 1, clickY + 1, game)
+    task.wait(0.05)
+    VirtualInputManager:SendMouseMoveEvent(clickX, clickY, game)
+    task.wait(0.08)
+
+    -- Nhấn & thả chuột trái
+    VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, true, game, 1)
+    task.wait(0.12)
+    VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, false, game, 1)
+    task.wait(0.08)
+
+    return true
+end
+
+-- KIỂM TRA UI CÓ HIỂN THỊ RÕ RÀNG
+local function isVisible(obj)
+    if not obj:IsA("GuiObject") or not obj.Visible then return false end
+    if obj:IsDescendantOf(gui) then return false end
+    if obj.AbsoluteSize.X <= 1 or obj.AbsoluteSize.Y <= 1 then return false end
+
+    if obj:IsA("TextButton") and obj.TextTransparency >= 0.95 then return false end
+    if obj:IsA("ImageButton") and obj.ImageTransparency >= 0.95 then return false end
+
+    local parent = obj.Parent
+    while parent and parent ~= player.PlayerGui do
+        if parent:IsA("ScreenGui") and not parent.Enabled then return false end
+        if parent:IsA("GuiObject") and not parent.Visible then return false end
+        parent = parent.Parent
+    end
+
+    return true
+end
+
+-- NHẬN DIỆN NÚT MŨI TÊN TRÁI (CHỜ NGẮN NẾU VỪA MỞ SHOP)
+local function findLeftArrow()
+    local pg = player:FindFirstChild("PlayerGui")
+    if not pg then return nil end
+
+    for _, obj in ipairs(pg:GetDescendants()) do
+        if obj:IsA("TextButton") and obj.Active and isVisible(obj) then
+            local txt = obj.Text
+            local name = obj.Name:lower()
+local matched = txt:find("◀", 1, true)
+or txt:find("‹", 1, true)
+or txt:find("❮", 1, true)
+or txt:find("<", 1, true)
+or name:find("left")
+or name:find("previous")
+or name:find("arrow")
+if matched then
+return obj
+end
+end
+end
+for _, obj in ipairs(pg:GetDescendants()) do
+if obj:IsA("ImageButton") and obj.Active and isVisible(obj) then
+local name = obj.Name:lower()
+if name:find("left") or name:find("previous") or name:find("arrow") then
+return obj
+end
+end
+end
+return nil
+end
+local function waitForLeftArrow(timeout)
+local deadline = os.clock() + (timeout or 2.5)
+while os.clock() < deadline do
+local arrow = findLeftArrow()
+if arrow then
+return arrow
+end
+task.wait(0.1)
+end
+return nil
+end
+-- TÌM NÚT UI NẰM NGAY BÊN PHẢI CỦA MŨI TÊN TRÁI
+local function findRightButtonOf(leftArrow)
+local pg = player:FindFirstChild("PlayerGui")
+if not pg or not leftArrow then return nil end
+local arrowCenterX = leftArrow.AbsolutePosition.X + (leftArrow.AbsoluteSize.X / 2)
+local arrowCenterY = leftArrow.AbsolutePosition.Y + (leftArrow.AbsoluteSize.Y / 2)
+local bestButton = nil
+local shortestDistanceX = math.huge
+for _, obj in ipairs(pg:GetDescendants()) do
+if obj ~= leftArrow and obj:IsA("GuiButton") and obj.Active and isVisible(obj) then
+local btnCenterX = obj.AbsolutePosition.X + (obj.AbsoluteSize.X / 2)
+local btnCenterY = obj.AbsolutePosition.Y + (obj.AbsoluteSize.Y / 2)
+local diffX = btnCenterX - arrowCenterX
+local diffY = math.abs(btnCenterY - arrowCenterY)
+if diffX > 10 and diffY <= 45 then
+if diffX < shortestDistanceX then
+shortestDistanceX = diffX
+bestButton = obj
+end
+end
+end
+end
+return bestButton
+end
+-- ĐỨNG CỨNG TẠI VỊ TRÍ SHOP TRONG 3 GIÂY
+local function freezeAtShop(duration)
+local char = player.Character or player.CharacterAdded:Wait()
+local root = char:WaitForChild("HumanoidRootPart")
+root.CFrame = SHOP_POS
+root.AssemblyLinearVelocity = Vector3.zero
+root.AssemblyAngularVelocity = Vector3.zero
+root.Anchored = true
+local startTime = os.clock()
+while os.clock() - startTime < duration do
+if not running then break end
+if root and root.Parent then
+root.CFrame = SHOP_POS
+root.AssemblyLinearVelocity = Vector3.zero
+root.AssemblyAngularVelocity = Vector3.zero
+end
+local remaining = math.max(0, duration - (os.clock() - startTime))
+status.Text = string.format("FREEZING AT SHOP (%.1fs)...", remaining)
+task.wait(0.05)
+end
+if root and root.Parent then
+root.Anchored = false
+end
+end
+-- TELEPORT SHOP
+local function teleportToShop()
+local char = player.Character or player.CharacterAdded:Wait()
+local root = char:WaitForChild("HumanoidRootPart")
+root.CFrame = SHOP_POS
+freezeAtShop(3)
+end
+-- QUY TRÌNH MUA SLOT BẰNG NHẬN DIỆN UI
+local function buySlot()
+isBuyingNow = true
+status.Text = "OPENING SHOP..."
+pressE()
+task.wait(1.2)
+status.Text = "SEARCHING LEFT ARROW..."
+local leftArrow = waitForLeftArrow(2.5)
+if not leftArrow then
+status.Text = "LEFT ARROW NOT FOUND"
+warn("[AUTO BUY] Không tìm thấy nút mũi tên trái")
+pressE()
+isBuyingNow = false
+return false
+end
+status.Text = "CLICKING LEFT ARROW..."
+clickGuiObject(leftArrow)
+task.wait(0.8)
+status.Text = "SEARCHING RIGHT UI..."
+local rightBtn = findRightButtonOf(leftArrow)
+if not rightBtn then
+status.Text = "RIGHT UI NOT FOUND"
+warn("[AUTO BUY] Không tìm thấy nút UI bên phải mũi tên")
+pressE()
+isBuyingNow = false
+return false
+end
+status.Text = "CLICKING RIGHT UI..."
+clickGuiObject(rightBtn)
+task.wait(0.8)
+status.Text = "CLOSING SHOP..."
+pressE()
+task.wait(0.5)
+status.Text = "CYCLE COMPLETED!"
+isBuyingNow = false
+return true
+end
+local function executePurchaseRun()
+if not running then return end
+isBuyingNow = true
+status.Text = "TELEPORTING TO SHOP..."
+teleportToShop()
+if not running then
+isBuyingNow = false
+return
+end
+buySlot()
+remainingTime = COOLDOWN_SECONDS
+end
+-- NÚT BẤM ĐIỀU KHIỂN TRÊN HUD
+buyNowBtn.MouseButton1Click:Connect(function()
+if isBuyingNow then return end
+task.spawn(function()
+executePurchaseRun()
+end)
+end)
+toggleBtn.MouseButton1Click:Connect(function()
+running = not running
+if running then
+toggleBtn.Text = "[RUNNING: ON]"
+toggleBtn.TextColor3 = Color3.fromRGB(0, 255, 80)
+status.Text = "SYSTEM: ONLINE"
+else
+toggleBtn.Text = "[RUNNING: OFF]"
+toggleBtn.TextColor3 = Color3.fromRGB(255, 80, 80)
+status.Text = "SYSTEM: PAUSED"
+local char = player.Character
+local root = char and char:FindFirstChild("HumanoidRootPart")
+if root then
+root.Anchored = false
+end
+end
+end)
+-- VÒNG LẶP ĐẾM NGƯỢC 30 PHÚT
+task.spawn(function()
+while true do
+task.wait(1)
+if running and not isBuyingNow then
+remainingTime -= 1
+if remainingTime <= 0 then
+executePurchaseRun()
+end
+end
+end
+end)
+-- MÀU VIỀN & TRẠNG THÁI
+RunService.Heartbeat:Connect(function()
+if running then
+status.TextColor3 = Color3.fromRGB(0, 255, 80)
+border.Color = Color3.fromRGB(0, 255, 150)
+creditStroke.Color = Color3.fromRGB(0, 255, 150)
+creditBadge.TextColor3 = Color3.fromRGB(0, 255, 180)
+else
+status.TextColor3 = Color3.fromRGB(255, 0, 0)
+border.Color = Color3.fromRGB(255, 0, 0)
+creditStroke.Color = Color3.fromRGB(255, 0, 0)
+creditBadge.TextColor3 = Color3.fromRGB(255, 80, 80)
+end
+end)
