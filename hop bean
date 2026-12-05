@@ -1825,7 +1825,7 @@ if MainFrame then
     MainFrame.Size = UDim2.new(0, 300, 0, 130)
 end
 
-local setMasterToggle = CreateHackerToggle("master", "Auto Săn Đậu + Hop Server", 68, function(isOn)
+local setMasterToggle = CreateHackerToggle("master", "Auto Fram Bean + Hop Server", 68, function(isOn)
     autoHopEnabled = isOn
     autoFarmSproutEnabled = isOn
     SetAutoResumeState(isOn)
@@ -1838,7 +1838,7 @@ local setMasterToggle = CreateHackerToggle("master", "Auto Săn Đậu + Hop Ser
 
     if isOn then
         QueueScriptForNextServer()
-        StatusLabel.Text = "> Đã bật! Đang quét Đậu & Tổ ong..."
+        StatusLabel.Text = "> On! Check Bean & Hive..."
         if type(SafeFindSprout) == "function" and type(CheckHaveHive) == "function" then
             if SafeFindSprout() and not CheckHaveHive() and type(GoClaimHiveFirst) == "function" then
                 task.spawn(GoClaimHiveFirst)
@@ -1910,5 +1910,5 @@ if fn then
     task.spawn(fn)
 else
     _G.__BAS_SCRIPT_LOADED = false
-    warn("[BAS Sprout Hunter] Lỗi khởi chạy:", err)
+    warn("[BAS Sprout Hunter] Error:", err)
 end
