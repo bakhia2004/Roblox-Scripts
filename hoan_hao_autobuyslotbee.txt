@@ -19,7 +19,6 @@ local function saveConfigData(isRunning, savedPrice, lagLevel)
 		slotPrice = validPrice,
 		potatoLevel = validLevel
 	}
-
 	if typeof(writefile) == "function" then
 		pcall(function()
 			local data = HttpService:JSONEncode({
@@ -40,13 +39,13 @@ local function loadConfigData()
 				local decoded = HttpService:JSONDecode(raw)
 				if type(decoded) == "table" then
 					local savedRun = (type(decoded.running) == "boolean") and decoded.running or true
-					local savedPrice = (type(decoded.slotPrice) == "number" and decoded.slotPrice >= 100000)
-						and decoded.slotPrice
-						or nil
-					local savedLevel = (type(decoded.potatoLevel) == "number" and decoded.potatoLevel >= 0 and decoded.potatoLevel <= 3)
-						and math.floor(decoded.potatoLevel)
-						or 0
-					return { running = savedRun, slotPrice = savedPrice, potatoLevel = savedLevel }
+					local savedPrice = (type(decoded.slotPrice) == "number" and decoded.slotPrice >= 100000) and decoded.slotPrice or nil
+					local savedLevel = (type(decoded.potatoLevel) == "number" and decoded.potatoLevel >= 0 and decoded.potatoLevel <= 3) and math.floor(decoded.potatoLevel) or 0
+					return {
+						running = savedRun,
+						slotPrice = savedPrice,
+						potatoLevel = savedLevel
+					}
 				end
 			end
 			return nil
@@ -55,19 +54,13 @@ local function loadConfigData()
 			return result.running, result.slotPrice, result.potatoLevel
 		end
 	end
-
 	local env = (typeof(getgenv) == "function" and getgenv()) or _G
 	if type(env.AutoHiveSlot_SavedData) == "table" then
 		local savedRun = (type(env.AutoHiveSlot_SavedData.running) == "boolean") and env.AutoHiveSlot_SavedData.running or true
-		local savedPrice = (type(env.AutoHiveSlot_SavedData.slotPrice) == "number" and env.AutoHiveSlot_SavedData.slotPrice >= 100000)
-			and env.AutoHiveSlot_SavedData.slotPrice
-			or nil
-		local savedLevel = (type(env.AutoHiveSlot_SavedData.potatoLevel) == "number" and env.AutoHiveSlot_SavedData.potatoLevel >= 0 and env.AutoHiveSlot_SavedData.potatoLevel <= 3)
-			and math.floor(env.AutoHiveSlot_SavedData.potatoLevel)
-			or 0
+		local savedPrice = (type(env.AutoHiveSlot_SavedData.slotPrice) == "number" and env.AutoHiveSlot_SavedData.slotPrice >= 100000) and env.AutoHiveSlot_SavedData.slotPrice or nil
+		local savedLevel = (type(env.AutoHiveSlot_SavedData.potatoLevel) == "number" and env.AutoHiveSlot_SavedData.potatoLevel >= 0 and env.AutoHiveSlot_SavedData.potatoLevel <= 3) and math.floor(env.AutoHiveSlot_SavedData.potatoLevel) or 0
 		return savedRun, savedPrice, savedLevel
 	end
-
 	return true, nil, 0
 end
 
@@ -106,10 +99,11 @@ end
 local function isFieldFlowerOrTokenOrBee(obj)
 	local cur = obj
 	for _ = 1, 6 do
-		if not cur or cur == workspace then break end
+		if not cur or cur == workspace then
+			break
+		end
 		local n = cur.Name:lower()
-		if n == "flowers" or n == "collectibles" or n == "bees" or n == "particles"
-			or n:find("flower") or n:find("pollen") or n:find("token") or n:find("collectible") then
+		if n == "flowers" or n == "collectibles" or n == "bees" or n == "particles" or n:find("flower") or n:find("pollen") or n:find("token") or n:find("collectible") then
 			if not n:find("honeycomb") then
 				return true
 			end
@@ -133,22 +127,23 @@ local function backupBasePart(obj)
 end
 
 local function processObjectForLevel(obj, level)
-	if not obj or level <= 0 then return end
-	if player.Character and obj:IsDescendantOf(player.Character) then return end
-
+	if not obj or level <= 0 then
+		return
+	end
+	if player.Character and obj:IsDescendantOf(player.Character) then
+		return
+	end
 	pcall(function()
 		if obj:IsA("BasePart") then
 			backupBasePart(obj)
 			obj.CastShadow = false
 			obj.Reflectance = 0
-
 			if level >= 2 then
 				obj.Material = Enum.Material.SmoothPlastic
 				if obj:IsA("MeshPart") then
 					obj.TextureID = ""
 				end
 			end
-
 			if level >= 3 then
 				if isFieldFlowerOrTokenOrBee(obj) then
 					obj.Transparency = 1
@@ -196,7 +191,6 @@ local function restoreNormalGraphics()
 		settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic
 		settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.DistanceBased
 	end)
-
 	if originalBackup.lighting then
 		pcall(function()
 			Lighting.GlobalShadows = originalBackup.lighting.GlobalShadows
@@ -208,7 +202,6 @@ local function restoreNormalGraphics()
 			Lighting.Ambient = originalBackup.lighting.Ambient
 		end)
 	end
-
 	local terrain = workspace:FindFirstChildOfClass("Terrain")
 	if terrain and originalBackup.terrain then
 		pcall(function()
@@ -219,11 +212,8 @@ local function restoreNormalGraphics()
 			terrain.Decoration = originalBackup.terrain.Decoration
 		end)
 	end
-
 	task.spawn(function()
 		local count = 0
-
-		-- 1. Khôi phục toàn bộ BasePart
 		for part, props in pairs(originalBackup.parts) do
 			if part and part.Parent then
 				pcall(function()
@@ -239,10 +229,10 @@ local function restoreNormalGraphics()
 			end
 			originalBackup.parts[part] = nil
 			count += 1
-			if count % 500 == 0 then task.wait() end
+			if count % 500 == 0 then
+				task.wait()
+			end
 		end
-
-		-- 2. Khôi phục toàn bộ Decal / Texture (bông hoa, phấn hoa, mặt token)
 		for decal, oldTrans in pairs(originalBackup.decals) do
 			if decal and decal.Parent then
 				pcall(function()
@@ -251,8 +241,6 @@ local function restoreNormalGraphics()
 			end
 			originalBackup.decals[decal] = nil
 		end
-
-		-- 3. Khôi phục SurfaceAppearance
 		for surfApp, oldParent in pairs(originalBackup.surfaceApps) do
 			if surfApp and oldParent and oldParent.Parent then
 				pcall(function()
@@ -261,8 +249,6 @@ local function restoreNormalGraphics()
 			end
 			originalBackup.surfaceApps[surfApp] = nil
 		end
-
-		-- 4. Khôi phục toàn bộ hạt phấn hoa, Trail, BillboardGui token
 		for eff, oldEnabled in pairs(originalBackup.effects) do
 			if eff and eff.Parent then
 				pcall(function()
@@ -271,19 +257,21 @@ local function restoreNormalGraphics()
 			end
 			originalBackup.effects[eff] = nil
 		end
-
-		-- 5. Quét bổ sung thư mục Flowers & Collectibles để chắc chắn 100% phấn hoa hiện lại
 		for _, folderName in ipairs({"Flowers", "Collectibles", "Particles", "Bees"}) do
 			local folder = workspace:FindFirstChild(folderName)
 			if folder then
 				for _, item in ipairs(folder:GetDescendants()) do
 					pcall(function()
 						if item:IsA("Decal") or item:IsA("Texture") then
-							if item.Transparency >= 1 then item.Transparency = 0 end
+							if item.Transparency >= 1 then
+								item.Transparency = 0
+							end
 						elseif item:IsA("ParticleEmitter") or item:IsA("Trail") or item:IsA("BillboardGui") or item:IsA("SurfaceGui") then
 							item.Enabled = true
 						elseif item:IsA("BasePart") and folderName == "Collectibles" then
-							if item.Transparency >= 1 then item.Transparency = 0 end
+							if item.Transparency >= 1 then
+								item.Transparency = 0
+							end
 						end
 					end)
 				end
@@ -291,25 +279,26 @@ local function restoreNormalGraphics()
 		end
 	end)
 end
+
 local function applyFixLagLevel(level)
-if level <= 0 then
-restoreNormalGraphics()
-return
-end
-restoreNormalGraphics()
-task.wait(0.15)
-pcall(function()
-if level == 1 then
-settings().Rendering.QualityLevel = Enum.QualityLevel.Level03
-else
-settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
-settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01
-end
-end)
-pcall(function()
-if not originalBackup.lighting then
-originalBackup.lighting = {
-GlobalShadows = Lighting.GlobalShadows,
+	if level <= 0 then
+		restoreNormalGraphics()
+		return
+	end
+	restoreNormalGraphics()
+	task.wait(0.15)
+	pcall(function()
+		if level == 1 then
+			settings().Rendering.QualityLevel = Enum.QualityLevel.Level03
+		else
+			settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+			settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01
+		end
+	end)
+	pcall(function()
+		if not originalBackup.lighting then
+			originalBackup.lighting = {
+				GlobalShadows = Lighting.GlobalShadows,
 FogEnd = Lighting.FogEnd,
 Brightness = Lighting.Brightness,
 EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
@@ -357,7 +346,9 @@ end
 task.spawn(function()
 local descendants = workspace:GetDescendants()
 for i = 1, #descendants do
-if potatoLevel ~= level then break end
+if potatoLevel ~= level then
+break
+end
 processObjectForLevel(descendants[i], level)
 if i % 500 == 0 then
 task.wait()
@@ -431,14 +422,18 @@ local scale = Instance.new("UIScale")
 scale.Parent = frame
 local function updateScale()
 local camera = workspace.CurrentCamera
-if not camera then return end
+if not camera then
+return
+end
 local viewport = camera.ViewportSize
 scale.Scale = math.clamp(math.min(viewport.X / 1000, viewport.Y / 650), 0.65, 1)
 end
 updateScale()
 local viewportConn
 local function connectViewport()
-if viewportConn then viewportConn:Disconnect() end
+if viewportConn then
+viewportConn:Disconnect()
+end
 local camera = workspace.CurrentCamera
 if camera then
 viewportConn = camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
@@ -506,23 +501,34 @@ status.TextSize = 12
 status.Font = Enum.Font.Code
 status.TextXAlignment = Enum.TextXAlignment.Left
 status.Parent = frame
+-- 3 nút điều khiển trên 1 hàng: [BUY NOW] - [CHECK] - [ON/OFF]
 local buyNowBtn = Instance.new("TextButton")
 buyNowBtn.Position = UDim2.fromOffset(10, 128)
-buyNowBtn.Size = UDim2.fromOffset(122, 24)
+buyNowBtn.Size = UDim2.fromOffset(82, 24)
 buyNowBtn.BackgroundColor3 = Color3.fromRGB(0, 45, 30)
 buyNowBtn.Text = "[BUY NOW]"
 buyNowBtn.TextColor3 = Color3.fromRGB(0, 255, 150)
-buyNowBtn.TextSize = 12
+buyNowBtn.TextSize = 11
 buyNowBtn.Font = Enum.Font.Code
 buyNowBtn.Parent = frame
 Instance.new("UICorner", buyNowBtn).CornerRadius = UDim.new(0, 5)
+local checkPriceBtn = Instance.new("TextButton")
+checkPriceBtn.Position = UDim2.fromOffset(96, 128)
+checkPriceBtn.Size = UDim2.fromOffset(82, 24)
+checkPriceBtn.BackgroundColor3 = Color3.fromRGB(20, 45, 55)
+checkPriceBtn.Text = "[CHECK]"
+checkPriceBtn.TextColor3 = Color3.fromRGB(0, 230, 255)
+checkPriceBtn.TextSize = 11
+checkPriceBtn.Font = Enum.Font.Code
+checkPriceBtn.Parent = frame
+Instance.new("UICorner", checkPriceBtn).CornerRadius = UDim.new(0, 5)
 local toggleBtn = Instance.new("TextButton")
-toggleBtn.Position = UDim2.fromOffset(143, 128)
-toggleBtn.Size = UDim2.fromOffset(122, 24)
+toggleBtn.Position = UDim2.fromOffset(182, 128)
+toggleBtn.Size = UDim2.fromOffset(83, 24)
 toggleBtn.BackgroundColor3 = Color3.fromRGB(0, 45, 30)
-toggleBtn.Text = running and "[RUNNING: ON]" or "[RUNNING: OFF]"
+toggleBtn.Text = running and "[ON]" or "[OFF]"
 toggleBtn.TextColor3 = running and Color3.fromRGB(0, 255, 80) or Color3.fromRGB(255, 60, 60)
-toggleBtn.TextSize = 12
+toggleBtn.TextSize = 11
 toggleBtn.Font = Enum.Font.Code
 toggleBtn.Parent = frame
 Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 5)
@@ -564,7 +570,9 @@ statusLockUntil = os.clock() + holdSeconds
 end
 end
 local function formatNumber(n)
-if not n then return "???" end
+if not n then
+return "???"
+end
 if n >= 1e12 then
 return string.format("%.2fT", n / 1e12)
 elseif n >= 1e9 then
@@ -589,7 +597,9 @@ end
 return 0
 end
 local function parsePriceFromText(str)
-if type(str) ~= "string" or str == "" then return nil end
+if type(str) ~= "string" or str == "" then
+return nil
+end
 local clean = str:gsub(",", ""):gsub("%s+", "")
 local lowerClean = clean:lower()
 if lowerClean:find("%%") or lowerClean:find("lvl") or lowerClean:find("slot") or lowerClean:find("max") then
@@ -597,22 +607,40 @@ return nil
 end
 local numStr, suffix = clean:match("([%d%.]+)([KMBTkmbt]?)")
 local num = tonumber(numStr)
-if not num or num <= 0 then return nil end
+if not num or num <= 0 then
+return nil
+end
 suffix = suffix:upper()
-if suffix == "K" then num = num * 1e3
-elseif suffix == "M" then num = num * 1e6
-elseif suffix == "B" then num = num * 1e9
-elseif suffix == "T" then num = num * 1e12
+if suffix == "K" then
+num = num * 1e3
+elseif suffix == "M" then
+num = num * 1e6
+elseif suffix == "B" then
+num = num * 1e9
+elseif suffix == "T" then
+num = num * 1e12
 end
 return math.floor(num)
 end
 local function isVisible(obj)
-if not obj or not obj:IsA("GuiObject") or not obj.Visible then return false end
-if obj:IsDescendantOf(gui) then return false end
-if obj.AbsoluteSize.X <= 1 or obj.AbsoluteSize.Y <= 1 then return false end
-if obj:IsA("TextButton") and obj.TextTransparency >= 0.95 then return false end
-if obj:IsA("ImageButton") and obj.ImageTransparency >= 0.95 then return false end
-if obj:IsA("TextLabel") and obj.TextTransparency >= 0.95 then return false end
+if not obj or not obj:IsA("GuiObject") or not obj.Visible then
+return false
+end
+if obj:IsDescendantOf(gui) then
+return false
+end
+if obj.AbsoluteSize.X <= 1 or obj.AbsoluteSize.Y <= 1 then
+return false
+end
+if obj:IsA("TextButton") and obj.TextTransparency >= 0.95 then
+return false
+end
+if obj:IsA("ImageButton") and obj.ImageTransparency >= 0.95 then
+return false
+end
+if obj:IsA("TextLabel") and obj.TextTransparency >= 0.95 then
+return false
+end
 local parent = obj.Parent
 while parent and parent ~= playerGui do
 if parent:IsA("GuiObject") and not parent.Visible then
@@ -646,7 +674,9 @@ end
 return nil
 end
 local function isAnyShopOpen()
-if getActiveHiveSlotContainer() then return true end
+if getActiveHiveSlotContainer() then
+return true
+end
 for _, obj in ipairs(playerGui:GetDescendants()) do
 if isVisible(obj) and obj:IsA("GuiButton") then
 local n = obj.Name:lower()
@@ -660,7 +690,9 @@ return false
 end
 local function scanPriceFromHiveSlotOnly()
 local container = getActiveHiveSlotContainer()
-if not container then return nil end
+if not container then
+return nil
+end
 for _, obj in ipairs(container:GetDescendants()) do
 if isVisible(obj) and (obj:IsA("TextLabel") or obj:IsA("TextButton")) then
 local txt = obj.Text
@@ -668,14 +700,7 @@ local lower = txt:lower()
 local nameLower = obj.Name:lower()
 local parentNameLower = (obj.Parent and obj.Parent.Name:lower()) or ""
 if not lower:find(TARGET_ITEM_KEYWORD, 1, true) then
-local isPriceField = lower:find("honey")
-or nameLower:find("cost")
-or nameLower:find("price")
-or nameLower:find("purchase")
-or nameLower:find("buy")
-or parentNameLower:find("cost")
-or parentNameLower:find("price")
-or parentNameLower:find("purchase")
+local isPriceField = lower:find("honey") or nameLower:find("cost") or nameLower:find("price") or nameLower:find("purchase") or nameLower:find("buy") or parentNameLower:find("cost") or parentNameLower:find("price") or parentNameLower:find("purchase")
 if isPriceField then
 local val = parsePriceFromText(txt)
 if val and val >= 100000 then
@@ -695,11 +720,15 @@ end
 -- 5. CLICK ẨN & TƯƠNG TÁC SHOP NGẦM
 -- =========================================================================
 local function fireSignalSafe(signalObj)
-if not signalObj then return false end
+if not signalObj then
+return false
+end
 local fired = false
 if typeof(firesignal) == "function" then
 local ok = pcall(firesignal, signalObj)
-if ok then fired = true end
+if ok then
+fired = true
+end
 end
 if not fired and typeof(getconnections) == "function" then
 local ok, conns = pcall(getconnections, signalObj)
@@ -717,7 +746,9 @@ end
 return fired
 end
 local function clickGuiHidden(uiObj)
-if not uiObj or not uiObj:IsA("GuiButton") then return false end
+if not uiObj or not uiObj:IsA("GuiButton") then
+return false
+end
 fireSignalSafe(uiObj.MouseButton1Down)
 task.wait(0.03)
 fireSignalSafe(uiObj.MouseButton1Up)
@@ -767,7 +798,9 @@ return leftBtn, rightBtn
 end
 local function findHiveSlotBuyButton()
 local container = getActiveHiveSlotContainer()
-if not container then return nil end
+if not container then
+return nil
+end
 for _, obj in ipairs(container:GetDescendants()) do
 if isVisible(obj) and obj:IsA("GuiButton") then
 local nameLower = obj.Name:lower()
@@ -780,9 +813,13 @@ end
 return nil
 end
 local function ensureHiveSlotTab()
-if getActiveHiveSlotContainer() then return true end
+if getActiveHiveSlotContainer() then
+return true
+end
 for _ = 1, 8 do
-if getActiveHiveSlotContainer() then return true end
+if getActiveHiveSlotContainer() then
+return true
+end
 local leftBtn = findArrowButtons()
 if leftBtn then
 clickGuiHidden(leftBtn)
@@ -792,7 +829,9 @@ break
 end
 end
 for _ = 1, 8 do
-if getActiveHiveSlotContainer() then return true end
+if getActiveHiveSlotContainer() then
+return true
+end
 local _, rightBtn = findArrowButtons()
 if rightBtn then
 clickGuiHidden(rightBtn)
@@ -804,28 +843,45 @@ end
 return getActiveHiveSlotContainer() ~= nil
 end
 -- =========================================================================
--- 6. QUY TRÌNH TELE CHECK GIÁ & MUA AN TOÀN
+-- 6. QUY TRÌNH TELE CHECK GIÁ & MUA AN TOÀN (KHÓA CỨNG + AUTO CHECK NEXT SLOT)
 -- =========================================================================
 local function visitShop(allowBuy, isManualClick)
-if isBuyingNow then return end
+if isBuyingNow then
+return
+end
 local char = player.Character
 local hrp = char and char:FindFirstChild("HumanoidRootPart")
 local hum = char and char:FindFirstChildOfClass("Humanoid")
-if not hrp or not hum or hum.Health <= 0 then return end
+if not hrp or not hum or hum.Health <= 0 then
+return
+end
 isBuyingNow = true
 lastCheckAttempt = os.clock()
 local oldCFrame = hrp.CFrame
+-- Vòng lặp khóa cứng tọa độ & neo nhân vật tại SHOP_POS
+local lockConn
+lockConn = RunService.Heartbeat:Connect(function()
+local c = player.Character
+local root = c and c:FindFirstChild("HumanoidRootPart")
+if root then
+root.Anchored = true
+root.CFrame = SHOP_POS
+root.AssemblyLinearVelocity = Vector3.zero
+root.AssemblyAngularVelocity = Vector3.zero
+end
+end)
 local ok, err = pcall(function()
-setStatus(
-isManualClick and "STATUS: MANUAL TELEPORTING..." or (allowBuy and "STATUS: TELEPORTING TO BUY..." or "STATUS: AUTO CHECKING SLOT..."),
-Color3.fromRGB(0, 255, 180)
-)
-for _ = 1, 7 do
-if hrp and hrp.Parent then
-hrp.CFrame = SHOP_POS
+if isManualClick and allowBuy then
+setStatus("STATUS: MANUAL BUYING...", Color3.fromRGB(0, 255, 180))
+elseif isManualClick and not allowBuy then
+setStatus("STATUS: CHECKING NEXT SLOT...", Color3.fromRGB(0, 230, 255))
+elseif allowBuy then
+setStatus("STATUS: TELEPORTING TO BUY...", Color3.fromRGB(0, 255, 180))
+else
+setStatus("STATUS: AUTO CHECKING SLOT...", Color3.fromRGB(0, 255, 180))
 end
-task.wait(0.1)
-end
+-- Đợi nhân vật ổn định tại vị trí shop
+task.wait(0.45)
 if not isAnyShopOpen() then
 triggerShopInteract()
 task.wait(0.75)
@@ -843,15 +899,34 @@ local buyBtn = findHiveSlotBuyButton()
 if buyBtn then
 setStatus("STATUS: SILENT BUYING SLOT...", Color3.fromRGB(0, 255, 120))
 clickGuiHidden(buyBtn)
-task.wait(0.7)
-local oldPrice = detectedSlotPrice
-detectedSlotPrice = nil
+-- Chờ và tự động đọc giá của Next Slot tiếp theo ngay tại shop
+setStatus("STATUS: CHECKING NEXT SLOT...", Color3.fromRGB(0, 230, 255))
+local oldPrice = livePrice
+local foundNextPrice = nil
+for _ = 1, 6 do
+task.wait(0.3)
 if ensureHiveSlotTab() then
-local nextPrice = scanPriceFromHiveSlotOnly()
-if not nextPrice or nextPrice == oldPrice then
-detectedSlotPrice = nil
-saveConfigData(running, nil, potatoLevel)
+local scanned = scanPriceFromHiveSlotOnly()
+if scanned and scanned ~= oldPrice then
+foundNextPrice = scanned
+break
 end
+end
+end
+if foundNextPrice then
+detectedSlotPrice = foundNextPrice
+saveConfigData(running, detectedSlotPrice, potatoLevel)
+setStatus(
+string.format("STATUS: NEXT SLOT = %s", formatNumber(foundNextPrice)),
+Color3.fromRGB(0, 255, 150),
+2.5
+)
+else
+-- Nếu UI shop chưa kịp nhảy giá mới, đặt về nil để vòng lặp tự động tele check lại ngay
+detectedSlotPrice = nil
+lastCheckAttempt = 0
+saveConfigData(running, nil, potatoLevel)
+setStatus("STATUS: RE-CHECKING NEXT SLOT...", Color3.fromRGB(255, 210, 80), 2.0)
 end
 end
 end
@@ -864,6 +939,13 @@ Color3.fromRGB(255, 80, 80),
 )
 task.wait(1.0)
 end
+elseif not allowBuy and livePrice then
+setStatus(
+string.format("STATUS: NEXT SLOT = %s", formatNumber(livePrice)),
+Color3.fromRGB(0, 230, 255),
+2.5
+)
+task.wait(0.3)
 end
 else
 setStatus("STATUS: HIVE SLOT TAB NOT FOUND", Color3.fromRGB(255, 80, 80), 2.5)
@@ -873,10 +955,20 @@ if isAnyShopOpen() then
 triggerShopInteract()
 task.wait(0.35)
 end
-if hrp and hrp.Parent then
-hrp.CFrame = oldCFrame
-end
 end)
+-- Nhả khóa cứng sau khi mua/check xong (kể cả khi gặp lỗi)
+if lockConn then
+lockConn:Disconnect()
+lockConn = nil
+end
+local currentChar = player.Character
+local currentHrp = currentChar and currentChar:FindFirstChild("HumanoidRootPart")
+if currentHrp then
+currentHrp.Anchored = false
+currentHrp.AssemblyLinearVelocity = Vector3.zero
+currentHrp.AssemblyAngularVelocity = Vector3.zero
+currentHrp.CFrame = oldCFrame
+end
 if not ok then
 warn("[AutoHiveSlot] Error:", err)
 end
@@ -960,10 +1052,18 @@ local potatoGradRot = 0
 local renderConn
 renderConn = RunService.RenderStepped:Connect(function(dt)
 if not gui or not gui.Parent then
-if renderConn then renderConn:Disconnect() end
-if viewportConn then viewportConn:Disconnect() end
-if camConn then camConn:Disconnect() end
-if potatoDescendantConn then potatoDescendantConn:Disconnect() end
+if renderConn then
+renderConn:Disconnect()
+end
+if viewportConn then
+viewportConn:Disconnect()
+end
+if camConn then
+camConn:Disconnect()
+end
+if potatoDescendantConn then
+potatoDescendantConn:Disconnect()
+end
 return
 end
 gradRot = (gradRot + dt * 140) % 360
@@ -1001,15 +1101,22 @@ task.spawn(function()
 visitShop(true, true)
 end)
 end)
+checkPriceBtn.MouseButton1Click:Connect(function()
+task.spawn(function()
+detectedSlotPrice = nil
+saveConfigData(running, nil, potatoLevel)
+visitShop(false, true)
+end)
+end)
 toggleBtn.MouseButton1Click:Connect(function()
 running = not running
 if running then
-toggleBtn.Text = "[RUNNING: ON]"
+toggleBtn.Text = "[ON]"
 toggleBtn.TextColor3 = Color3.fromRGB(0, 255, 80)
 border.Color = Color3.fromRGB(0, 255, 150)
 setStatus("STATUS: ONLINE", Color3.fromRGB(0, 255, 80))
 else
-toggleBtn.Text = "[RUNNING: OFF]"
+toggleBtn.Text = "[OFF]"
 toggleBtn.TextColor3 = Color3.fromRGB(255, 60, 60)
 border.Color = Color3.fromRGB(255, 0, 0)
 setStatus("STATUS: PAUSED (SAVED)", Color3.fromRGB(255, 0, 0))
@@ -1021,10 +1128,10 @@ while gui and gui.Parent do
 task.wait(1)
 if running and not isBuyingNow then
 if not detectedSlotPrice then
-if (os.clock() - lastCheckAttempt) >= 30 then
+if (os.clock() - lastCheckAttempt) >= 15 then
 visitShop(false, false)
 elseif os.clock() >= statusLockUntil then
-local waitSec = math.ceil(30 - (os.clock() - lastCheckAttempt))
+local waitSec = math.ceil(15 - (os.clock() - lastCheckAttempt))
 setStatus(string.format("STATUS: RETRY CHECK IN %ds...", waitSec), Color3.fromRGB(255, 190, 70))
 end
 elseif getCurrentHoney() >= detectedSlotPrice then
