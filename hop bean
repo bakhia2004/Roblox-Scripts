@@ -1301,4 +1301,616 @@ local function ClaimHiveIfNeeded()
             local spawnPos = hive:FindFirstChild("SpawnPos")
             if owner and owner.Value == nil and spawnPos then
                 local dist = hrp and (spawnPos.Position - hrp.Position).Magnitude or 9999
-                table.insert(hiveList, { hive = hive, spawnPos = spawnPo... (Còn 26 KB)
+                table.insert(hiveList, { hive = hive, spawnPos = spawnPos, dist = dist })
+            end
+        end
+        table.sort(hiveList, function(a, b) return a.dist < b.dist end)
+
+        for _, item in ipairs(hiveList) do
+            if HasClaimedHive() then break end
+            local hive = item.hive
+            local owner = hive:FindFirstChild("Owner")
+            local spawnPos = item.spawnPos
+            char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+            if owner and owner.Value == nil and spawnPos and hrp then
+                if StatusLabel then
+                    StatusLabel.Text = "> Có Đậu! Đang chạy lại nhận tổ ong..."
+                end
+
+                -- 1. Bay/chạy lại sát bệ đứng trước tổ ong trống
+                local standPos = spawnPos.Position + Vector3.new(0, 2.5, 0)
+                if (hrp.Position - standPos).Magnitude > 6 then
+                    local dist = (hrp.Position - standPos).Magnitude
+                    local tween = TweenService:Create(
+                        hrp,
+                        TweenInfo.new(math.clamp(dist / 85, 0.1, 4), Enum.EasingStyle.Linear),
+                        { CFrame = CFrame.new(standPos) * hrp.CFrame.Rotation }
+                    )
+                    tween:Play()
+                    local tEnd = tick() + 4.2
+                    while tween.PlaybackState == Enum.PlaybackState.Playing and tick() < tEnd do
+                        if HasClaimedHive() or (owner and owner.Value ~= nil) then
+                            tween:Cancel()
+                            break
+                        end
+                        hrp.AssemblyLinearVelocity = Vector3.zero
+                        task.wait(0.05)
+                    end
+                    pcall(function() tween:Cancel() end)
+                end
+
+                -- 2. Đứng áp sát trước mặt tổ & tiến nhẹ vào bệ kích hoạt
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.CFrame = CFrame.new(spawnPos.Position + Vector3.new(0, 2.5, 0), spawnPos.Position + spawnPos.CFrame.LookVector * 5)
+                if hum then
+                    hum:MoveTo(spawnPos.Position)
+                end
+                task.wait(0.2)
+
+                -- 3. Gửi lệnh ClaimHive & kích hoạt tương tác E / ProximityPrompt nếu có
+                local events = ReplicatedStorage:FindFirstChild("Events")
+                local claimEvent = events and events:FindFirstChild("ClaimHive")
+                local hiveIdObj = hive:FindFirstChild("HiveID")
+                if claimEvent and hiveIdObj then
+                    pcall(function()
+                        claimEvent:FireServer(hiveIdObj.Value)
+                    end)
+                end
+
+                for _, desc in ipairs(hive:GetDescendants()) do
+                    if desc:IsA("ProximityPrompt") and desc.Enabled then
+                        pcall(function() fireproximityprompt(desc) end)
+                    end
+                end
+
+                -- 4. Chờ tối đa 1.5s xác nhận đã nhận tổ thành công
+                local confirmDeadline = tick() + 1.5
+                while tick() < confirmDeadline do
+                    if HasClaimedHive() then break end
+                    if owner and owner.Value ~= nil and owner.Value ~= LocalPlayer then break end
+                    task.wait(0.1)
+                end
+
+                if HasClaimedHive() then
+                    if StatusLabel then
+                        StatusLabel.Text = "> Đã nhận tổ thành công! Đi đào Đậu..."
+                    end
+                    break
+                end
+            end
+        end
+    end
+
+    isClaimingHive = false
+    if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = false end
+    return HasClaimedHive()
+end
+
+-- ==========================================
+-- MỤC 5: AUTO FARM ĐẬU + NÉ QUÁI + CLAIM TỔ ONG TRƯỚC KHI ĐÀO
+-- ==========================================
+local function SafeFindSprout()
+    if type(FindActiveSprout) == "function" then return FindActiveSprout() end
+    local sf = Workspace:FindFirstChild("Sprouts")
+    if not sf then return nil, nil end
+    for _, sp in ipairs(sf:GetChildren()) do
+        local pos = sp:IsA("Model") and sp:GetPivot().Position or (sp:IsA("BasePart") and sp.Position or nil)
+        if pos then return sp, pos end
+    end
+    return nil, nil
+end
+
+local function SafeZoneAt(pos)
+    if type(GetFieldZoneAt) == "function" then return GetFieldZoneAt(pos) end
+    local zones = Workspace:FindFirstChild("FlowerZones")
+    if not zones then return nil end
+    for _, z in ipairs(zones:GetChildren()) do
+        if z:IsA("BasePart") then
+            local rel = z.CFrame:PointToObjectSpace(pos)
+            local half = z.Size * 0.5
+            if math.abs(rel.X) <= (half.X + 12) and math.abs(rel.Z) <= (half.Z + 12) and math.abs(rel.Y) <= 45 then
+                return z
+            end
+        end
+    end
+    return nil
+end
+
+local function SafeGround(pos)
+    if type(GetGroundPosition) == "function" then return GetGroundPosition(pos) end
+    local res = Workspace:Raycast(pos + Vector3.new(0, 15, 0), Vector3.new(0, -45, 0))
+    return res and Vector3.new(pos.X, res.Position.Y + 2.5, pos.Z) or pos
+end
+
+local function SafeThreatInfo(zone)
+    if type(GetFieldThreatInfo) == "function" then return GetFieldThreatInfo(zone) end
+    if not zone then return nil, nil end
+    local mf = Workspace:FindFirstChild("Monsters")
+    if not mf then return nil, nil end
+    local mobFound, snailPos = nil, nil
+    for _, m in ipairs(mf:GetChildren()) do
+        local r = m:IsA("Model") and (m.PrimaryPart or m:FindFirstChild("HumanoidRootPart")) or nil
+        if r and SafeZoneAt(r.Position) == zone then
+            if string.lower(m.Name):find("snail") or zone.Name == "Stump Field" then
+                snailPos = r.Position
+            else
+                mobFound = m
+            end
+        end
+    end
+    return mobFound, snailPos
+end
+
+local function SafeOrbitPoint(centerPos, isStump, snailPos)
+    if type(GetNextOrbitPoint) == "function" then return GetNextOrbitPoint(centerPos, isStump, snailPos) end
+    orbitAngle = ((orbitAngle or 0) + 0.75) % (math.pi * 2)
+    local r = isStump and 9 or 13
+    local p = centerPos + Vector3.new(math.cos(orbitAngle) * r, 0, math.sin(orbitAngle) * r)
+    return SafeGround(p)
+end
+
+local function SafeBeeToken(anchor, radius, snailPos)
+    if type(FindNearestBeeToken) == "function" then return FindNearestBeeToken(anchor, radius, snailPos) end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local cf = Workspace:FindFirstChild("Collectibles")
+    if not hrp or not cf or not SafeFindSprout() then return nil end
+    local best, bestD = nil, radius or 55
+    for _, t in ipairs(cf:GetChildren()) do
+        if t:IsA("BasePart") and t.Transparency < 0.75 and SafeZoneAt(t.Position) then
+            local d = (t.Position - (anchor or hrp.Position)).Magnitude
+            if d <= bestD and (not snailPos or (t.Position - snailPos).Magnitude >= 15) then
+                bestD, best = d, t
+            end
+        end
+    end
+    return best
+end
+
+local function GetHivePlatePos(sp)
+    if not sp then return nil end
+    if sp:IsA("CFrameValue") then return sp.Value.Position end
+    if sp:IsA("BasePart") then return sp.Position end
+    return nil
+end
+
+local function CheckHaveHive()
+    local hives = Workspace:FindFirstChild("Honeycombs")
+    if hives then
+        for _, h in ipairs(hives:GetChildren()) do
+            local owner = h:FindFirstChild("Owner")
+            if owner and owner.Value == LocalPlayer then return true end
+        end
+    end
+    local hc = LocalPlayer:FindFirstChild("Honeycomb")
+    if hc and hc.Value ~= nil and hc.Value:IsDescendantOf(Workspace) then
+        local owner = hc.Value:FindFirstChild("Owner")
+        if owner and owner.Value == LocalPlayer then return true end
+    end
+    return false
+end
+
+local function GoClaimHiveFirst()
+    if CheckHaveHive() then
+        isClaimingHive = false
+        if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = false end
+        return true
+    end
+    if isClaimingHive then return false end
+
+    isClaimingHive = true
+    isFlying = false
+    isDashingTokens = false
+    if _G.__BAS_State then
+        _G.__BAS_State.IsClaimingHive = true
+        _G.__BAS_State.IsCollectingToken = false
+    end
+
+    pcall(function()
+        local hives = Workspace:FindFirstChild("Honeycombs")
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+        if hives and hrp then
+            local emptyList = {}
+            for _, h in ipairs(hives:GetChildren()) do
+                local owner = h:FindFirstChild("Owner")
+                local sp = h:FindFirstChild("SpawnPos")
+                local pos = GetHivePlatePos(sp)
+                if owner and owner.Value == nil and pos then
+                    table.insert(emptyList, { hive = h, pos = pos, dist = (pos - hrp.Position).Magnitude })
+                end
+            end
+            table.sort(emptyList, function(a, b) return a.dist < b.dist end)
+
+            for _, item in ipairs(emptyList) do
+                if CheckHaveHive() or not autoFarmSproutEnabled then break end
+                local h, pos = item.hive, item.pos
+                local owner = h:FindFirstChild("Owner")
+
+                if owner and owner.Value == nil then
+                    StatusLabel.Text = "> Dừng đào Đậu! Đang bay nhận tổ ong..."
+                    local platePos = pos + Vector3.new(0, 2.5, 0)
+                    local dist = (hrp.Position - platePos).Magnitude
+
+                    if dist > 3 then
+                        local tw = TweenService:Create(hrp, TweenInfo.new(math.clamp(dist / 85, 0.1, 3.5), Enum.EasingStyle.Linear), { CFrame = CFrame.new(platePos) * hrp.CFrame.Rotation })
+                        tw:Play()
+                        local tEnd = tick() + 3.8
+                        while tw.PlaybackState == Enum.PlaybackState.Playing and tick() < tEnd do
+                            if CheckHaveHive() or owner.Value ~= nil or not autoFarmSproutEnabled then break end
+                            hrp.AssemblyLinearVelocity = Vector3.zero
+                            task.wait(0.05)
+                        end
+                        pcall(function() tw:Cancel() end)
+                    end
+
+                    if owner.Value ~= nil and owner.Value ~= LocalPlayer then continue end
+
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    hrp.CFrame = CFrame.new(platePos) * hrp.CFrame.Rotation
+                    if hum then hum:MoveTo(pos) end
+                    task.wait(0.2)
+
+                    local ev = ReplicatedStorage:FindFirstChild("Events")
+                    local claimEv = ev and ev:FindFirstChild("ClaimHive")
+                    local idObj = h:FindFirstChild("HiveID")
+                    local hId = (idObj and idObj.Value) or tonumber(string.match(h.Name, "%d+"))
+                    if claimEv and hId then pcall(function() claimEv:FireServer(hId) end) end
+
+                    pcall(function()
+                        local vim = game:GetService("VirtualInputManager")
+                        vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                        task.wait(0.08)
+                        vim:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+                    end)
+
+                    local wEnd = tick() + 1.8
+                    while tick() < wEnd do
+                        if CheckHaveHive() then break end
+                        if owner.Value ~= nil and owner.Value ~= LocalPlayer then break end
+                        if claimEv and hId then pcall(function() claimEv:FireServer(hId) end) end
+                        task.wait(0.15)
+                    end
+
+                    if CheckHaveHive() then
+                        StatusLabel.Text = "> Đã nhận tổ xong! Bắt đầu đào Đậu..."
+                        break
+                    end
+                end
+            end
+        end
+    end)
+
+    isClaimingHive = false
+    if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = false end
+    return CheckHaveHive()
+end
+
+HasClaimedHive = CheckHaveHive
+ClaimHiveIfNeeded = GoClaimHiveFirst
+task.spawn(function()
+    local scriptSession = _G.__BAS_LOAD_TIME
+    local currentOrbitPoint = nil
+    local lastOrbitSwitch = 0
+    local lastClaimTry = 0
+
+    while _G.__BAS_LOAD_TIME == scriptSession do
+        local okMain, errMain = pcall(function()
+            if not autoFarmSproutEnabled or isHoppingNow then return end
+
+            local sprout, sproutPos = SafeFindSprout()
+
+            if sprout and not CheckHaveHive() then
+                local hives = Workspace:FindFirstChild("Honeycombs")
+                local hasEmptyHive = false
+                if hives then
+                    for _, h in ipairs(hives:GetChildren()) do
+                        local o = h:FindFirstChild("Owner")
+                        if o and o.Value == nil then hasEmptyHive = true break end
+                    end
+                end
+                if hasEmptyHive and (tick() - lastClaimTry > 1.2) then
+                    lastClaimTry = tick()
+                    GoClaimHiveFirst()
+                    return
+                end
+            end
+
+            if isDashingTokens then
+                if cachedSproutTokens and #cachedSproutTokens > 0 then
+                    StatusLabel.Text = "> Lướt lượm: " .. cachedSproutTokens[1].name
+                end
+                return
+            end
+
+            if type(IsBagFull) == "function" and IsBagFull() and CheckHaveHive() then
+                currentOrbitPoint = nil
+                if type(ConvertHoneyAtHive) == "function" then ConvertHoneyAtHive() end
+                return
+            end
+
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+            if sprout and sproutPos and hum and hrp then
+                local sproutZone = SafeZoneAt(sproutPos)
+                local isStumpField = sproutZone and (sproutZone.Name == "Stump Field")
+                local groundSproutPos = SafeGround(sproutPos)
+
+                if (hrp.Position - groundSproutPos).Magnitude > 45 then
+                    StatusLabel.Text = "> Đã có tổ! Đang bay qua đào Đậu..."
+                    local dest = SafeOrbitPoint(sproutPos, isStumpField, nil)
+                    if type(FlyTo) == "function" then FlyTo(dest, FLY_SPEED) else hrp.CFrame = CFrame.new(dest) end
+                    currentOrbitPoint = nil
+                else
+                    local normalMonster, snailPos = SafeThreatInfo(sproutZone)
+                    if normalMonster and sproutZone then
+                        local fieldCenter = SafeGround(sproutZone.Position)
+                        StatusLabel.Text = "> Gặp quái! Đứng giữa & nhảy né (1.5s)..."
+                        hum:MoveTo((hrp.Position - fieldCenter).Magnitude > 5 and fieldCenter or hrp.Position)
+                        if tick() - (lastMonsterJump or 0) >= 1.5 then
+                            hum.Jump = true
+                            lastMonsterJump = tick()
+                        end
+                        currentOrbitPoint = nil
+                        return
+                    end
+
+                    local farmAnchor = (isStumpField and sproutZone) and sproutZone.Position or sproutPos
+                    local beeToken = SafeBeeToken(farmAnchor, isStumpField and 22 or 55, snailPos)
+                    if beeToken then
+                        StatusLabel.Text = isStumpField and "> Farm giữa đồng Ốc Sên..." or "> Lượm Token Ong..."
+                        hum.WalkSpeed = TARGET_WALKSPEED or 60
+                        hum:MoveTo(SafeGround(beeToken.Position))
+                        currentOrbitPoint = nil
+                    else
+                        StatusLabel.Text = isStumpField and "> Đứng farm gần giữa..." or "> Đang đào Đậu Thần..."
+                        hum.WalkSpeed = TARGET_WALKSPEED or 60
+                        local reached = currentOrbitPoint and ((hrp.Position - currentOrbitPoint).Magnitude < 4.5)
+                        if not currentOrbitPoint or reached or (tick() - lastOrbitSwitch >= 0.65) then
+                            currentOrbitPoint = SafeOrbitPoint(farmAnchor, isStumpField, snailPos)
+                            lastOrbitSwitch = tick()
+                        end
+                        hum:MoveTo(currentOrbitPoint)
+                    end
+                end
+            elseif hum and hrp then
+                local currentZone = SafeZoneAt(hrp.Position)
+                local normalMonster, snailPos = SafeThreatInfo(currentZone)
+                if normalMonster and currentZone then
+                    local fieldCenter = SafeGround(currentZone.Position)
+                    StatusLabel.Text = "> Gặp quái! Đứng giữa & nhảy né (1.5s)..."
+                    hum:MoveTo((hrp.Position - fieldCenter).Magnitude > 5 and fieldCenter or hrp.Position)
+                    if tick() - (lastMonsterJump or 0) >= 1.5 then
+                        hum.Jump = true
+                        lastMonsterJump = tick()
+                    end
+                else
+                    local beeToken = SafeBeeToken(nil, 70, snailPos)
+                    if beeToken then
+                        hum.WalkSpeed = TARGET_WALKSPEED or 60
+                        hum:MoveTo(SafeGround(beeToken.Position))
+                    end
+                end
+            end
+        end)
+
+        if not okMain and StatusLabel then
+            StatusLabel.Text = "> Lỗi Farm: " .. tostring(errMain):sub(1, 38)
+        end
+        task.wait(0.05)
+    end
+end)
+
+-- ==========================================
+-- 6. VÒNG LẶP CHECK ĐẬU THẦN & CHUYỂN SERVER (BẮT LỖI TRỰC TIẾP LÊN UI)
+-- ==========================================
+local function CheckSproutNow()
+    if type(FindActiveSprout) == "function" then return FindActiveSprout() end
+    local sf = Workspace:FindFirstChild("Sprouts")
+    if not sf then return nil, nil end
+    for _, sp in ipairs(sf:GetChildren()) do
+        local pos = sp:IsA("Model") and sp:GetPivot().Position or (sp:IsA("BasePart") and sp.Position or nil)
+        if pos then return sp, pos end
+    end
+    return nil, nil
+end
+
+local function CheckTokensNow()
+    if cachedSproutTokens and #cachedSproutTokens > 0 then return true end
+    if type(GetOnlySproutTokens) == "function" then
+        return #GetOnlySproutTokens() > 0
+    end
+    return false
+end
+
+local HOP_WAIT_TIME = 5.0
+
+task.spawn(function()
+    local scriptSession = _G.__BAS_LOAD_TIME
+    local emptyStartTime = nil
+    local hopAttemptStart = nil
+
+    while _G.__BAS_LOAD_TIME == scriptSession do
+        local okLoop, errLoop = pcall(function()
+            if not autoHopEnabled then
+                emptyStartTime = nil
+                hopAttemptStart = nil
+                isHoppingNow = false
+                return
+            end
+
+            local sprout = CheckSproutNow()
+            local hasLoot = CheckTokensNow()
+
+            if sprout or hasLoot then
+                emptyStartTime = nil
+                hopAttemptStart = nil
+                isHoppingNow = false
+                if _G.__BAS_State then _G.__BAS_State.IsAutoHopping = false end
+
+                if type(HasClaimedHive) == "function" and type(ClaimHiveIfNeeded) == "function" then
+                    if not HasClaimedHive() and not isClaimingHive then
+                        task.spawn(ClaimHiveIfNeeded)
+                    end
+                end
+                if not autoFarmSproutEnabled then
+                    StatusLabel.Text = "> Có Đậu Thần! Đang giữ server..."
+                end
+                return
+            end
+
+            if isConvertingHoney or isDashingTokens or isClaimingHive then
+                emptyStartTime = nil
+                hopAttemptStart = nil
+                return
+            end
+
+            if isHoppingNow then
+                if not hopAttemptStart then
+                    hopAttemptStart = tick()
+                elseif tick() - hopAttemptStart > 7 then
+                    isHoppingNow = false
+                    if _G.__BAS_State then _G.__BAS_State.IsAutoHopping = false end
+                    hopAttemptStart = nil
+                    emptyStartTime = tick() - HOP_WAIT_TIME
+                end
+                return
+            end
+
+            if not emptyStartTime then
+                emptyStartTime = tick()
+            end
+
+            local elapsed = tick() - emptyStartTime
+            if elapsed < HOP_WAIT_TIME then
+                StatusLabel.Text = string.format("> Không có Đậu, %.1fs nữa qua server khác...", math.max(0, HOP_WAIT_TIME - elapsed))
+            else
+                isHoppingNow = true
+                isFlying = false
+                isDashingTokens = false
+                holdingTokenObj = nil
+                hopAttemptStart = tick()
+                StatusLabel.Text = "> Đang chuyển sang server mới..."
+
+                task.spawn(function()
+                    local ok, hopped = pcall(function()
+                        return ServerHopModule:Hop(game.PlaceId, StatusLabel)
+                    end)
+                    if not ok or not hopped then
+                        isHoppingNow = false
+                        if _G.__BAS_State then _G.__BAS_State.IsAutoHopping = false end
+                        hopAttemptStart = nil
+                        emptyStartTime = tick()
+                    end
+                end)
+            end
+        end)
+
+        if not okLoop and StatusLabel then
+            StatusLabel.Text = "> Lỗi Hop: " .. tostring(errLoop):sub(1, 35)
+        end
+        task.wait(0.1)
+    end
+end)
+
+-- ==========================================
+-- 7. NÚT TỔNG HỢP (BẤM 1 CÁI CHẠY CẢ SĂN ĐẬU + CLAIM TỔ + CHUYỂN SERVER)
+-- ==========================================
+if MainFrame then
+    MainFrame.Size = UDim2.new(0, 300, 0, 130)
+end
+
+local setMasterToggle = CreateHackerToggle("master", "Auto Săn Đậu + Hop Server", 68, function(isOn)
+    autoHopEnabled = isOn
+    autoFarmSproutEnabled = isOn
+    SetAutoResumeState(isOn)
+
+    isHoppingNow = false
+    if _G.__BAS_State then
+        _G.__BAS_State.IsRunning = isOn
+        _G.__BAS_State.IsAutoHopping = false
+    end
+
+    if isOn then
+        QueueScriptForNextServer()
+        StatusLabel.Text = "> Đã bật! Đang quét Đậu & Tổ ong..."
+        if type(SafeFindSprout) == "function" and type(CheckHaveHive) == "function" then
+            if SafeFindSprout() and not CheckHaveHive() and type(GoClaimHiveFirst) == "function" then
+                task.spawn(GoClaimHiveFirst)
+            end
+        end
+    else
+        isFlying = false
+        isDashingTokens = false
+        isConvertingHoney = false
+        isClaimingHive = false
+        holdingTokenObj = nil
+        if _G.__BAS_State then
+            _G.__BAS_State.IsClaimingHive = false
+            _G.__BAS_State.IsCollectingToken = false
+            _G.__BAS_State.IsMoving = false
+        end
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.WalkSpeed = 16 end
+
+        ClearTeleportQueue()
+        StatusLabel.Text = "> Đã tắt toàn bộ hệ thống"
+    end
+end)
+
+-- Mặc định tự động BẬT (ON) ngay khi vừa chạy script hoặc vừa sang server mới
+task.spawn(function()
+    local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    char:WaitForChild("HumanoidRootPart", 10)
+    task.wait(0.8)
+
+    isFlying = false
+    isDashingTokens = false
+    isConvertingHoney = false
+    isClaimingHive = false
+    isHoppingNow = false
+    holdingTokenObj = nil
+    if _G.__BAS_State then
+        _G.__BAS_State.IsClaimingHive = false
+        _G.__BAS_State.IsCollectingToken = false
+        _G.__BAS_State.IsMoving = false
+        _G.__BAS_State.IsAutoHopping = false
+    end
+
+    setMasterToggle(true, true)
+end)
+]==]
+
+local FULL_PERSISTENT_CODE = MAIN_CODE .. "\n" .. [[
+if readfile and isfile and isfile("bss-sprout-hunter-source.lua") then
+    pcall(function()
+        local saved = readfile("bss-sprout-hunter-source.lua")
+        if type(saved) == "string" and #saved > 100 then
+            _G.__BAS_RAW_CORE = saved
+        end
+    end)
+end
+]]
+
+_G.__BAS_RAW_CORE = FULL_PERSISTENT_CODE
+pcall(function()
+    if writefile then
+        writefile("bss-sprout-hunter-source.lua", FULL_PERSISTENT_CODE)
+    end
+end)
+
+local fn, err = loadstring(FULL_PERSISTENT_CODE)
+if fn then
+    task.spawn(fn)
+else
+    _G.__BAS_SCRIPT_LOADED = false
+    warn("[BAS Sprout Hunter] Lỗi khởi chạy:", err)
+end
