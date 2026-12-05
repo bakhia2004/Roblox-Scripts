@@ -1759,7 +1759,7 @@ task.spawn(function()
                     end
                 end
                 if not autoFarmSproutEnabled then
-                    StatusLabel.Text = "> Có Đậu Thần! Đang giữ server..."
+                    StatusLabel.Text = "> BEAN! No Hop server..."
                 end
                 return
             end
@@ -1788,14 +1788,14 @@ task.spawn(function()
 
             local elapsed = tick() - emptyStartTime
             if elapsed < HOP_WAIT_TIME then
-                StatusLabel.Text = string.format("> Không có Đậu, %.1fs nữa qua server khác...", math.max(0, HOP_WAIT_TIME - elapsed))
+                StatusLabel.Text = string.format("> No bean, %.1fs hob server...", math.max(0, HOP_WAIT_TIME - elapsed))
             else
                 isHoppingNow = true
                 isFlying = false
                 isDashingTokens = false
                 holdingTokenObj = nil
                 hopAttemptStart = tick()
-                StatusLabel.Text = "> Đang chuyển sang server mới..."
+                StatusLabel.Text = "> Hop server..."
 
                 task.spawn(function()
                     local ok, hopped = pcall(function()
@@ -1812,7 +1812,7 @@ task.spawn(function()
         end)
 
         if not okLoop and StatusLabel then
-            StatusLabel.Text = "> Lỗi Hop: " .. tostring(errLoop):sub(1, 35)
+            StatusLabel.Text = "> Error Hop: " .. tostring(errLoop):sub(1, 35)
         end
         task.wait(0.1)
     end
@@ -1860,7 +1860,7 @@ local setMasterToggle = CreateHackerToggle("master", "Auto Fram Bean + Hop Serve
         if hum then hum.WalkSpeed = 16 end
 
         ClearTeleportQueue()
-        StatusLabel.Text = "> Đã tắt toàn bộ hệ thống"
+        StatusLabel.Text = "> OFF"
     end
 end)
 
