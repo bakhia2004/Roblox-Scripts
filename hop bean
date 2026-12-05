@@ -1,0 +1,1304 @@
+local MAIN_CODE = [==[
+repeat task.wait() until game:IsLoaded()
+
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local GuiService = game:GetService("GuiService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- Chờ LocalPlayer khởi tạo an toàn khi vừa nhảy sang server mới
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    task.wait(0.1)
+    LocalPlayer = Players.LocalPlayer
+end
+
+-- Khóa chống chạy đè nhiều bản khi queue_on_teleport kích hoạt
+if _G.__BAS_SCRIPT_LOADED then
+    return
+end
+_G.__BAS_SCRIPT_LOADED = true
+
+-- Biến điều phối trạng thái toàn cục (tránh xung đột luồng Claim Hive / Bay / Lượm Token)
+_G.__BAS_State = _G.__BAS_State or {
+    IsClaimingHive = false,
+    IsSproutActive = false,
+    IsCollectingToken = false,
+    IsMoving = false,
+    HopWaitSeconds = 5 -- Thời gian chờ trước khi chuyển server (5 giây)
+}
+
+-- ==========================================
+-- 1. HỆ THỐNG ĐÓNG GÓI & TỰ BẬT LẠI QUA SERVER
+-- ==========================================
+local StateFile = "bss-autorun-state.json"
+local ScriptBackupFile = "bss-sprout-hunter-source.lua"
+local shouldAutoStart = false
+
+pcall(function()
+    if readfile and isfile and isfile(StateFile) then
+        local data = HttpService:JSONDecode(readfile(StateFile))
+        if type(data) == "table" and data.autoResume == true then
+            shouldAutoStart = true
+        end
+    end
+end)
+
+local function SetAutoResumeState(enabled)
+    pcall(function()
+        if writefile then
+            writefile(StateFile, HttpService:JSONEncode({
+                autoResume = enabled,
+                updatedAt = os.time()
+            }))
+        end
+    end)
+end
+
+-- Hàm lưu ngay mã nguồn hiện tại ra file dự phòng để không bao giờ mất script
+local function SaveBackupSource(sourceStr)
+    if type(sourceStr) == "string" and #sourceStr > 100 then
+        _G.__BSS_RAW_CORE = sourceStr
+        if writefile then
+            pcall(function()
+                writefile(ScriptBackupFile, sourceStr)
+            end)
+        end
+    end
+end
+
+local function ClearTeleportQueue()
+    local clearFn = (syn and syn.clear_teleport_queue)
+        or clear_teleport_queue
+        or (fluxus and fluxus.clear_teleport_queue)
+        or (getgenv and getgenv().clear_teleport_queue)
+    if clearFn then
+        pcall(clearFn)
+    end
+end
+
+local function QueueScriptForNextServer()
+    local raw = _G.__BSS_RAW_CORE
+    if (not raw or #raw < 100) and readfile and isfile and isfile(ScriptBackupFile) then
+        local ok, content = pcall(function() return readfile(ScriptBackupFile) end)
+        if ok and type(content) == "string" and #content > 100 then
+            raw = content
+            _G.__BSS_RAW_CORE = raw
+        end
+    end
+
+    if raw and #raw > 100 then
+        SaveBackupSource(raw)
+    end
+
+    -- Loader an toàn: Chờ game + PlayerGui sẵn sàng, thử đọc file dự phòng tối đa 5 lần rồi mới chạy
+    local loaderScript = [[
+        pcall(function()
+            repeat task.wait(0.2) until game:IsLoaded()
+            local lp = game:GetService("Players").LocalPlayer
+            while not lp do
+                task.wait(0.2)
+                lp = game:GetService("Players").LocalPlayer
+            end
+            task.wait(1.5)
+
+            local src = nil
+            for i = 1, 5 do
+                if readfile and isfile and isfile("bss-sprout-hunter-source.lua") then
+                    local ok, content = pcall(function()
+                        return readfile("bss-sprout-hunter-source.lua")
+                    end)
+                    if ok and type(content) == "string" and #content > 100 then
+                        src = content
+                        break
+                    end
+                end
+                task.wait(0.5)
+            end
+
+            if src then
+                local fn, err = loadstring(src)
+                if fn then
+                    task.spawn(fn)
+                else
+                    warn("[BAS AutoRun] Loadstring error:", err)
+                end
+            else
+                warn("[BAS AutoRun] Khong tim thay file du phong bss-sprout-hunter-source.lua")
+            end
+        end)
+    ]]
+
+    local queueFn = (syn and syn.queue_on_teleport)
+        or queue_on_teleport
+        or (fluxus and fluxus.queue_on_teleport)
+        or (getgenv and getgenv().queue_on_teleport)
+
+    if queueFn then
+        pcall(function()
+            queueFn(loaderScript)
+        end)
+    end
+end
+
+local function BindPlayerExitAndManualTeleportDetection()
+    LocalPlayer.OnTeleport:Connect(function(teleportState)
+        if teleportState == Enum.TeleportState.Started or teleportState == Enum.TeleportState.InProgress then
+            if _G.__BSS_IsAutoHopping then
+                SetAutoResumeState(true)
+                QueueScriptForNextServer()
+            else
+                SetAutoResumeState(false)
+                ClearTeleportQueue()
+            end
+        end
+    end)
+
+    pcall(function()
+        game:BindToClose(function()
+            local hasCrashOrError = (GuiService:GetErrorMessage() ~= "")
+            if not _G.__BSS_IsAutoHopping and not hasCrashOrError then
+                SetAutoResumeState(false)
+                ClearTeleportQueue()
+            end
+        end)
+    end)
+
+    UserInputService.InputBegan:Connect(function(input)
+        if input.KeyCode == Enum.KeyCode.F4 and UserInputService:IsKeyDown(Enum.KeyCode.LeftAlt) then
+            SetAutoResumeState(false)
+            ClearTeleportQueue()
+        end
+    end)
+end
+BindPlayerExitAndManualTeleportDetection()
+
+-- ==========================================
+-- 2. MODULE CHUYỂN SERVER MỚI (CHỐNG REJOIN SERVER CŨ)
+-- ==========================================
+local ServerHopModule = {}
+do
+    local CacheFile = "bss-visited-servers.json"
+    local VisitedIDs = {}
+    local IsTeleporting = false
+
+    local function LoadCache()
+        local ok, data = pcall(function()
+            if readfile and isfile and isfile(CacheFile) then
+                return HttpService:JSONDecode(readfile(CacheFile))
+            end
+        end)
+        if ok and type(data) == "table" and type(data.ids) == "table" and (os.time() - (data.savedAt or 0) < 7200) then
+            VisitedIDs = data.ids
+        else
+            VisitedIDs = {}
+        end
+    end
+
+    local function SaveCache()
+        pcall(function()
+            if writefile then
+                writefile(CacheFile, HttpService:JSONEncode({
+                    savedAt = os.time(),
+                    ids = VisitedIDs
+                }))
+            end
+        end)
+    end
+
+    LoadCache()
+
+    local currentJobId = tostring(game.JobId)
+    if currentJobId ~= "" then
+        VisitedIDs[currentJobId] = true
+        SaveCache()
+    end
+
+    TeleportService.TeleportInitFailed:Connect(function()
+        IsTeleporting = false
+        _G.__BSS_IsAutoHopping = false
+    end)
+
+    local function HttpGetJson(url)
+        local reqFn = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
+        if reqFn then
+            local ok, res = pcall(function()
+                return reqFn({ Url = url, Method = "GET" })
+            end)
+            if ok and res and res.Body then
+                local decOk, data = pcall(function() return HttpService:JSONDecode(res.Body) end)
+                if decOk then return data end
+            end
+        end
+        local ok, raw = pcall(function() return game:HttpGet(url) end)
+        if ok and raw then
+            local decOk, data = pcall(function() return HttpService:JSONDecode(raw) end)
+            if decOk then return data end
+        end
+        return nil
+    end
+
+    function ServerHopModule:Hop(placeId, statusLabel)
+        -- Hủy hop ngay lập tức nếu thấy Đậu Thần hoặc đang nhận tổ
+        if _G.__BAS_State and (_G.__BAS_State.IsSproutActive or _G.__BAS_State.IsClaimingHive) then
+            IsTeleporting = false
+            _G.__BSS_IsAutoHopping = false
+            return false
+        end
+
+        if IsTeleporting then return false end
+        IsTeleporting = true
+        _G.__BSS_IsAutoHopping = true
+        SetAutoResumeState(true)
+        QueueScriptForNextServer()
+
+        if statusLabel then
+            statusLabel.Text = "> Đang tìm server mới (Anti-Rejoin)..."
+        end
+
+        local validServers = {}
+        local cursor = ""
+        local pagesChecked = 0
+
+        -- Giới hạn quét tối đa 2 trang để tìm server nhanh, tránh bị treo khi API lag
+        while pagesChecked < 2 and #validServers < 3 do
+            if _G.__BAS_State and (_G.__BAS_State.IsSproutActive or _G.__BAS_State.IsClaimingHive) then
+                IsTeleporting = false
+                _G.__BSS_IsAutoHopping = false
+                return false
+            end
+
+            pagesChecked += 1
+            local apiUrl = string.format(
+                "https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Asc&limit=100%s",
+                tostring(placeId),
+                cursor ~= "" and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
+            )
+
+            local result = HttpGetJson(apiUrl)
+            if result and type(result.data) == "table" then
+                for _, srv in ipairs(result.data) do
+                    local id = tostring(srv.id or "")
+                    local playing = tonumber(srv.playing) or 0
+                    local maxPlayers = tonumber(srv.maxPlayers) or 6
+                    if id ~= "" and id ~= currentJobId and not VisitedIDs[id] and playing > 0 and playing < (maxPlayers - 1) then
+                        table.insert(validServers, id)
+                    end
+                end
+                if result.nextPageCursor and result.nextPageCursor ~= "" then
+                    cursor = tostring(result.nextPageCursor)
+                else
+                    break
+                end
+            else
+                break
+            end
+        end
+
+        if #validServers > 0 then
+            local chosenId = validServers[math.random(1, #validServers)]
+            VisitedIDs[chosenId] = true
+            SaveCache()
+            if statusLabel then
+                statusLabel.Text = "> Đang nhảy sang phòng mới..."
+            end
+            local ok = pcall(function()
+                TeleportService:TeleportToPlaceInstance(placeId, chosenId, LocalPlayer)
+            end)
+            if not ok then
+                IsTeleporting = false
+                _G.__BSS_IsAutoHopping = false
+                return false
+            end
+            task.delay(5, function()
+                IsTeleporting = false
+            end)
+            return true
+        else
+            -- Reset cache và nhảy server ngẫu nhiên ngay nếu hết danh sách mới
+            VisitedIDs = { [currentJobId] = true }
+            SaveCache()
+            if statusLabel then
+                statusLabel.Text = "> Hết danh sách mới, đang nhảy phòng ngẫu nhiên..."
+            end
+            local ok = pcall(function()
+                TeleportService:Teleport(placeId, LocalPlayer)
+            end)
+            if not ok then
+                IsTeleporting = false
+                _G.__BSS_IsAutoHopping = false
+                return false
+            end
+            task.delay(5, function()
+                IsTeleporting = false
+            end)
+            return ok
+        end
+    end
+end
+
+-- ==========================================
+-- 3. NHẬN DIỆN TOKEN ĐẬU THẦN & GIAO DIỆN UI
+-- ==========================================
+-- Hàm gắn ScreenGui an toàn (chống mất UI khi đổi server trên mọi Executor)
+local function ProtectAndParentGui(guiInstance)
+    pcall(function()
+        if syn and syn.protect_gui then
+            syn.protect_gui(guiInstance)
+        end
+    end)
+
+    local targetParent = nil
+    if type(gethui) == "function" then
+        local ok, hui = pcall(gethui)
+        if ok and hui then targetParent = hui end
+    end
+    if not targetParent then
+        local ok, cg = pcall(function() return CoreGui end)
+        if ok and cg then targetParent = cg end
+    end
+    if not targetParent then
+        targetParent = LocalPlayer:WaitForChild("PlayerGui", 10)
+    end
+
+    if targetParent then
+        local old = targetParent:FindFirstChild(guiInstance.Name)
+        if old then old:Destroy() end
+        guiInstance.Parent = targetParent
+    end
+end
+
+local TokenPriorityMap = {
+    ["2319943273"] = {name = "Star Treat", priority = 1},
+    ["3030569073"] = {name = "Star Jelly", priority = 1},
+    ["4483236276"] = {name = "Diamond Egg", priority = 1},
+    ["1471850942"] = {name = "Gold Egg", priority = 1},
+    ["1471850819"] = {name = "Silver Egg", priority = 1},
+    ["3835877932"] = {name = "Tropical Drink", priority = 1},
+    ["4519523935"] = {name = "Purple Potion", priority = 1},
+    ["4519549299"] = {name = "Super Smoothie", priority = 1},
+    ["2529092020"] = {name = "Magic Bean", priority = 1},
+    ["1674871631"] = {name = "Ticket", priority = 2},
+    ["2504978518"] = {name = "Glue", priority = 2},
+    ["2495936060"] = {name = "Red Extract", priority = 2},
+    ["2495935291"] = {name = "Blue Extract", priority = 2},
+    ["2542899798"] = {name = "Oil", priority = 2},
+    ["2545746569"] = {name = "Enzymes", priority = 2},
+    ["2584584968"] = {name = "Glitter", priority = 2},
+    ["1952682401"] = {name = "Stinger", priority = 2},
+    ["2306224708"] = {name = "Moon Charm", priority = 2},
+    ["2863468407"] = {name = "Field Dice", priority = 2},
+    ["1838129169"] = {name = "Gumdrops", priority = 2},
+    ["2028574353"] = {name = "Micro-Converter", priority = 2},
+    ["5144657109"] = {name = "Cloud Vial", priority = 2},
+    ["1471882621"] = {name = "Royal Jelly", priority = 3},
+    ["2314215206"] = {name = "Neonberry", priority = 3},
+    ["2314214749"] = {name = "Bitterberry", priority = 3},
+    ["1472135574"] = {name = "Pineapple", priority = 3},
+    ["1472135378"] = {name = "Strawberry", priority = 3},
+    ["1472135773"] = {name = "Blueberry", priority = 3},
+    ["1472135114"] = {name = "Sunflower Seed", priority = 3},
+    ["1471850677"] = {name = "Treat", priority = 3},
+    ["1471849394"] = {name = "Honey Token", priority = 4}
+}
+
+local VerifiedSproutTokens = setmetatable({}, {__mode = "k"})
+local CollectedTokens = setmetatable({}, {__mode = "k"})
+local TrackedSprouts = {}
+local RecentSproutBursts = {}
+
+local function GetFieldZoneAt(pos)
+    local zones = Workspace:FindFirstChild("FlowerZones")
+    if not zones then return nil end
+    for _, z in ipairs(zones:GetChildren()) do
+        if z:IsA("BasePart") then
+            local rel = z.CFrame:PointToObjectSpace(pos)
+            local half = z.Size * 0.5
+            if math.abs(rel.X) <= (half.X + 12) and math.abs(rel.Z) <= (half.Z + 12) and math.abs(rel.Y) <= 45 then
+                return z
+            end
+        end
+    end
+    return nil
+end
+
+local function IsInsideZone(pos, zone)
+    if not zone or not zone.Parent then return false end
+    local rel = zone.CFrame:PointToObjectSpace(pos)
+    local half = zone.Size * 0.5
+    return math.abs(rel.X) <= (half.X + 12) and math.abs(rel.Z) <= (half.Z + 12) and math.abs(rel.Y) <= 45
+end
+
+-- Theo dõi Đậu Thần mọc/nổ theo thời gian thực & báo ngay cho hệ thống ưu tiên Claim Hive
+RunService.Heartbeat:Connect(function()
+    local now = tick()
+    local sproutsFolder = Workspace:FindFirstChild("Sprouts")
+    local activeNow = {}
+    local hasSproutNow = false
+
+    if sproutsFolder then
+        for _, sp in ipairs(sproutsFolder:GetChildren()) do
+            activeNow[sp] = true
+            hasSproutNow = true
+            local pos = sp:IsA("Model") and sp:GetPivot().Position or (sp:IsA("BasePart") and sp.Position or nil)
+            if pos and not TrackedSprouts[sp] then
+                TrackedSprouts[sp] = { pos = pos, zone = GetFieldZoneAt(pos) }
+            end
+        end
+    end
+
+    for sp, info in pairs(TrackedSprouts) do
+        if not activeNow[sp] or not sp.Parent then
+            table.insert(RecentSproutBursts, { pos = info.pos, zone = info.zone, time = now })
+            TrackedSprouts[sp] = nil
+        end
+    end
+
+    for i = #RecentSproutBursts, 1, -1 do
+        if now - RecentSproutBursts[i].time > 25 then
+            table.remove(RecentSproutBursts, i)
+        end
+    end
+
+    -- Cập nhật trạng thái toàn cục để ưu tiên Claim Hive ngay lập tức & chặn nhảy server nhầm
+    if _G.__BAS_State then
+        _G.__BAS_State.IsSproutActive = (hasSproutNow or (#RecentSproutBursts > 0))
+    end
+end)
+
+local function VerifyAndTagToken(token)
+    if not token or not token:IsA("BasePart") then return end
+    task.wait(0.05)
+    if not token.Parent then return end
+
+    local tokenField = GetFieldZoneAt(token.Position)
+    -- Bắt buộc token phải nằm trong một cánh đồng (FlowerZones)
+    if not tokenField then return end
+
+    local decal = token:FindFirstChildOfClass("Decal") or token:FindFirstChildWhichIsA("Decal", true)
+    local texture = decal and decal.Texture or ""
+    local assetId = string.match(texture, "%d+")
+    local isFromSprout = false
+    local now = tick()
+
+    -- 1. Chỉ nhận token thuộc đợt Đậu Thần vừa nổ tại chính cánh đồng này
+    for _, burst in ipairs(RecentSproutBursts) do
+        if now - burst.time <= 20 then
+            if (burst.zone and burst.zone == tokenField) or (token.Position - burst.pos).Magnitude <= 85 then
+                isFromSprout = true
+                break
+            end
+        end
+    end
+
+    -- 2. Hoặc token xuất hiện ngay tại cánh đồng đang có cây Đậu Thần mọc
+    if not isFromSprout then
+        for _, spInfo in pairs(TrackedSprouts) do
+            if spInfo.zone and spInfo.zone == tokenField then
+                if assetId and TokenPriorityMap[assetId] and TokenPriorityMap[assetId].priority <= 3 then
+                    isFromSprout = true
+                    break
+                end
+            end
+        end
+    end
+
+    if isFromSprout then
+        local info = (assetId and TokenPriorityMap[assetId]) or {name = "Sprout Token", priority = 4}
+        VerifiedSproutTokens[token] = info
+    end
+end
+
+local CollectiblesFolder = Workspace:WaitForChild("Collectibles", 20)
+if CollectiblesFolder then
+    CollectiblesFolder.ChildAdded:Connect(VerifyAndTagToken)
+    -- Quét toàn bộ token đang có sẵn trên sân lúc vừa vào server
+    for _, existingToken in ipairs(CollectiblesFolder:GetChildren()) do
+        task.spawn(function()
+            VerifyAndTagToken(existingToken)
+        end)
+    end
+end
+
+-- GIAO DIỆN HACKER VIỀN XOAY & NÚT THU NHỎ 'B' (CHỐNG MẤT UI 100%)
+local function MountSafeScreenGui(guiName)
+    local targets = {}
+    if type(gethui) == "function" then
+        local ok, h = pcall(gethui)
+        if ok and h then table.insert(targets, h) end
+    end
+    pcall(function()
+        if CoreGui then table.insert(targets, CoreGui) end
+    end)
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 10)
+    if pg then table.insert(targets, pg) end
+
+    for _, parentObj in ipairs(targets) do
+        pcall(function()
+            local old = parentObj:FindFirstChild(guiName)
+            if old then old:Destroy() end
+        end)
+    end
+
+    local sg = Instance.new("ScreenGui")
+    sg.Name = guiName
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.DisplayOrder = 999999
+
+    -- Gắn UI vào nơi an toàn nhất theo thứ tự ưu tiên (gethui -> CoreGui -> PlayerGui)
+    for _, parentObj in ipairs(targets) do
+        local ok = pcall(function()
+            if syn and syn.protect_gui and parentObj == CoreGui then
+                syn.protect_gui(sg)
+            end
+            sg.Parent = parentObj
+        end)
+        if ok and sg.Parent == parentObj then
+            break
+        end
+    end
+
+    return sg
+end
+
+local ScreenGui = MountSafeScreenGui("HackerBSS_UI")
+
+-- Tự động gắn lại UI nếu bị game ẩn/xóa đột ngột khi chuyển cảnh
+if ScreenGui then
+    ScreenGui.AncestryChanged:Connect(function(_, newParent)
+        if not newParent and _G.__BAS_SCRIPT_LOADED then
+            task.delay(0.5, function()
+                pcall(function()
+                    local fallbackParent = (type(gethui) == "function" and gethui()) or CoreGui or LocalPlayer:FindFirstChildOfClass("PlayerGui")
+                    if fallbackParent and ScreenGui then
+                        ScreenGui.Parent = fallbackParent
+                    end
+                end)
+            end)
+        end
+    end)
+end
+
+local function MakeSmoothDraggable(guiObj)
+    local dragging, dragInput, dragStart, startPos
+    local c1 = guiObj.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = guiObj.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+    local c2 = guiObj.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+    local c3 = UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - dragStart
+            guiObj.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+    if _G.__BAS_Connections then
+        table.insert(_G.__BAS_Connections, c1)
+        table.insert(_G.__BAS_Connections, c2)
+        table.insert(_G.__BAS_Connections, c3)
+    end
+end
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 300, 0, 130)
+MainFrame.Position = UDim2.new(0.5, -150, 0.2, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(10, 14, 12)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Parent = ScreenGui
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 10)
+MakeSmoothDraggable(MainFrame)
+
+local GlowingStroke = Instance.new("UIStroke")
+GlowingStroke.Thickness = 2.5
+GlowingStroke.Color = Color3.fromRGB(0, 255, 100)
+GlowingStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+GlowingStroke.Parent = MainFrame
+
+local StrokeGradient = Instance.new("UIGradient")
+StrokeGradient.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 255, 80)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 35, 15)),
+    ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 255, 80))
+})
+StrokeGradient.Parent = GlowingStroke
+
+local MiniBtn = Instance.new("TextButton")
+MiniBtn.Name = "MiniBtnB"
+MiniBtn.Size = UDim2.fromOffset(42, 42)
+MiniBtn.Position = MainFrame.Position
+MiniBtn.BackgroundColor3 = Color3.fromRGB(10, 14, 12)
+MiniBtn.Text = "B"
+MiniBtn.TextColor3 = Color3.fromRGB(0, 255, 100)
+MiniBtn.Font = Enum.Font.GothamBlack
+MiniBtn.TextSize = 20
+MiniBtn.Visible = false
+MiniBtn.Active = true
+MiniBtn.Parent = ScreenGui
+Instance.new("UICorner", MiniBtn).CornerRadius = UDim.new(0, 10)
+MakeSmoothDraggable(MiniBtn)
+
+local MiniStroke = GlowingStroke:Clone()
+MiniStroke.Parent = MiniBtn
+local MiniGrad = MiniStroke:FindFirstChildOfClass("UIGradient")
+
+local borderConn = RunService.RenderStepped:Connect(function(dt)
+    if not ScreenGui or not ScreenGui.Parent then return end
+    local rot = (StrokeGradient.Rotation + (180 * dt)) % 360
+    if MainFrame.Visible then
+        StrokeGradient.Rotation = rot
+    elseif MiniBtn.Visible and MiniGrad then
+        MiniGrad.Rotation = rot
+    end
+end)
+if _G.__BAS_Connections then
+    table.insert(_G.__BAS_Connections, borderConn)
+end
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -40, 0, 32)
+Title.Position = UDim2.new(0, 10, 0, 0)
+Title.BackgroundTransparency = 1
+Title.Text = "[B] BAS // By: Tuan"
+Title.TextColor3 = Color3.fromRGB(0, 255, 100)
+Title.Font = Enum.Font.Code
+Title.TextSize = 15
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = MainFrame
+
+local MinHideBtn = Instance.new("TextButton")
+MinHideBtn.Size = UDim2.fromOffset(26, 26)
+MinHideBtn.Position = UDim2.new(1, -32, 0, 4)
+MinHideBtn.BackgroundColor3 = Color3.fromRGB(20, 35, 25)
+MinHideBtn.Text = "-"
+MinHideBtn.TextColor3 = Color3.fromRGB(0, 255, 100)
+MinHideBtn.Font = Enum.Font.GothamBold
+MinHideBtn.TextSize = 18
+MinHideBtn.Parent = MainFrame
+Instance.new("UICorner", MinHideBtn).CornerRadius = UDim.new(0, 6)
+
+MinHideBtn.MouseButton1Click:Connect(function()
+    MiniBtn.Position = MainFrame.Position
+    MainFrame.Visible = false
+    MiniBtn.Visible = true
+end)
+
+MiniBtn.MouseButton1Click:Connect(function()
+    MainFrame.Position = MiniBtn.Position
+    MiniBtn.Visible = false
+    MainFrame.Visible = true
+end)
+
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Size = UDim2.new(1, -20, 0, 22)
+StatusLabel.Position = UDim2.new(0, 10, 0, 34)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.Text = "> Trạng thái: Sẵn sàng"
+StatusLabel.TextColor3 = Color3.fromRGB(160, 255, 190)
+StatusLabel.Font = Enum.Font.Code
+StatusLabel.TextSize = 12
+StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+StatusLabel.Parent = MainFrame
+
+local function CreateHackerToggle(id, name, posY, onToggleCallback)
+    local isOn = false
+    local Holder = Instance.new("Frame")
+    Holder.Size = UDim2.new(1, -24, 0, 44)
+    Holder.Position = UDim2.new(0, 12, 0, posY)
+    Holder.BackgroundColor3 = Color3.fromRGB(16, 24, 20)
+    Holder.Parent = MainFrame
+    Instance.new("UICorner", Holder).CornerRadius = UDim.new(0, 8)
+
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(1, -75, 1, 0)
+    Label.Position = UDim2.new(0, 10, 0, 0)
+    Label.BackgroundTransparency = 1
+    Label.Text = name
+    Label.TextColor3 = Color3.fromRGB(220, 255, 230)
+    Label.Font = Enum.Font.GothamSemibold
+    Label.TextSize = 13
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = Holder
+
+    local SwitchBtn = Instance.new("TextButton")
+    SwitchBtn.Size = UDim2.new(0, 56, 0, 26)
+    SwitchBtn.Position = UDim2.new(1, -64, 0.5, -13)
+    SwitchBtn.BackgroundColor3 = Color3.fromRGB(45, 55, 50)
+    SwitchBtn.Text = "OFF"
+    SwitchBtn.TextColor3 = Color3.fromRGB(200, 200, 200)
+    SwitchBtn.Font = Enum.Font.GothamBold
+    SwitchBtn.TextSize = 12
+    SwitchBtn.Parent = Holder
+    Instance.new("UICorner", SwitchBtn).CornerRadius = UDim.new(0, 6)
+
+    local function SetState(val, triggerCallback)
+        isOn = val
+        if isOn then
+            SwitchBtn.BackgroundColor3 = Color3.fromRGB(0, 210, 95)
+            SwitchBtn.Text = "ON"
+            SwitchBtn.TextColor3 = Color3.fromRGB(10, 15, 12)
+        else
+            SwitchBtn.BackgroundColor3 = Color3.fromRGB(45, 55, 50)
+            SwitchBtn.Text = "OFF"
+            SwitchBtn.TextColor3 = Color3.fromRGB(200, 200, 200)
+        end
+        if triggerCallback ~= false and onToggleCallback then
+            task.spawn(pcall, onToggleCallback, isOn)
+        end
+    end
+
+    SwitchBtn.MouseButton1Click:Connect(function()
+        SetState(not isOn, true)
+    end)
+
+    return SetState
+end
+
+-- ==========================================
+-- 4. LƯỚT TOKEN, QUÁI VẬT (1.5s NHẢY), NÉ ỐC SÊN & ĐÀO HOA
+-- ==========================================
+local autoHopEnabled = false
+local autoFarmSproutEnabled = false
+local isFlying = false
+local isDashingTokens = false
+local isConvertingHoney = false
+local isHoppingNow = false
+local isClaimingHive = false
+
+-- Tốc độ bay & lướt mượt mà (đủ nhanh để gom sạch token mà không bị giật lag)
+local TARGET_WALKSPEED = 60
+local DASH_SPEED = 88
+local FLY_SPEED = 82
+local TOKEN_HOLD_TIME = 0.1
+local FAST_CHECK_DELAY = 0.8
+
+local holdingTokenObj = nil
+local holdingStartTime = 0
+local orbitAngle = 0
+local lastMonsterJump = 0
+
+LocalPlayer.CharacterAdded:Connect(function()
+    isFlying = false
+    isDashingTokens = false
+    isConvertingHoney = false
+    isHoppingNow = false
+    isClaimingHive = false
+    holdingTokenObj = nil
+    if _G.__BAS_State then
+        _G.__BAS_State.IsClaimingHive = false
+        _G.__BAS_State.IsCollectingToken = false
+        _G.__BAS_State.IsMoving = false
+    end
+end)
+
+local function GetGroundPosition(pos)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local ignoreList = {}
+    if LocalPlayer.Character then table.insert(ignoreList, LocalPlayer.Character) end
+    if Workspace:FindFirstChild("Sprouts") then table.insert(ignoreList, Workspace.Sprouts) end
+    if CollectiblesFolder then table.insert(ignoreList, CollectiblesFolder) end
+    params.FilterDescendantsInstances = ignoreList
+    local result = Workspace:Raycast(pos + Vector3.new(0, 15, 0), Vector3.new(0, -45, 0), params)
+    if result then
+        return Vector3.new(pos.X, result.Position.Y + 2.5, pos.Z)
+    end
+    return pos
+end
+
+-- KIỂM TRA QUÁI VẬT & ỐC SÊN TRÊN CÁNH ĐỒNG
+local function GetFieldThreatInfo(currentZone)
+    if not currentZone then return nil, nil end
+    local monstersFolder = Workspace:FindFirstChild("Monsters")
+    if not monstersFolder then return nil, nil end
+    local normalMonster = nil
+    local stumpSnailPos = nil
+    for _, mob in ipairs(monstersFolder:GetChildren()) do
+        if mob:IsA("Model") then
+            local mobHum = mob:FindFirstChildOfClass("Humanoid")
+            local mobRoot = mob.PrimaryPart or mob:FindFirstChild("HumanoidRootPart") or mob:FindFirstChildWhichIsA("BasePart")
+            if mobRoot and (not mobHum or mobHum.Health > 0) then
+                if IsInsideZone(mobRoot.Position, currentZone) then
+                    local lowerName = string.lower(mob.Name)
+                    if lowerName:find("snail") or currentZone.Name == "Stump Field" then
+                        stumpSnailPos = mobRoot.Position
+                    else
+                        normalMonster = mob
+                    end
+                end
+            end
+        end
+    end
+
+    return normalMonster, stumpSnailPos
+end
+
+-- KIỂM TRA ĐÃ CÓ TỔ ONG CHƯA
+local function HasClaimedHive()
+    local hc = LocalPlayer:FindFirstChild("Honeycomb")
+    return (hc ~= nil and hc.Value ~= nil)
+end
+
+-- ƯU TIÊN SỐ 1: TỰ ĐỘNG NHẬN TỔ ONG (CLAIM HIVE) NGAY LẬP TỨC & CHỐNG XUNG ĐỘT LUỒNG
+local function ClaimHiveIfNeeded()
+    if HasClaimedHive() then
+        isClaimingHive = false
+        if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = false end
+        return true
+    end
+
+    if isClaimingHive then
+        -- Chờ luồng đang nhận tổ hoàn tất thay vì gọi chồng chéo
+        local waitTimeout = tick() + 5
+        while isClaimingHive and tick() < waitTimeout do
+            task.wait(0.1)
+        end
+        return HasClaimedHive()
+    end
+
+    isClaimingHive = true
+    if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = true end
+
+    local hives = Workspace:FindFirstChild("Honeycombs")
+    if hives then
+        -- Sắp xếp tổ gần nhân vật nhất để nhận nhanh nhất
+        local hiveList = {}
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        for _, hive in ipairs(hives:GetChildren()) do
+            local owner = hive:FindFirstChild("Owner")
+            local spawnPos = hive:FindFirstChild("SpawnPos")
+            if owner and owner.Value == nil and spawnPos then
+                local dist = hrp and (spawnPos.Position - hrp.Position).Magnitude or 9999
+                table.insert(hiveList, { hive = hive, spawnPos = spawnPos, dist = dist })
+            end
+        end
+        table.sort(hiveList, function(a, b) return a.dist < b.dist end)
+
+        for _, item in ipairs(hiveList) do
+            if HasClaimedHive() then break end
+            local hive = item.hive
+            local owner = hive:FindFirstChild("Owner")
+            local spawnPos = item.spawnPos
+            char = LocalPlayer.Character
+            hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+            if owner and owner.Value == nil and spawnPos and hrp then
+                if StatusLabel then
+                    StatusLabel.Text = "> Ưu tiên: Đang nhận tổ ong trống..."
+                end
+                -- Xóa vận tốc cũ trước khi dịch chuyển tới trước tổ để tránh bị văng
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+                hrp.CFrame = spawnPos.CFrame + Vector3.new(0, 3, 0)
+                task.wait(0.25)
+
+                local events = ReplicatedStorage:FindFirstChild("Events")
+                local claimEvent = events and events:FindFirstChild("ClaimHive")
+                local hiveIdObj = hive:FindFirstChild("HiveID")
+                if claimEvent and hiveIdObj then
+                    pcall(function()
+                        claimEvent:FireServer(hiveIdObj.Value)
+                    end)
+                end
+
+                -- Chờ tối đa 1.2s để server xác nhận đã nhận tổ thành công
+                local confirmDeadline = tick() + 1.2
+                while tick() < confirmDeadline do
+                    if HasClaimedHive() then break end
+                    task.wait(0.1)
+                end
+
+                if HasClaimedHive() then
+                    break
+                end
+            end
+        end
+    end
+
+    isClaimingHive = false
+    if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = false end
+    return HasClaimedHive()
+end
+
+-- CHỈ LẤY TOKEN ĐẬU THẦN NẰM TRONG CÁNH ĐỒNG ĐANG CÓ / VỪA NỔ ĐẬU (BỎ QUA ĐỒ LẠC TRÊN MAP)
+local function GetOnlySproutTokens()
+    local list = {}
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp or not CollectiblesFolder then return list end
+
+    local now = tick()
+    for _, token in ipairs(CollectiblesFolder:GetChildren()) do
+        local info = VerifiedSproutTokens[token]
+        if info and not CollectedTokens[token] and token.Parent and token.Transparency < 0.75 then
+            local tokenField = GetFieldZoneAt(token.Position)
+            if tokenField then
+                -- Kiểm tra kép: cánh đồng này phải đang có Đậu Thần hoặc vừa nổ Đậu Thần
+                local fieldHasSprout = false
+                for _, spInfo in pairs(TrackedSprouts) do
+                    if spInfo.zone == tokenField then
+                        fieldHasSprout = true
+                        break
+                    end
+                end
+                if not fieldHasSprout then
+                    for _, burst in ipairs(RecentSproutBursts) do
+                        if (now - burst.time <= 20) and (burst.zone == tokenField or (token.Position - burst.pos).Magnitude <= 85) then
+                            fieldHasSprout = true
+                            break
+                        end
+                    end
+                end
+
+                if fieldHasSprout then
+                    table.insert(list, {
+                        obj = token,
+                        priority = info.priority,
+                        name = info.name,
+                        dist = (token.Position - hrp.Position).Magnitude
+                    })
+                else
+                    VerifiedSproutTokens[token] = nil
+                end
+            end
+        end
+    end
+
+    table.sort(list, function(a, b)
+        if a.priority ~= b.priority then return a.priority < b.priority end
+        return a.dist < b.dist
+    end)
+    return list
+end
+
+local function GetPollenStats()
+    local coreStats = LocalPlayer:FindFirstChild("CoreStats")
+    if not coreStats then return 0, 1 end
+    local pollen = coreStats:FindFirstChild("Pollen")
+    local capacity = coreStats:FindFirstChild("Capacity")
+    if pollen and capacity and capacity.Value > 0 then
+        return pollen.Value, capacity.Value
+    end
+    return 0, 1
+end
+
+local function IsBagFull()
+    local pollen, capacity = GetPollenStats()
+    return pollen >= capacity
+end
+
+local function ConvertHoneyAtHive()
+    if isConvertingHoney or isClaimingHive then return end
+    isConvertingHoney = true
+
+    -- Đảm bảo đã có tổ trước khi về chuyển mật
+    if not HasClaimedHive() then
+        ClaimHiveIfNeeded()
+    end
+
+    local hive = LocalPlayer:FindFirstChild("Honeycomb") and LocalPlayer.Honeycomb.Value
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if hive and hive:FindFirstChild("SpawnPos") and hrp then
+        StatusLabel.Text = "> Đầy balo! Về tổ chuyển mật..."
+        hrp.CFrame = hive.SpawnPos.CFrame + Vector3.new(0, 3, 0)
+        task.wait(0.5)
+        local events = ReplicatedStorage:FindFirstChild("Events")
+        if events and events:FindFirstChild("PlayerHiveCommand") then
+            pcall(function() events.PlayerHiveCommand:FireServer("ToggleHoneyMaking") end)
+        end
+        local timeout = tick() + 25
+        while IsBagFull() and tick() < timeout and autoFarmSproutEnabled and not isHoppingNow and not isClaimingHive do
+            task.wait(0.5)
+        end
+        task.wait(1.0)
+    end
+    isConvertingHoney = false
+end
+
+-- Bật xuyên vật cản an toàn khi đang bay, lướt token hoặc đi nhận tổ
+RunService.Stepped:Connect(function()
+    if isFlying or isDashingTokens or isClaimingHive then
+        local char = LocalPlayer.Character
+        if char then
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") and part.CanCollide then
+                    part.CanCollide = false
+                end
+            end
+        end
+    end
+end)
+
+-- Luồng lướt lượm token mượt mà (nhường quyền tuyệt đối cho Claim Hive & Convert Honey)
+RunService.RenderStepped:Connect(function(dt)
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+
+    -- Nếu đang nhận tổ, chuyển mật hoặc nhảy server thì nhường quyền di chuyển hoàn toàn
+    if isClaimingHive or isConvertingHoney or isHoppingNow then
+        isDashingTokens = false
+        holdingTokenObj = nil
+        if _G.__BAS_State then _G.__BAS_State.IsCollectingToken = false end
+        return
+    end
+
+    if autoFarmSproutEnabled and hrp then
+        local sproutTokens = GetOnlySproutTokens()
+        if #sproutTokens > 0 then
+            -- Tạm ngắt cờ bay để không bao giờ bị hai luồng kéo giật vị trí
+            isFlying = false
+            isDashingTokens = true
+            if _G.__BAS_State then _G.__BAS_State.IsCollectingToken = true end
+
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            local target = sproutTokens[1]
+            local tokenObj = target.obj
+            local goalPos = tokenObj.Position + Vector3.new(0, 0.8, 0)
+
+            -- Đứng trên token đủ 0.1s (TOKEN_HOLD_TIME) để ăn chắc vật phẩm
+            if holdingTokenObj == tokenObj then
+                hrp.CFrame = CFrame.new(goalPos)
+                if (tick() - holdingStartTime >= TOKEN_HOLD_TIME) or not tokenObj.Parent or tokenObj.Transparency >= 0.75 then
+                    CollectedTokens[tokenObj] = true
+                    holdingTokenObj = nil
+                end
+                return
+            end
+
+            local delta = goalPos - hrp.Position
+            local dist = delta.Magnitude
+            local step = DASH_SPEED * dt
+            if dist <= math.max(step, 2.5) then
+                hrp.CFrame = CFrame.new(goalPos)
+                holdingTokenObj = tokenObj
+                holdingStartTime = tick()
+            else
+                hrp.CFrame = CFrame.new(hrp.Position + delta.Unit * step)
+            end
+            return
+        end
+    end
+
+    isDashingTokens = false
+    holdingTokenObj = nil
+    if _G.__BAS_State then _G.__BAS_State.IsCollectingToken = false end
+
+    if isFlying and hrp then
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        return
+    end
+
+    if autoFarmSproutEnabled and hum then
+        if hum.WalkSpeed ~= TARGET_WALKSPEED then
+            hum.WalkSpeed = TARGET_WALKSPEED
+        end
+    end
+end)
+
+-- AUTO DIG (ĐÀO LIÊN TỤC KHÔNG KẸT, TẠM DỪNG KHI ĐANG NHẬN TỔ HOẶC CHUYỂN MẬT)
+task.spawn(function()
+    local events = ReplicatedStorage:FindFirstChild("Events")
+    local toolCollect = events and events:FindFirstChild("ToolCollect")
+    while task.wait(0.1) do
+        if autoFarmSproutEnabled and not isConvertingHoney and not isHoppingNow and not isClaimingHive then
+            if not toolCollect then
+                events = ReplicatedStorage:FindFirstChild("Events")
+                toolCollect = events and events:FindFirstChild("ToolCollect")
+            end
+            if toolCollect then
+                pcall(function() toolCollect:FireServer() end)
+            end
+            local char = LocalPlayer.Character
+            if char then
+                local tool = char:FindFirstChildOfClass("Tool") or (LocalPlayer:FindFirstChild("Backpack") and LocalPlayer.Backpack:FindFirstChildOfClass("Tool"))
+                if tool then
+                    if tool.Parent ~= char then
+                        tool.Parent = char
+                    end
+                    pcall(function() tool:Activate() end)
+                end
+            end
+        end
+    end
+end)
+
+
+-- HÀM BAY CHỐNG TREO & CHỐNG XUNG ĐỘT LUỒNG (TỰ HỦY TWEEN KHI LƯỚT TOKEN HOẶC NHẬN TỔ)
+local function HasClaimedHive()
+    local hc = LocalPlayer:FindFirstChild("Honeycomb")
+    if hc and hc.Value ~= nil then return true end
+    local hives = Workspace:FindFirstChild("Honeycombs")
+    if hives then
+        for _, h in ipairs(hives:GetChildren()) do
+            local owner = h:FindFirstChild("Owner")
+            if owner and owner.Value == LocalPlayer then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function ClaimHiveIfNeeded()
+    if HasClaimedHive() then
+        isClaimingHive = false
+        if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = false end
+        return true
+    end
+
+    if isClaimingHive then return false end
+    isClaimingHive = true
+    isFlying = false
+    isDashingTokens = false
+    if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = true end
+
+    pcall(function()
+        local hives = Workspace:FindFirstChild("Honeycombs")
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+        if hives and hrp then
+            local emptyHives = {}
+            for _, hive in ipairs(hives:GetChildren()) do
+                local owner = hive:FindFirstChild("Owner")
+                local spawnPos = hive:FindFirstChild("SpawnPos")
+                if owner and owner.Value == nil and spawnPos then
+                    local dist = (spawnPos.Position - hrp.Position).Magnitude
+                    table.insert(emptyHives, { hive = hive, spawnPos = spawnPos, dist = dist })
+                end
+            end
+            table.sort(emptyHives, function(a, b) return a.dist < b.dist end)
+
+            for _, item in ipairs(emptyHives) do
+                if HasClaimedHive() then break end
+                local hive = item.hive
+                local owner = hive:FindFirstChild("Owner")
+                local spawnPos = item.spawnPos
+
+                if owner and owner.Value == nil and spawnPos then
+                    if StatusLabel then
+                        StatusLabel.Text = "> Đang bay tới đĩa nhận tổ trống..."
+                    end
+
+                    local platePos = spawnPos.Position + Vector3.new(0, 2.5, 0)
+                    local dist = (hrp.Position - platePos).Magnitude
+                    if dist > 4 then
+                        local tw = TweenService:Create(
+                            hrp,
+                            TweenInfo.new(math.clamp(dist / 85, 0.1, 3.5), Enum.EasingStyle.Linear),
+                            { CFrame = CFrame.new(platePos) * hrp.CFrame.Rotation }
+                        )
+                        tw:Play()
+                        local tMax = tick() + 3.8
+                        while tw.PlaybackState == Enum.PlaybackState.Playing and tick() < tMax do
+                            if HasClaimedHive() or owner.Value ~= nil then break end
+                            hrp.AssemblyLinearVelocity = Vector3.zero
+                            task.wait(0.05)
+                        end
+                        pcall(function() tw:Cancel() end)
+                    end
+
+                    if owner.Value ~= nil and owner.Value ~= LocalPlayer then continue end
+
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    hrp.CFrame = CFrame.new(platePos) * hrp.CFrame.Rotation
+                    if hum then hum:MoveTo(spawnPos.Position) end
+                    task.wait(0.15)
+
+                    local events = ReplicatedStorage:FindFirstChild("Events")
+                    local claimEvent = events and events:FindFirstChild("ClaimHive")
+                    local hiveIdObj = hive:FindFirstChild("HiveID")
+                    local hiveId = (hiveIdObj and hiveIdObj.Value) or tonumber(string.match(hive.Name, "%d+"))
+
+                    if claimEvent and hiveId then
+                        pcall(function() claimEvent:FireServer(hiveId) end)
+                    end
+
+                    pcall(function()
+                        local vim = game:GetService("VirtualInputManager")
+                        vim:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                        task.wait(0.05)
+                        vim:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+                    end)
+
+                    local waitEnd = tick() + 1.2
+                    while tick() < waitEnd do
+                        if HasClaimedHive() or owner.Value ~= nil then break end
+                        task.wait(0.1)
+                    end
+
+                    if HasClaimedHive() then break end
+                end
+            end
+        end
+    end)
+
+    isClaimingHive = false
+    if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = false end
+    return HasClaimedHive()
+end
+
+-- ==========================================
+-- HÀM NHẬN TỔ ONG CHUẨN XÁC (CHẠY/BAY LẠI TẬN TỔ & MỞ TỔ)
+-- ==========================================
+local function ClaimHiveIfNeeded()
+    if HasClaimedHive() then
+        isClaimingHive = false
+        if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = false end
+        return true
+    end
+
+    if isClaimingHive then
+        local waitTimeout = tick() + 6
+        while isClaimingHive and tick() < waitTimeout do
+            if HasClaimedHive() then break end
+            task.wait(0.1)
+        end
+        return HasClaimedHive()
+    end
+
+    isClaimingHive = true
+    isFlying = false
+    isDashingTokens = false
+    if _G.__BAS_State then
+        _G.__BAS_State.IsClaimingHive = true
+        _G.__BAS_State.IsCollectingToken = false
+    end
+
+    local hives = Workspace:FindFirstChild("Honeycombs")
+    if hives then
+        local hiveList = {}
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+        for _, hive in ipairs(hives:GetChildren()) do
+            local owner = hive:FindFirstChild("Owner")
+            local spawnPos = hive:FindFirstChild("SpawnPos")
+            if owner and owner.Value == nil and spawnPos then
+                local dist = hrp and (spawnPos.Position - hrp.Position).Magnitude or 9999
+                table.insert(hiveList, { hive = hive, spawnPos = spawnPo... (Còn 26 KB)
