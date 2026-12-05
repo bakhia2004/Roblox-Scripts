@@ -10,6 +10,9 @@ local CONFIG_FILE_NAME = "AutoHiveSlot_Config_v6.json"
 local SHOP_POS = CFrame.new(-17, 176, -140)
 local TARGET_ITEM_KEYWORD = "hive slot"
 
+-- =========================================================================
+-- 1. LƯU & TẢI CẤU HÌNH
+-- =========================================================================
 local function saveConfigData(isRunning, savedPrice, lagLevel)
 	local validPrice = (type(savedPrice) == "number" and savedPrice >= 100000) and savedPrice or nil
 	local validLevel = (type(lagLevel) == "number" and lagLevel >= 0 and lagLevel <= 3) and math.floor(lagLevel) or 0
@@ -292,13 +295,13 @@ local function applyFixLagLevel(level)
 			settings().Rendering.QualityLevel = Enum.QualityLevel.Level03
 		else
 			settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
-			settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01
-		end
-	end)
-	pcall(function()
-		if not originalBackup.lighting then
-			originalBackup.lighting = {
-				GlobalShadows = Lighting.GlobalShadows,
+settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01
+end
+end)
+pcall(function()
+if not originalBackup.lighting then
+originalBackup.lighting = {
+GlobalShadows = Lighting.GlobalShadows,
 FogEnd = Lighting.FogEnd,
 Brightness = Lighting.Brightness,
 EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
@@ -449,7 +452,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -16, 0, 24)
 title.Position = UDim2.fromOffset(8, 4)
 title.BackgroundTransparency = 1
-title.Text = ">> AUTO HIVE SLOT [SILENT]"
+title.Text = ">> AUTO HIVE SLOT [FLY LOCK]"
 title.TextColor3 = Color3.fromRGB(0, 255, 150)
 title.TextSize = 13
 title.Font = Enum.Font.Code
@@ -843,8 +846,19 @@ end
 return getActiveHiveSlotContainer() ~= nil
 end
 -- =========================================================================
--- 6. QUY TRÌNH TELE CHECK GIÁ & MUA AN TOÀN (KHÓA CỨNG + AUTO CHECK NEXT SLOT)
+-- 6. QUY TRÌNH BAY MẠNH LÊN SHOP & KHÓA CỨNG (CHỐNG SCRIPT KHÁC KÉO VỀ)
 -- =========================================================================
+local FLY_SPEED = 450 -- Tốc độ bay cực nhanh để thắng lực kéo của script farm
+local function setCharacterNoClip(char, state)
+if not char then
+return
+end
+for _, part in ipairs(char:GetDescendants()) do
+if part:IsA("BasePart") then
+part.CanCollide = not state
+end
+end
+end
 local function visitShop(allowBuy, isManualClick)
 if isBuyingNow then
 return
@@ -858,30 +872,81 @@ end
 isBuyingNow = true
 lastCheckAttempt = os.clock()
 local oldCFrame = hrp.CFrame
--- Vòng lặp khóa cứng tọa độ & neo nhân vật tại SHOP_POS
-local lockConn
-lockConn = RunService.Heartbeat:Connect(function()
+local targetPos = SHOP_POS.Position
+-- Trạng thái điều khiển bay: "FLY_TO_SHOP" -> "LOCKED_AT_SHOP" -> "FLY_BACK"
+local movePhase = "FLY_TO_SHOP"
+local arrivedAtShop = false
+local returnedToOld = false
+-- Vòng lặp Heartbeat cưỡng chế bay & khóa cứng liên tục mỗi frame
+local moveConn
+moveConn = RunService.Heartbeat:Connect(function()
 local c = player.Character
 local root = c and c:FindFirstChild("HumanoidRootPart")
-if root then
+local h = c and c:FindFirstChildOfClass("Humanoid")
+if not root or not h or h.Health <= 0 then
+return
+end
+setCharacterNoClip(c, true)
+h.PlatformStand = true
+if movePhase == "FLY_TO_SHOP" then
+root.Anchored = false
+local diff = targetPos - root.Position
+local dist = diff.Magnitude
+if dist <= 4 then
+arrivedAtShop = true
+movePhase = "LOCKED_AT_SHOP"
 root.Anchored = true
 root.CFrame = SHOP_POS
 root.AssemblyLinearVelocity = Vector3.zero
 root.AssemblyAngularVelocity = Vector3.zero
+else
+local dir = diff.Unit
+root.AssemblyLinearVelocity = dir * FLY_SPEED
+root.AssemblyAngularVelocity = Vector3.zero
+root.CFrame = CFrame.lookAt(root.Position, targetPos)
+end
+elseif movePhase == "LOCKED_AT_SHOP" then
+-- Khóa chặt tọa độ tại shop để script kia không kéo về được
+root.Anchored = true
+root.CFrame = SHOP_POS
+root.AssemblyLinearVelocity = Vector3.zero
+root.AssemblyAngularVelocity = Vector3.zero
+elseif movePhase == "FLY_BACK" then
+root.Anchored = false
+local backPos = oldCFrame.Position
+local diff = backPos - root.Position
+local dist = diff.Magnitude
+if dist <= 5 then
+returnedToOld = true
+root.CFrame = oldCFrame
+root.AssemblyLinearVelocity = Vector3.zero
+root.AssemblyAngularVelocity = Vector3.zero
+else
+local dir = diff.Unit
+root.AssemblyLinearVelocity = dir * FLY_SPEED
+root.AssemblyAngularVelocity = Vector3.zero
+root.CFrame = CFrame.lookAt(root.Position, backPos)
+end
 end
 end)
 local ok, err = pcall(function()
 if isManualClick and allowBuy then
-setStatus("STATUS: MANUAL BUYING...", Color3.fromRGB(0, 255, 180))
+setStatus("STATUS: FLYING TO BUY...", Color3.fromRGB(0, 255, 180))
 elseif isManualClick and not allowBuy then
-setStatus("STATUS: CHECKING NEXT SLOT...", Color3.fromRGB(0, 230, 255))
+setStatus("STATUS: FLYING TO CHECK...", Color3.fromRGB(0, 230, 255))
 elseif allowBuy then
-setStatus("STATUS: TELEPORTING TO BUY...", Color3.fromRGB(0, 255, 180))
+setStatus("STATUS: FLYING TO SHOP...", Color3.fromRGB(0, 255, 180))
 else
-setStatus("STATUS: AUTO CHECKING SLOT...", Color3.fromRGB(0, 255, 180))
+setStatus("STATUS: AUTO FLYING CHECK...", Color3.fromRGB(0, 255, 180))
 end
--- Đợi nhân vật ổn định tại vị trí shop
-task.wait(0.45)
+-- Đợi bay tới shop (tối đa 6 giây đề phòng kẹt)
+local flyStart = os.clock()
+while not arrivedAtShop and (os.clock() - flyStart) < 6 do
+task.wait(0.05)
+end
+-- Đảm bảo đã vào trạng thái khóa cứng tại shop
+movePhase = "LOCKED_AT_SHOP"
+task.wait(0.35)
 if not isAnyShopOpen() then
 triggerShopInteract()
 task.wait(0.75)
@@ -922,7 +987,6 @@ Color3.fromRGB(0, 255, 150),
 2.5
 )
 else
--- Nếu UI shop chưa kịp nhảy giá mới, đặt về nil để vòng lặp tự động tele check lại ngay
 detectedSlotPrice = nil
 lastCheckAttempt = 0
 saveConfigData(running, nil, potatoLevel)
@@ -955,20 +1019,31 @@ if isAnyShopOpen() then
 triggerShopInteract()
 task.wait(0.35)
 end
+-- Mua/check xong -> Mở khóa và bay ngược về chỗ cũ
+setStatus("STATUS: RETURNING TO FIELD...", Color3.fromRGB(0, 230, 255))
+movePhase = "FLY_BACK"
+local backStart = os.clock()
+while not returnedToOld and (os.clock() - backStart) < 5 do
+task.wait(0.05)
+end
 end)
--- Nhả khóa cứng sau khi mua/check xong (kể cả khi gặp lỗi)
-if lockConn then
-lockConn:Disconnect()
-lockConn = nil
+-- Dừng vòng lặp bay và khôi phục vật lý nhân vật (kể cả khi gặp lỗi)
+if moveConn then
+moveConn:Disconnect()
+moveConn = nil
 end
 local currentChar = player.Character
 local currentHrp = currentChar and currentChar:FindFirstChild("HumanoidRootPart")
+local currentHum = currentChar and currentChar:FindFirstChildOfClass("Humanoid")
 if currentHrp then
 currentHrp.Anchored = false
 currentHrp.AssemblyLinearVelocity = Vector3.zero
 currentHrp.AssemblyAngularVelocity = Vector3.zero
-currentHrp.CFrame = oldCFrame
 end
+if currentHum then
+currentHum.PlatformStand = false
+end
+setCharacterNoClip(currentChar, false)
 if not ok then
 warn("[AutoHiveSlot] Error:", err)
 end
@@ -1045,7 +1120,7 @@ applyFixLagLevel(potatoLevel)
 saveConfigData(running, detectedSlotPrice, potatoLevel)
 end)
 -- =========================================================================
--- 8. RENDER STEPPED & VÒNG LẶP ĐỦ TIỀN LÀ TỰ LÊN MUA NGAY
+-- 8. RENDER STEPPED & VÒNG LẶP ĐỦ TIỀN LÀ TỰ BAY LÊN MUA NGAY
 -- =========================================================================
 local gradRot = 0
 local potatoGradRot = 0
