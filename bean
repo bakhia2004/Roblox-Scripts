@@ -1,0 +1,778 @@
+-- BAS - Priority Sprout Collector (100% Exact Touch Counter + Anti-Kick Glide) | By: Tuan
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local GuiService = game:GetService("GuiService")
+
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local rootPart = character:WaitForChild("HumanoidRootPart")
+
+-- DỌN DẸP PHÂN THÂN CŨ NẾU CÒN KẸT TRONG WORKSPACE
+local function cleanStuckClones()
+	for _, obj in ipairs(workspace:GetChildren()) do
+		if obj ~= character and obj.Name == player.Name and obj:FindFirstChildOfClass("Humanoid") then
+			pcall(function() obj:Destroy() end)
+		end
+	end
+end
+cleanStuckClones()
+
+-- CẤU HÌNH TỐI ƯU LƯỢM NHIỀU & CHỐNG KICK
+local CONFIG_FILE = "BAS_SproutConfig_V12.json"
+local SCRIPT_CACHE_FILE = "BAS_SproutAutoRun_Cache.lua"
+local GLIDE_SPEED = 85        -- Tốc độ lướt tối đa an toàn không bị kick (studs/giây)
+local MAX_SCAN_DIST = 99999 -- Chỉ nhặt trong bán kính 165 studs
+local POST_PICK_WAIT = 0.08   -- Nghỉ cực ngắn sau khi chạm token
+local MAX_HISTORY_ITEMS = 60
+
+local state = {
+	SystemArmed = true,
+	AutoReExecOnCrash = true,
+	ManualLeaveDetected = false,
+	History = {}
+}
+
+local function saveConfig()
+	if writefile then
+		pcall(function()
+			writefile(CONFIG_FILE, HttpService:JSONEncode(state))
+		end)
+	end
+end
+
+local function loadConfig()
+	if readfile and isfile and isfile(CONFIG_FILE) then
+		pcall(function()
+			local data = HttpService:JSONDecode(readfile(CONFIG_FILE))
+			if type(data) == "table" then
+				if type(data.SystemArmed) == "boolean" then state.SystemArmed = data.SystemArmed end
+				if type(data.AutoReExecOnCrash) == "boolean" then state.AutoReExecOnCrash = data.AutoReExecOnCrash end
+				if type(data.ManualLeaveDetected) == "boolean" then state.ManualLeaveDetected = data.ManualLeaveDetected end
+				if type(data.History) == "table" then state.History = data.History end
+			end
+		end)
+	end
+end
+loadConfig()
+
+if state.ManualLeaveDetected then
+	state.ManualLeaveDetected = false
+	saveConfig()
+	return
+end
+
+local isEscMenuOpen = false
+GuiService.MenuOpened:Connect(function() isEscMenuOpen = true end)
+GuiService.MenuClosed:Connect(function() task.delay(0.5, function() isEscMenuOpen = false end) end)
+
+Players.PlayerRemoving:Connect(function(leavingPlayer)
+	if leavingPlayer == player and isEscMenuOpen then
+		state.ManualLeaveDetected = true
+		saveConfig()
+	end
+end)
+
+local queueTeleport = (syn and syn.queue_on_teleport) or queue_on_teleport or (fluxus and fluxus.queue_on_teleport)
+local function registerCrashAutoRun()
+	if not queueTeleport or not state.AutoReExecOnCrash then return end
+	pcall(function()
+		if readfile and isfile and isfile(SCRIPT_CACHE_FILE) then
+			local cachedCode = readfile(SCRIPT_CACHE_FILE)
+			if cachedCode and #cachedCode > 50 then
+				queueTeleport(cachedCode)
+			end
+		end
+	end)
+end
+
+player.OnTeleport:Connect(function(teleportState)
+	if teleportState == Enum.TeleportState.Started and not isEscMenuOpen then
+		state.ManualLeaveDetected = false
+		saveConfig()
+		registerCrashAutoRun()
+	end
+end)
+
+-- BẢNG TÊN & CẤP ĐỘ ƯU TIÊN CỦA TOKEN
+local TOKEN_INFO_MAP = {
+	-- HẠNG 1: VẬT PHẨM QUAN TRỌNG NHẤT
+	["1674871631"] = { name = "Ticket", priority = 1 },
+	["2504978518"] = { name = "Glue", priority = 1 },
+	["2495936060"] = { name = "Red Extract", priority = 1 },
+	["2495935291"] = { name = "Blue Extract", priority = 1 },
+	["1838129169"] = { name = "Gumdrops", priority = 1 },
+	["2584584968"] = { name = "Glitter", priority = 1 },
+	["2542899798"] = { name = "Oil", priority = 1 },
+	["2545746569"] = { name = "Enzymes", priority = 1 },
+	["3030569073"] = { name = "Star Jelly", priority = 1 },
+	["2319943273"] = { name = "Star Treat", priority = 1 },
+	["2529092020"] = { name = "Magic Bean", priority = 1 },
+	["3835877932"] = { name = "Tropical Drink", priority = 1 },
+	["4519523935"] = { name = "Purple Potion", priority = 1 },
+	["4519549299"] = { name = "Super Smoothie", priority = 1 },
+	["5144657109"] = { name = "Cloud Vial", priority = 1 },
+	["1952682401"] = { name = "Stinger", priority = 1 },
+	["6087969886"] = { name = "Gingerbread Bear", priority = 1 },
+	["4483236276"] = { name = "Diamond Egg", priority = 1 },
+	["1471850819"] = { name = "Silver Egg", priority = 1 },
+	["1471850942"] = { name = "Gold Egg", priority = 1 },
+	["2314215206"] = { name = "Neonberry", priority = 1 },
+	["2314214749"] = { name = "Bitterberry", priority = 1 },
+
+	-- HẠNG 2: VẬT PHẨM TRUNG BÌNH
+	["1471882621"] = { name = "Royal Jelly", priority = 2 },
+	["2028574353"] = { name = "Micro-Converter", priority = 2 },
+	["2306224708"] = { name = "Moon Charm", priority = 2 },
+	["2863468407"] = { name = "Field Dice", priority = 2 },
+
+	-- HẠNG 3: VẬT PHẨM THƯỜNG
+	["1471849394"] = { name = "Honey Token", priority = 3 },
+	["1471850677"] = { name = "Treat", priority = 3 },
+	["1472135114"] = { name = "Sunflower Seed", priority = 3 },
+	["1472135378"] = { name = "Strawberry", priority = 3 },
+	["1472135574"] = { name = "Pineapple", priority = 3 },
+	["1472135773"] = { name = "Blueberry", priority = 3 }
+}
+
+local BEE_ABILITY_BLACKLIST = {
+	["1629547638"] = true, ["1442725244"] = true, ["1442764904"] = true, ["1442859163"] = true,
+	["1442863423"] = true, ["1472256444"] = true, ["1629649299"] = true, ["1442700745"] = true,
+	["1442700409"] = true, ["1472425802"] = true, ["1472426085"] = true, ["1674871541"] = true,
+	["1674871583"] = true, ["2000457501"] = true, ["1874564120"] = true, ["2306224621"] = true,
+	["2028603146"] = true, ["1874692303"] = true
+}
+
+local function getSproutTokenInfo(tokenObj)
+	local decal = tokenObj:FindFirstChildWhichIsA("Decal", true) or tokenObj:FindFirstChildWhichIsA("Texture", true)
+	if not decal then
+		return { name = "Sprout Token", priority = 3 }
+	end
+	local id = tostring(decal.Texture):match("%d+")
+	if id then
+		if BEE_ABILITY_BLACKLIST[id] then return nil end
+		if TOKEN_INFO_MAP[id] then return TOKEN_INFO_MAP[id] end
+		return { name = "Token (#" .. id .. ")", priority = 2 }
+	end
+	return { name = "Sprout Token", priority = 3 }
+end
+
+-- XÓA UI CŨ NẾU CHẠY LẠI SCRIPT
+local pg = player:WaitForChild("PlayerGui")
+if pg:FindFirstChild("BAS_SproutUI") then
+	pg.BAS_SproutUI:Destroy()
+end
+
+-- TẠO SCREEN GUI
+local gui = Instance.new("ScreenGui")
+gui.Name = "BAS_SproutUI"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 999
+gui.Parent = pg
+
+local function attachRotatingBorder(targetObj, thickness)
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = thickness or 2.5
+	stroke.Color = Color3.fromRGB(255, 255, 255)
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Parent = targetObj
+
+	local grad = Instance.new("UIGradient")
+	grad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0.00, Color3.fromRGB(0, 255, 170)),
+		ColorSequenceKeypoint.new(0.25, Color3.fromRGB(0, 140, 255)),
+		ColorSequenceKeypoint.new(0.50, Color3.fromRGB(180, 0, 255)),
+		ColorSequenceKeypoint.new(0.75, Color3.fromRGB(0, 255, 170)),
+		ColorSequenceKeypoint.new(1.00, Color3.fromRGB(0, 140, 255))
+	})
+	grad.Parent = stroke
+	return grad
+end
+
+-- KHUNG GIAO DIỆN CHÍNH
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.fromOffset(325, 430)
+mainFrame.Position = UDim2.new(0.5, -162, 0.18, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(10, 14, 20)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = gui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 12)
+local mainGrad = attachRotatingBorder(mainFrame, 2.5)
+
+-- NÚT THU NHỎ THÀNH CHỮ 'B'
+local miniBtn = Instance.new("TextButton")
+miniBtn.Name = "MiniButtonB"
+miniBtn.Size = UDim2.fromOffset(44, 44)
+miniBtn.Position = UDim2.new(0.5, -22, 0.18, 0)
+miniBtn.BackgroundColor3 = Color3.fromRGB(10, 14, 20)
+miniBtn.Text = "B"
+miniBtn.TextColor3 = Color3.fromRGB(0, 255, 170)
+miniBtn.Font = Enum.Font.GothamBlack
+miniBtn.TextSize = 22
+miniBtn.Visible = false
+miniBtn.Active = true
+miniBtn.Draggable = true
+miniBtn.Parent = gui
+Instance.new("UICorner", miniBtn).CornerRadius = UDim.new(0, 12)
+local miniGrad = attachRotatingBorder(miniBtn, 2.5)
+
+RunService.RenderStepped:Connect(function(dt)
+	local rot = (mainGrad.Rotation + (140 * dt)) % 360
+	mainGrad.Rotation = rot
+	miniGrad.Rotation = rot
+end)
+
+-- HEADER
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, -20, 0, 34)
+header.Position = UDim2.fromOffset(10, 8)
+header.BackgroundTransparency = 1
+header.Parent = mainFrame
+
+local iconBox = Instance.new("TextLabel")
+iconBox.Size = UDim2.fromOffset(28, 28)
+iconBox.Position = UDim2.fromOffset(0, 3)
+iconBox.BackgroundColor3 = Color3.fromRGB(0, 255, 170)
+iconBox.Text = "B"
+iconBox.TextColor3 = Color3.fromRGB(10, 14, 20)
+iconBox.Font = Enum.Font.GothamBlack
+iconBox.TextSize = 17
+iconBox.Parent = header
+Instance.new("UICorner", iconBox).CornerRadius = UDim.new(0, 8)
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -74, 0, 28)
+titleLabel.Position = UDim2.fromOffset(36, 3)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "BAS (Anti-Kick) | By: Tuan"
+titleLabel.TextColor3 = Color3.fromRGB(240, 255, 250)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 15
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = header
+
+local minimizeBtn = Instance.new("TextButton")
+minimizeBtn.Size = UDim2.fromOffset(28, 28)
+minimizeBtn.Position = UDim2.new(1, -28, 0, 3)
+minimizeBtn.BackgroundColor3 = Color3.fromRGB(25, 35, 48)
+minimizeBtn.Text = "-"
+minimizeBtn.TextColor3 = Color3.fromRGB(0, 255, 170)
+minimizeBtn.Font = Enum.Font.GothamBlack
+minimizeBtn.TextSize = 18
+minimizeBtn.Parent = header
+Instance.new("UICorner", minimizeBtn).CornerRadius = UDim.new(0, 7)
+
+minimizeBtn.MouseButton1Click:Connect(function()
+	miniBtn.Position = mainFrame.Position
+	mainFrame.Visible = false
+	miniBtn.Visible = true
+end)
+
+miniBtn.MouseButton1Click:Connect(function()
+mainFrame.Position = miniBtn.Position
+miniBtn.Visible = false
+mainFrame.Visible = true
+end)
+local divider1 = Instance.new("Frame")
+divider1.Size = UDim2.new(1, -20, 0, 1)
+divider1.Position = UDim2.fromOffset(10, 46)
+divider1.BackgroundColor3 = Color3.fromRGB(35, 50, 65)
+divider1.BorderSizePixel = 0
+divider1.Parent = mainFrame
+-- BIẾN ĐẾM & TỔNG KẾT TỪNG ĐỢT
+local batchCollected = 0
+local batchRound = 0
+local batchFinished = false
+local batchItemCounts = {}
+local lastActivityTime = 0
+local function buildSummaryText()
+if batchCollected == 0 then
+return "Chưa có dữ liệu tổng kết đợt này."
+end
+local parts = {}
+for itemName, count in pairs(batchItemCounts) do
+table.insert(parts, string.format("%s x%d", itemName, count))
+end
+table.sort(parts)
+return table.concat(parts, " | ")
+end
+-- THÔNG TIN TRẠNG THÁI & ĐẾM TOKEN
+local detectedLabel = Instance.new("TextLabel")
+detectedLabel.Size = UDim2.new(1, -20, 0, 18)
+detectedLabel.Position = UDim2.fromOffset(10, 52)
+detectedLabel.BackgroundTransparency = 1
+detectedLabel.Text = "Token Đậu nổ còn lại: 0"
+detectedLabel.TextColor3 = Color3.fromRGB(0, 235, 255)
+detectedLabel.Font = Enum.Font.Code
+detectedLabel.TextSize = 12
+detectedLabel.TextXAlignment = Enum.TextXAlignment.Left
+detectedLabel.Parent = mainFrame
+local collectedLabel = Instance.new("TextLabel")
+collectedLabel.Size = UDim2.new(1, -20, 0, 18)
+collectedLabel.Position = UDim2.fromOffset(10, 72)
+collectedLabel.BackgroundTransparency = 1
+collectedLabel.Text = "Lượm đợt này: 0 (Đợt #0)"
+collectedLabel.TextColor3 = Color3.fromRGB(160, 255, 190)
+collectedLabel.Font = Enum.Font.Code
+collectedLabel.TextSize = 12
+collectedLabel.TextXAlignment = Enum.TextXAlignment.Left
+collectedLabel.Parent = mainFrame
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -20, 0, 18)
+statusLabel.Position = UDim2.fromOffset(10, 92)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Trạng thái: Đang canh hạt Đậu Thần..."
+statusLabel.TextColor3 = Color3.fromRGB(255, 220, 110)
+statusLabel.Font = Enum.Font.Code
+statusLabel.TextSize = 12
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.Parent = mainFrame
+-- KHUNG TỔNG KẾT ĐỢT LƯỢM
+local summaryFrame = Instance.new("Frame")
+summaryFrame.Size = UDim2.new(1, -20, 0, 46)
+summaryFrame.Position = UDim2.fromOffset(10, 114)
+summaryFrame.BackgroundColor3 = Color3.fromRGB(18, 28, 38)
+summaryFrame.BorderSizePixel = 0
+summaryFrame.Parent = mainFrame
+Instance.new("UICorner", summaryFrame).CornerRadius = UDim.new(0, 8)
+local summaryStroke = Instance.new("UIStroke")
+summaryStroke.Color = Color3.fromRGB(0, 200, 150)
+summaryStroke.Thickness = 1
+summaryStroke.Parent = summaryFrame
+local summaryTitle = Instance.new("TextLabel")
+summaryTitle.Size = UDim2.new(1, -12, 0, 16)
+summaryTitle.Position = UDim2.fromOffset(6, 3)
+summaryTitle.BackgroundTransparency = 1
+summaryTitle.Text = "TỔNG KẾT ĐỢT HIỆN TẠI (0 MÓN):"
+summaryTitle.TextColor3 = Color3.fromRGB(0, 255, 170)
+summaryTitle.Font = Enum.Font.GothamBold
+summaryTitle.TextSize = 11
+summaryTitle.TextXAlignment = Enum.TextXAlignment.Left
+summaryTitle.Parent = summaryFrame
+local summaryDetailLabel = Instance.new("TextLabel")
+summaryDetailLabel.Size = UDim2.new(1, -12, 0, 24)
+summaryDetailLabel.Position = UDim2.fromOffset(6, 19)
+summaryDetailLabel.BackgroundTransparency = 1
+summaryDetailLabel.Text = "Đang chờ đợt Đậu nổ để thống kê..."
+summaryDetailLabel.TextColor3 = Color3.fromRGB(220, 240, 255)
+summaryDetailLabel.Font = Enum.Font.Code
+summaryDetailLabel.TextSize = 11
+summaryDetailLabel.TextWrapped = true
+summaryDetailLabel.TextXAlignment = Enum.TextXAlignment.Left
+summaryDetailLabel.TextYAlignment = Enum.TextYAlignment.Top
+summaryDetailLabel.Parent = summaryFrame
+-- NÚT BẬT / TẮT HỆ THỐNG LƯỢM
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(1, -20, 0, 28)
+toggleBtn.Position = UDim2.fromOffset(10, 166)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 12
+toggleBtn.Parent = mainFrame
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 8)
+local function updateToggleUI()
+if state.SystemArmed then
+toggleBtn.BackgroundColor3 = Color3.fromRGB(0, 180, 120)
+toggleBtn.TextColor3 = Color3.fromRGB(10, 14, 20)
+toggleBtn.Text = "LƯỚT LƯỢM ĐẬU (ANTI-KICK): ĐANG BẬT"
+else
+toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Text = "LƯỚT LƯỢM ĐẬU (ANTI-KICK): ĐÃ TẮT"
+end
+end
+updateToggleUI()
+toggleBtn.MouseButton1Click:Connect(function()
+state.SystemArmed = not state.SystemArmed
+updateToggleUI()
+saveConfig()
+end)
+-- NÚT TỰ BẬT LẠI KHI VĂNG GAME
+local autoReExecBtn = Instance.new("TextButton")
+autoReExecBtn.Size = UDim2.new(1, -20, 0, 24)
+autoReExecBtn.Position = UDim2.fromOffset(10, 198)
+autoReExecBtn.Font = Enum.Font.GothamSemibold
+autoReExecBtn.TextSize = 11
+autoReExecBtn.Parent = mainFrame
+Instance.new("UICorner", autoReExecBtn).CornerRadius = UDim.new(0, 7)
+local function updateAutoReExecUI()
+if state.AutoReExecOnCrash then
+autoReExecBtn.BackgroundColor3 = Color3.fromRGB(30, 85, 130)
+autoReExecBtn.TextColor3 = Color3.fromRGB(220, 245, 255)
+autoReExecBtn.Text = "TỰ BẬT KHI VĂNG GAME: BẬT (Tự thoát = Tắt)"
+else
+autoReExecBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 60)
+autoReExecBtn.TextColor3 = Color3.fromRGB(170, 180, 190)
+autoReExecBtn.Text = "TỰ BẬT KHI VĂNG GAME: ĐÃ TẮT"
+end
+end
+updateAutoReExecUI()
+autoReExecBtn.MouseButton1Click:Connect(function()
+state.AutoReExecOnCrash = not state.AutoReExecOnCrash
+updateAutoReExecUI()
+saveConfig()
+end)
+-- KHUNG LỊCH SỬ LƯỢM TOKEN
+local historyBox = Instance.new("ScrollingFrame")
+historyBox.Size = UDim2.new(1, -20, 0, 192)
+historyBox.Position = UDim2.fromOffset(10, 228)
+historyBox.BackgroundColor3 = Color3.fromRGB(15, 21, 30)
+historyBox.BorderSizePixel = 0
+historyBox.ScrollBarThickness = 4
+historyBox.CanvasSize = UDim2.new(0, 0, 0, 0)
+historyBox.AutomaticCanvasSize = Enum.AutomaticSize.Y
+historyBox.Parent = mainFrame
+Instance.new("UICorner", historyBox).CornerRadius = UDim.new(0, 8)
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 4)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Parent = historyBox
+local logOrderCounter = 0
+local function addHistoryLog(tokenName, priority, customPrefix)
+logOrderCounter = logOrderCounter + 1
+local timeStr = os.date("%H:%M:%S")
+local entryText
+if customPrefix then
+entryText = string.format("[%s] %s", timeStr, customPrefix)
+else
+local prefix = (priority == 1) and "★ " or "  "
+entryText = string.format("%s[%s] +1 %s (Đợt #%d)", prefix, timeStr, tokenName, batchRound)
+end
+table.insert(state.History, 1, entryText)
+if #state.History > MAX_HISTORY_ITEMS then
+table.remove(state.History)
+end
+local lbl = Instance.new("TextLabel")
+lbl.Size = UDim2.new(1, -10, 0, 18)
+lbl.BackgroundTransparency = 1
+lbl.Text = " " .. entryText
+if customPrefix then
+lbl.TextColor3 = Color3.fromRGB(0, 255, 170)
+elseif priority == 1 then
+lbl.TextColor3 = Color3.fromRGB(255, 230, 90)
+else
+lbl.TextColor3 = Color3.fromRGB(200, 220, 240)
+end
+lbl.Font = Enum.Font.Code
+lbl.TextSize = 11
+lbl.TextXAlignment = Enum.TextXAlignment.Left
+lbl.LayoutOrder = -logOrderCounter
+lbl.Parent = historyBox
+local children = historyBox:GetChildren()
+if #children > MAX_HISTORY_ITEMS + 1 then
+for _, child in ipairs(children) do
+if child:IsA("TextLabel") and child.LayoutOrder > -(logOrderCounter - MAX_HISTORY_ITEMS) then
+child:Destroy()
+end
+end
+end
+end
+for i = #state.History, 1, -1 do
+local lbl = Instance.new("TextLabel")
+lbl.Size = UDim2.new(1, -10, 0, 18)
+lbl.BackgroundTransparency = 1
+lbl.Text = " " .. tostring(state.History[i])
+lbl.TextColor3 = Color3.fromRGB(160, 180, 200)
+lbl.Font = Enum.Font.Code
+lbl.TextSize = 11
+lbl.TextXAlignment = Enum.TextXAlignment.Left
+lbl.LayoutOrder = i
+lbl.Parent = historyBox
+end
+-- HÀM KIỂM TRA CÁNH ĐỒNG (FLOWER ZONE)
+local function findFieldAtPosition(pos)
+local flowerZones = workspace:FindFirstChild("FlowerZones")
+if not flowerZones then return nil end
+for _, zone in ipairs(flowerZones:GetChildren()) do
+if zone:IsA("BasePart") then
+local rel = zone.CFrame:PointToObjectSpace(pos)
+local half = zone.Size * 0.5
+if math.abs(rel.X) <= (half.X + 15) and math.abs(rel.Z) <= (half.Z + 15) and math.abs(rel.Y) <= 55 then
+return zone
+end
+end
+end
+return nil
+end
+local function isPositionInsideZone(pos, zone)
+if not zone or not zone.Parent then return false end
+local rel = zone.CFrame:PointToObjectSpace(pos)
+local half = zone.Size * 0.5
+return math.abs(rel.X) <= (half.X + 15) and math.abs(rel.Z) <= (half.Z + 15) and math.abs(rel.Y) <= 55
+end
+-- HỆ THỐNG ĐÓNG DẤU & ĐẾM CHÍNH XÁC 100% TOKEN RƠI TỪ ĐẬU THẦN
+local trackedSprouts = {}
+local recentBursts = {}
+local sproutBornTokens = setmetatable({}, { __mode = "k" })
+local blacklistedTokens = setmetatable({}, { __mode = "k" })
+local countedTokens = setmetatable({}, { __mode = "k" })
+local recentSpawnedBuffer = {}
+local function isTokenAvailable(tokenObj)
+if not tokenObj or not tokenObj.Parent then return false end
+if tokenObj.Transparency > 0.25 then return false end
+return true
+end
+local function startNewBatchCounter()
+batchRound = batchRound + 1
+batchCollected = 0
+batchFinished = false
+batchItemCounts = {}
+lastActivityTime = tick()
+collectedLabel.Text = string.format("Lượm đợt này: 0 (Đợt #%d)", batchRound)
+summaryTitle.Text = string.format("TỔNG KẾT ĐỢT #%d (ĐANG LƯỢM...):", batchRound)
+summaryDetailLabel.Text = "Đang thu thập..."
+end
+local function recordTokenIntoBag(tokenObj, info)
+if not tokenObj or countedTokens[tokenObj] then return end
+countedTokens[tokenObj] = true
+blacklistedTokens[tokenObj] = true
+lastActivityTime = tick()
+if batchFinished or batchRound == 0 then
+startNewBatchCounter()
+end
+batchCollected = batchCollected + 1
+batchItemCounts[info.name] = (batchItemCounts[info.name] or 0) + 1
+collectedLabel.Text = string.format("Lượm đợt này: %d (Đợt #%d)", batchCollected, batchRound)
+summaryTitle.Text = string.format("TỔNG KẾT ĐỢT #%d (%d MÓN):", batchRound, batchCollected)
+summaryDetailLabel.Text = buildSummaryText()
+addHistoryLog(info.name, info.priority)
+saveConfig()
+end
+-- BẮT SỰ KIỆN CHẠM TRỰC TIẾP TỪ NHÂN VẬT (ĐẾM ĐÚNG 100% CẢ KHI LƯỚT NGANG QUA)
+local function hookCharacterTouch(char)
+for _, part in ipairs(char:GetDescendants()) do
+if part:IsA("BasePart") then
+part.Touched:Connect(function(hit)
+if hit and hit.Parent and hit.Parent.Name == "Collectibles" then
+local info = sproutBornTokens[hit]
+if info and not countedTokens[hit] then
+recordTokenIntoBag(hit, info)
+end
+end
+end)
+end
+end
+end
+hookCharacterTouch(character)
+player.CharacterAdded:Connect(function(newChar)
+character = newChar
+rootPart = newChar:WaitForChild("HumanoidRootPart")
+task.wait(0.2)
+hookCharacterTouch(newChar)
+end)
+-- BỘ THEO DÕI DỰ PHÒNG KHI TOKEN BIẾN MẤT NGAY TẠI CHÂN NHÂN VẬT
+local function attachTokenPickupTracker(tokenObj, info)
+local lastPos = tokenObj.Position
+local posConn
+posConn = RunService.Heartbeat:Connect(function()
+if not tokenObj or not tokenObj.Parent then
+if posConn then posConn:Disconnect() end
+return
+end
+lastPos = tokenObj.Position
+if tokenObj.Transparency > 0.25 then
+if posConn then posConn:Disconnect() end
+if rootPart and (lastPos - rootPart.Position).Magnitude <= 22 then
+recordTokenIntoBag(tokenObj, info)
+else
+blacklistedTokens[tokenObj] = true
+end
+end
+end)
+tokenObj.AncestryChanged:Connect(function(_, parent)
+if not parent then
+if posConn then posConn:Disconnect() end
+if rootPart and (lastPos - rootPart.Position).Magnitude <= 22 then
+recordTokenIntoBag(tokenObj, info)
+end
+end
+end)
+end
+local function checkAndTagToken(obj, spawnTime, burst)
+if sproutBornTokens[obj] or not isTokenAvailable(obj) then return end
+local info = getSproutTokenInfo(obj)
+if not info then return end
+local validArea = false
+if burst.zone then
+validArea = isPositionInsideZone(obj.Position, burst.zone)
+else
+local dist = (obj.Position - burst.pos).Magnitude
+local hDiff = math.abs(obj.Position.Y - burst.pos.Y)
+validArea = (dist <= 105 and hDiff <= 40)
+end
+if validArea then
+sproutBornTokens[obj] = info
+lastActivityTime = tick()
+attachTokenPickupTracker(obj, info)
+end
+end
+RunService.Heartbeat:Connect(function()
+local now = tick()
+local sproutsFolder = workspace:FindFirstChild("Sprouts")
+local currentSet = {}
+if sproutsFolder then
+for _, sp in ipairs(sproutsFolder:GetChildren()) do
+currentSet[sp] = true
+local pos = sp:IsA("BasePart") and sp.Position or (sp:IsA("Model") and sp:GetPivot().Position or nil)
+if pos then
+trackedSprouts[sp] = { pos = pos, zone = findFieldAtPosition(pos) }
+end
+end
+end
+for sp, info in pairs(trackedSprouts) do
+if not currentSet[sp] or not sp.Parent then
+local newBurst = { pos = info.pos, zone = info.zone, time = now }
+table.insert(recentBursts, newBurst)
+trackedSprouts[sp] = nil
+lastActivityTime = now
+if batchFinished or batchRound == 0 then
+startNewBatchCounter()
+end
+for i = #recentSpawnedBuffer, 1, -1 do
+local item = recentSpawnedBuffer[i]
+if (now - item.time) <= 1.5 then
+checkAndTagToken(item.obj, item.time, newBurst)
+end
+end
+end
+end
+for i = #recentBursts, 1, -1 do
+if now - recentBursts[i].time > 45 then table.remove(recentBursts, i) end
+end
+for i = #recentSpawnedBuffer, 1, -1 do
+if now - recentSpawnedBuffer[i].time > 2.5 then table.remove(recentSpawnedBuffer, i) end
+end
+end)
+local function onTokenSpawned(obj)
+if not obj:IsA("BasePart") then return end
+task.wait(0.12)
+if not isTokenAvailable(obj) then return end
+local now = tick()
+table.insert(recentSpawnedBuffer, { obj = obj, time = now })
+for _, burst in ipairs(recentBursts) do
+if (now - burst.time) <= 12.0 then
+checkAndTagToken(obj, now, burst)
+if sproutBornTokens[obj] then break end
+end
+end
+end
+local collectiblesFolder = workspace:WaitForChild("Collectibles")
+collectiblesFolder.ChildAdded:Connect(onTokenSpawned)
+local function getPrioritizedSproutTokens()
+local list = {}
+if not collectiblesFolder or not rootPart then return list end
+for _, obj in ipairs(collectiblesFolder:GetChildren()) do
+local info = sproutBornTokens[obj]
+if info and not blacklistedTokens[obj] then
+if isTokenAvailable(obj) then
+local dPlayer = (obj.Position - rootPart.Position).Magnitude
+if dPlayer <= MAX_SCAN_DIST then
+table.insert(list, { obj = obj, name = info.name, priority = info.priority, dist = dPlayer })
+end
+else
+blacklistedTokens[obj] = true
+end
+end
+end
+table.sort(list, function(a, b)
+if a.priority ~= b.priority then
+return a.priority < b.priority
+end
+return a.dist < b.dist
+end)
+return list
+end
+-- HÀM LƯỚT SIÊU TỐC ANTI-KICK
+local activeTween = nil
+local function glideToToken(targetObj)
+if not rootPart or not rootPart.Parent or not isTokenAvailable(targetObj) then return end
+if activeTween then
+pcall(function() activeTween:Cancel() end)
+activeTween = nil
+end
+rootPart.AssemblyLinearVelocity = Vector3.zero
+local targetPos = targetObj.Position + Vector3.new(0, 1.5, 0)
+local dist = (targetPos - rootPart.Position).Magnitude
+if dist <= 14 then
+rootPart.CFrame = CFrame.new(targetPos)
+return
+end
+local duration = math.clamp(dist / GLIDE_SPEED, 0.08, 1.8)
+local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear)
+local tween = TweenService:Create(rootPart, tweenInfo, { CFrame = CFrame.new(targetPos) })
+activeTween = tween
+local completed = false
+local conn
+conn = tween.Completed:Connect(function()
+completed = true
+if conn then conn:Disconnect() end
+end)
+tween:Play()
+while not completed do
+if not state.SystemArmed or not isTokenAvailable(targetObj) or not rootPart or not rootPart.Parent then
+pcall(function() tween:Cancel() end)
+break
+end
+rootPart.AssemblyLinearVelocity = Vector3.zero
+task.wait(0.03)
+end
+end
+-- VÒNG LẶP CHÍNH: LƯỚT LIÊN HOÀN TỚI TỪNG TOKEN
+task.spawn(function()
+while gui and gui.Parent do
+if not state.SystemArmed then
+statusLabel.Text = "Trạng thái: Đang tạm dừng..."
+task.wait(0.2)
+continue
+end
+local tokens = getPrioritizedSproutTokens()
+detectedLabel.Text = "Token Đậu nổ còn lại: " .. tostring(#tokens)
+if #tokens > 0 and rootPart and rootPart.Parent then
+lastActivityTime = tick()
+if batchFinished or batchRound == 0 then
+startNewBatchCounter()
+end
+local targetData = tokens[1]
+local target = targetData.obj
+local tokenName = targetData.name
+local prio = targetData.priority
+blacklistedTokens[target] = true
+if not isTokenAvailable(target) then
+continue
+end
+if prio == 1 then
+statusLabel.Text = "★ ƯU TIÊN: " .. tokenName .. "..."
+else
+statusLabel.Text = "Lướt vét: " .. tokenName .. "..."
+end
+glideToToken(target)
+task.wait(POST_PICK_WAIT)
+else
+if batchCollected > 0 and not batchFinished and (tick() - lastActivityTime) >= 4.0 then
+batchFinished = true
+local finalSummary = buildSummaryText()
+summaryTitle.Text = string.format("HOÀN TẤT ĐỢT #%d (TỔNG %d MÓN):", batchRound, batchCollected)
+summaryDetailLabel.Text = finalSummary
+addHistoryLog(nil, nil, string.format("TỔNG KẾT ĐỢT #%d: %d món (%s)", batchRound, batchCollected, finalSummary))
+saveConfig()
+end
+local activeCount = 0
+for _ in pairs(trackedSprouts) do activeCount = activeCount + 1 end
+if activeCount > 0 then
+statusLabel.Text = "Trạng thái: Đang canh Đậu sắp nổ..."
+else
+if batchFinished then
+statusLabel.Text = string.format("Xong đợt #%d (%d món) - Chờ đợt mới...", batchRound, batchCollected)
+elseif batchCollected > 0 then
+statusLabel.Text = string.format("Đang gom nốt đợt #%d (%d món)...", batchRound, batchCollected)
+else
+statusLabel.Text = "Trạng thái: Chờ Đậu nổ (Bỏ qua map)..."
+end
+end
+task.wait(0.15)
+end
+end
+end)
