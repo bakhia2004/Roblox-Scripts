@@ -409,11 +409,7 @@ local TokenPriorityMap = {
     ["1472135574"] = {name = "Pineapple", priority = 3},
     ["1472135378"] = {name = "Strawberry", priority = 3},
     ["1472135773"] = {name = "Blueberry", priority = 3},
-    ["1472135114"] = {name = "Sunflower Seed", priority = 3},
-    ["1471850677"] = {name = "Treat", priority = 3},
-
-    -- HẠNG 4: ĐỒ DỎM (VÉT SAU CÙNG KHI ĐÃ SẠCH ĐỒ XỊN)
-    ["1471849394"] = {name = "[DỎM] Honey Token", priority = 4}
+    ["1472135114"] = {name = "Sunflower Seed", priority = 3}
 }
 
 local VerifiedSproutTokens = setmetatable({}, {__mode = "k"})
