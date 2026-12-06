@@ -376,40 +376,79 @@ end
 
 local TokenPriorityMap = {
     -- HẠNG 1: CỰC PHẨM SIÊU XỊN (ƯU TIÊN SỐ 1 TUYỆT ĐỐI)
-    ["2319943273"] = {name = "[VIP] Star Treat", priority = 1},
-    ["3030569073"] = {name = "[VIP] Star Jelly", priority = 1},
-    ["4483236276"] = {name = "[VIP] Diamond Egg", priority = 1},
-    ["4483267595"] = {name = "[VIP] Mythic Egg", priority = 1},
-    ["1471850942"] = {name = "[VIP] Gold Egg", priority = 1},
-    ["1471850819"] = {name = "[VIP] Silver Egg", priority = 1},
+    ["2028603146"] = {name = "[VIP] Star Treat", priority = 1},
+    ["2319943273"] = {name = "[VIP] Star Jelly", priority = 1},
+    ["2007771339"] = {name = "[VIP] Star Egg", priority = 1},
+    ["1471850677"] = {name = "[VIP] Diamond Egg", priority = 1},
+    ["1987257040"] = {name = "[VIP] Gifted Diamond Egg", priority = 1},
+    ["4520739302"] = {name = "[VIP] Mythic Egg", priority = 1},
+    ["6134473023"] = {name = "[VIP] Gifted Mythic Egg", priority = 1},
+    ["136537739343771"] = {name = "[VIP] Choose-A-Mythic Egg", priority = 1},
+    ["1471849394"] = {name = "[VIP] Gold Egg", priority = 1},
+    ["1987255318"] = {name = "[VIP] Gifted Gold Egg", priority = 1},
+    ["1471848094"] = {name = "[VIP] Silver Egg", priority = 1},
+    ["1987253833"] = {name = "[VIP] Gifted Silver Egg", priority = 1},
+    ["3081760043"] = {name = "[VIP] Plastic Egg", priority = 1},
+    ["4520736128"] = {name = "[VIP] Atomic Treat", priority = 1},
     ["2529092020"] = {name = "[VIP] Magic Bean", priority = 1},
-    ["4519549299"] = {name = "[VIP] Super Smoothie", priority = 1},
-    ["4519523935"] = {name = "[VIP] Purple Potion", priority = 1},
+    ["2676715441"] = {name = "[VIP] Festive Bean", priority = 1},
+    ["5144657109"] = {name = "[VIP] Super Smoothie", priority = 1},
+    ["4935580111"] = {name = "[VIP] Purple Potion", priority = 1},
     ["3835877932"] = {name = "[VIP] Tropical Drink", priority = 1},
-    ["2306224708"] = {name = "[VIP] Moon Charm", priority = 1},
+    ["3027672238"] = {name = "[VIP] Marshmallow Bee", priority = 1},
+    ["8310376128"] = {name = "[VIP] Turpentine", priority = 1},
+    ["8277781666"] = {name = "[VIP] Caustic Wax", priority = 1},
+    ["8277783113"] = {name = "[VIP] Swirled Wax", priority = 1},
+    ["106257173347427"] = {name = "[VIP] Debug Wax", priority = 1},
+    ["6077173317"] = {name = "[VIP] Gingerbread Bear", priority = 1},
+    ["3967304192"] = {name = "[VIP] Spirit Petal", priority = 1},
+    ["2676671613"] = {name = "[VIP] Night Bell", priority = 1},
+    ["2659216738"] = {name = "[VIP] Present", priority = 1},
 
     -- HẠNG 2: ĐỒ HIẾM & NGUYÊN LIỆU QUÝ
     ["1674871631"] = {name = "[HIẾM] Ticket", priority = 2},
-    ["1952682401"] = {name = "[HIẾM] Stinger", priority = 2},
-    ["2584584968"] = {name = "[HIẾM] Glitter", priority = 2},
+    ["2314214749"] = {name = "[HIẾM] Stinger", priority = 2},
+    ["2542899798"] = {name = "[HIẾM] Glitter", priority = 2},
     ["2504978518"] = {name = "[HIẾM] Glue", priority = 2},
-    ["2495936060"] = {name = "[HIẾM] Red Extract", priority = 2},
-    ["2495935291"] = {name = "[HIẾM] Blue Extract", priority = 2},
-    ["2542899798"] = {name = "[HIẾM] Oil", priority = 2},
-    ["2545746569"] = {name = "[HIẾM] Enzymes", priority = 2},
-    ["5144657109"] = {name = "[HIẾM] Cloud Vial", priority = 2},
+    ["2495935291"] = {name = "[HIẾM] Red Extract", priority = 2},
+    ["2495936060"] = {name = "[HIẾM] Blue Extract", priority = 2},
+    ["2545746569"] = {name = "[HIẾM] Oil", priority = 2},
+    ["2584584968"] = {name = "[HIẾM] Enzymes", priority = 2},
+    ["3030569073"] = {name = "[HIẾM] Cloud Vial", priority = 2},
+    ["2306224708"] = {name = "[HIẾM] Moon Charm", priority = 2},
     ["2863468407"] = {name = "[HIẾM] Field Dice", priority = 2},
-    ["2028574353"] = {name = "[HIẾM] Micro-Converter", priority = 2},
+    ["8054996680"] = {name = "[HIẾM] Smooth Dice", priority = 2},
+    ["8055428094"] = {name = "[HIẾM] Loaded Dice", priority = 2},
+    ["2863122826"] = {name = "[HIẾM] Micro-Converter", priority = 2},
     ["1838129169"] = {name = "[HIẾM] Gumdrops", priority = 2},
+    ["8277780065"] = {name = "[HIẾM] Hard Wax", priority = 2},
+    ["8277778300"] = {name = "[HIẾM] Soft Wax", priority = 2},
+    ["3080740120"] = {name = "[HIẾM] Jelly Beans", priority = 2},
+    ["8277901755"] = {name = "[HIẾM] Honeysuckle", priority = 2},
+    ["8277898895"] = {name = "[HIẾM] Whirligig", priority = 2},
+    ["6087969886"] = {name = "[HIẾM] Snowflake", priority = 2},
+    ["11782097887"] = {name = "[HIẾM] Glitched Drive", priority = 2},
+    ["11782096305"] = {name = "[HIẾM] Blue Drive", priority = 2},
+    ["11782094454"] = {name = "[HIẾM] Red Drive", priority = 2},
+    ["11782092199"] = {name = "[HIẾM] White Drive", priority = 2},
+    ["13369738621"] = {name = "[HIẾM] Broken Drive", priority = 2},
+    ["11715984593"] = {name = "[HIẾM] Comforting Vial", priority = 2},
+    ["11715985633"] = {name = "[HIẾM] Invigorating Vial", priority = 2},
+    ["11715987736"] = {name = "[HIẾM] Motivating Vial", priority = 2},
+    ["11715988800"] = {name = "[HIẾM] Refreshing Vial", priority = 2},
+    ["11715986643"] = {name = "[HIẾM] Satisfying Vial", priority = 2},
+    ["131089799487446"] = {name = "[HIẾM] Nectar Shower Vial", priority = 2},
 
-    -- HẠNG 3: ĐỒ TRUNG BÌNH
+    -- HẠNG 3: ĐỒ TRUNG BÌNH & TRÁI CÂY
     ["1471882621"] = {name = "Royal Jelly", priority = 3},
-    ["2314215206"] = {name = "Neonberry", priority = 3},
-    ["2314214749"] = {name = "Bitterberry", priority = 3},
-    ["1472135574"] = {name = "Pineapple", priority = 3},
-    ["1472135378"] = {name = "Strawberry", priority = 3},
-    ["1472135773"] = {name = "Blueberry", priority = 3},
-    ["1472135114"] = {name = "Sunflower Seed", priority = 3}
+    ["4483267595"] = {name = "Neonberry", priority = 3},
+    ["4483236276"] = {name = "Bitterberry", priority = 3},
+    ["1952796032"] = {name = "Pineapple", priority = 3},
+    ["1952740625"] = {name = "Strawberry", priority = 3},
+    ["2028453802"] = {name = "Blueberry", priority = 3},
+    ["1952682401"] = {name = "Sunflower Seed", priority = 3},
+    ["3012679515"] = {name = "Coconut", priority = 3},
+    -- HẠNG 4: ĐỒ DỎM (VÉT SAU CÙNG KHI ĐÃ SẠCH ĐỒ XỊN)
 }
 
 local VerifiedSproutTokens = setmetatable({}, {__mode = "k"})
@@ -557,6 +596,7 @@ local function MountSafeScreenGui(guiName)
     sg.DisplayOrder = 999999
 
     -- Gắn UI vào nơi an toàn nhất theo thứ tự ưu tiên (gethui -> CoreGui -> PlayerGui)
+-- Gắn UI vào nơi an toàn nhất theo thứ tự ưu tiên (gethui -> CoreGui -> PlayerGui)
     for _, parentObj in ipairs(targets) do
         local ok = pcall(function()
             if syn and syn.protect_gui and parentObj == CoreGui then
@@ -622,44 +662,66 @@ local function MakeSmoothDraggable(guiObj)
     end
 end
 
+-- ========================================================
+-- GIAO DIỆN CYBER-GLASS SIÊU HIỆN ĐẠI (KHÔNG BAO GIỜ TRÀN KHUNG)
+-- ========================================================
+local FULL_UI_SIZE = UDim2.new(0, 340, 0, 465)
+
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "MainFrame"
-MainFrame.Size = UDim2.new(0, 300, 0, 130)
-MainFrame.Position = UDim2.new(0.5, -150, 0.2, 0)
-MainFrame.BackgroundColor3 = Color3.fromRGB(10, 14, 12)
+MainFrame.Size = FULL_UI_SIZE
+MainFrame.Position = UDim2.new(0.5, -170, 0.12, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(11, 15, 20)
+MainFrame.BackgroundTransparency = 0.04
 MainFrame.BorderSizePixel = 0
+MainFrame.ClipsDescendants = true
 MainFrame.Active = true
 MainFrame.Parent = ScreenGui
-Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 10)
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 14)
 MakeSmoothDraggable(MainFrame)
 
+-- Tự động giữ kích thước chuẩn 340x465 kể cả khi Mục 7 bên dưới cố gắng thu nhỏ
+MainFrame:GetPropertyChangedSignal("Size"):Connect(function()
+    if MainFrame.Size ~= FULL_UI_SIZE then
+        MainFrame.Size = FULL_UI_SIZE
+    end
+end)
+
+local MainBgGrad = Instance.new("UIGradient")
+MainBgGrad.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0.0, Color3.fromRGB(17, 25, 30)),
+    ColorSequenceKeypoint.new(1.0, Color3.fromRGB(9, 12, 16))
+})
+MainBgGrad.Rotation = 135
+MainBgGrad.Parent = MainFrame
+
 local GlowingStroke = Instance.new("UIStroke")
-GlowingStroke.Thickness = 2.5
-GlowingStroke.Color = Color3.fromRGB(0, 255, 100)
+GlowingStroke.Thickness = 2
+GlowingStroke.Color = Color3.fromRGB(0, 255, 160)
 GlowingStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 GlowingStroke.Parent = MainFrame
 
 local StrokeGradient = Instance.new("UIGradient")
 StrokeGradient.Color = ColorSequence.new({
-    ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 255, 80)),
-    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 35, 15)),
-    ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 255, 80))
+    ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 255, 150)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 150, 255)),
+    ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 255, 150))
 })
 StrokeGradient.Parent = GlowingStroke
 
 local MiniBtn = Instance.new("TextButton")
 MiniBtn.Name = "MiniBtnB"
-MiniBtn.Size = UDim2.fromOffset(42, 42)
+MiniBtn.Size = UDim2.fromOffset(44, 44)
 MiniBtn.Position = MainFrame.Position
-MiniBtn.BackgroundColor3 = Color3.fromRGB(10, 14, 12)
+MiniBtn.BackgroundColor3 = Color3.fromRGB(12, 18, 22)
 MiniBtn.Text = "B"
-MiniBtn.TextColor3 = Color3.fromRGB(0, 255, 100)
+MiniBtn.TextColor3 = Color3.fromRGB(0, 255, 155)
 MiniBtn.Font = Enum.Font.GothamBlack
 MiniBtn.TextSize = 20
 MiniBtn.Visible = false
 MiniBtn.Active = true
 MiniBtn.Parent = ScreenGui
-Instance.new("UICorner", MiniBtn).CornerRadius = UDim.new(0, 10)
+Instance.new("UICorner", MiniBtn).CornerRadius = UDim.new(0, 12)
 MakeSmoothDraggable(MiniBtn)
 
 local MiniStroke = GlowingStroke:Clone()
@@ -668,7 +730,7 @@ local MiniGrad = MiniStroke:FindFirstChildOfClass("UIGradient")
 
 local borderConn = RunService.RenderStepped:Connect(function(dt)
     if not ScreenGui or not ScreenGui.Parent then return end
-    local rot = (StrokeGradient.Rotation + (180 * dt)) % 360
+    local rot = (StrokeGradient.Rotation + (140 * dt)) % 360
     if MainFrame.Visible then
         StrokeGradient.Rotation = rot
     elseif MiniBtn.Visible and MiniGrad then
@@ -679,27 +741,43 @@ if _G.__BAS_Connections then
     table.insert(_G.__BAS_Connections, borderConn)
 end
 
+-- Header Bar sang trọng
+local HeaderBar = Instance.new("Frame")
+HeaderBar.Size = UDim2.new(1, 0, 0, 42)
+HeaderBar.BackgroundColor3 = Color3.fromRGB(16, 25, 30)
+HeaderBar.BackgroundTransparency = 0.35
+HeaderBar.BorderSizePixel = 0
+HeaderBar.Parent = MainFrame
+
+local LogoDot = Instance.new("Frame")
+LogoDot.Size = UDim2.fromOffset(8, 8)
+LogoDot.Position = UDim2.new(0, 14, 0.5, -4)
+LogoDot.BackgroundColor3 = Color3.fromRGB(0, 255, 150)
+LogoDot.BorderSizePixel = 0
+LogoDot.Parent = HeaderBar
+Instance.new("UICorner", LogoDot).CornerRadius = UDim.new(1, 0)
+
 local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -40, 0, 32)
-Title.Position = UDim2.new(0, 10, 0, 0)
+Title.Size = UDim2.new(1, -70, 1, 0)
+Title.Position = UDim2.new(0, 28, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "[B] BAS // By: Tuan"
-Title.TextColor3 = Color3.fromRGB(0, 255, 100)
-Title.Font = Enum.Font.Code
-Title.TextSize = 15
+Title.Text = "BAS SPROUT HUNTER // TUAN"
+Title.TextColor3 = Color3.fromRGB(235, 255, 245)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 13
 Title.TextXAlignment = Enum.TextXAlignment.Left
-Title.Parent = MainFrame
+Title.Parent = HeaderBar
 
 local MinHideBtn = Instance.new("TextButton")
 MinHideBtn.Size = UDim2.fromOffset(26, 26)
-MinHideBtn.Position = UDim2.new(1, -32, 0, 4)
-MinHideBtn.BackgroundColor3 = Color3.fromRGB(20, 35, 25)
-MinHideBtn.Text = "-"
-MinHideBtn.TextColor3 = Color3.fromRGB(0, 255, 100)
+MinHideBtn.Position = UDim2.new(1, -36, 0.5, -13)
+MinHideBtn.BackgroundColor3 = Color3.fromRGB(24, 36, 42)
+MinHideBtn.Text = "—"
+MinHideBtn.TextColor3 = Color3.fromRGB(0, 255, 155)
 MinHideBtn.Font = Enum.Font.GothamBold
-MinHideBtn.TextSize = 18
-MinHideBtn.Parent = MainFrame
-Instance.new("UICorner", MinHideBtn).CornerRadius = UDim.new(0, 6)
+MinHideBtn.TextSize = 13
+MinHideBtn.Parent = HeaderBar
+Instance.new("UICorner", MinHideBtn).CornerRadius = UDim.new(0, 7)
 
 MinHideBtn.MouseButton1Click:Connect(function()
     MiniBtn.Position = MainFrame.Position
@@ -713,16 +791,724 @@ MiniBtn.MouseButton1Click:Connect(function()
     MainFrame.Visible = true
 end)
 
+-- Thanh trạng thái dạng Pill
+local StatusPill = Instance.new("Frame")
+StatusPill.Size = UDim2.new(1, -24, 0, 26)
+StatusPill.Position = UDim2.new(0, 12, 0, 48)
+StatusPill.BackgroundColor3 = Color3.fromRGB(16, 26, 30)
+StatusPill.BorderSizePixel = 0
+StatusPill.Parent = MainFrame
+Instance.new("UICorner", StatusPill).CornerRadius = UDim.new(0, 7)
+local StatusStroke = Instance.new("UIStroke")
+StatusStroke.Color = Color3.fromRGB(30, 55, 60)
+StatusStroke.Thickness = 1
+StatusStroke.Parent = StatusPill
+
 local StatusLabel = Instance.new("TextLabel")
-StatusLabel.Size = UDim2.new(1, -20, 0, 22)
-StatusLabel.Position = UDim2.new(0, 10, 0, 34)
+StatusLabel.Size = UDim2.new(1, -16, 1, 0)
+StatusLabel.Position = UDim2.new(0, 8, 0, 0)
 StatusLabel.BackgroundTransparency = 1
 StatusLabel.Text = "> Trạng thái: Sẵn sàng"
-StatusLabel.TextColor3 = Color3.fromRGB(160, 255, 190)
+StatusLabel.TextColor3 = Color3.fromRGB(120, 245, 195)
 StatusLabel.Font = Enum.Font.Code
-StatusLabel.TextSize = 12
+StatusLabel.TextSize = 11
 StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
-StatusLabel.Parent = MainFrame
+StatusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+StatusLabel.Parent = StatusPill
+
+-- ========================================================
+-- LƯU DATA VĨNH VIỄN & BẢNG XẾP HẠNG + TỔNG KẾT ĐỢT ĐẬU
+-- ========================================================
+local TokenStatsFile = "bss-token-stats-v1.json"
+local PersistentData = {
+    TotalAllTime = 0,
+    TotalSproutRounds = 0,
+    TokenCounts = {},
+    LastBatchCount = 0,
+    LastBatchBreakdown = {}
+}
+
+pcall(function()
+    if readfile and isfile and isfile(TokenStatsFile) then
+        local decoded = HttpService:JSONDecode(readfile(TokenStatsFile))
+        if type(decoded) == "table" then
+            PersistentData.TotalAllTime = tonumber(decoded.TotalAllTime) or 0
+            PersistentData.TotalSproutRounds = tonumber(decoded.TotalSproutRounds) or 0
+            PersistentData.TokenCounts = type(decoded.TokenCounts) == "table" and decoded.TokenCounts or {}
+            PersistentData.LastBatchCount = tonumber(decoded.LastBatchCount) or 0
+            PersistentData.LastBatchBreakdown = type(decoded.LastBatchBreakdown) == "table" and decoded.LastBatchBreakdown or {}
+        end
+    end
+end)
+
+local lastStatsSaveTime = 0
+local function SaveTokenStats(forceNow)
+    if not forceNow and (tick() - lastStatsSaveTime < 1.5) then return end
+    lastStatsSaveTime = tick()
+    pcall(function()
+        if writefile then
+            writefile(TokenStatsFile, HttpService:JSONEncode(PersistentData))
+        end
+    end)
+end
+
+local CurrentBatch = {
+    Active = false,
+    RoundNumber = PersistentData.TotalSproutRounds,
+    TotalPicked = 0,
+    ItemMap = {},
+    LastPickupTime = 0
+}
+
+local function FormatBatchBreakdown(itemMap)
+    local arr = {}
+    for name, cnt in pairs(itemMap) do
+        table.insert(arr, { name = name, count = cnt })
+    end
+    table.sort(arr, function(a, b)
+        if a.count ~= b.count then return a.count > b.count end
+        return a.name < b.name
+    end)
+    if #arr == 0 then return "Chưa lượm được token nào." end
+    local strs = {}
+    for _, v in ipairs(arr) do
+        table.insert(strs, string.format("%s x%d", v.name, v.count))
+    end
+    return table.concat(strs, " | ")
+end
+-- Khung Tổng Kết Đợt Đậu Thần
+local BatchBox = Instance.new("Frame")
+BatchBox.Size = UDim2.new(1, -24, 0, 62)
+BatchBox.Position = UDim2.new(0, 12, 0, 130)
+BatchBox.BackgroundColor3 = Color3.fromRGB(15, 24, 28)
+BatchBox.BorderSizePixel = 0
+BatchBox.Parent = MainFrame
+Instance.new("UICorner", BatchBox).CornerRadius = UDim.new(0, 10)
+local BatchStroke = Instance.new("UIStroke")
+BatchStroke.Color = Color3.fromRGB(0, 175, 115)
+BatchStroke.Thickness = 1
+BatchStroke.Parent = BatchBox
+local BatchSummaryTitle = Instance.new("TextLabel")
+BatchSummaryTitle.Size = UDim2.new(1, -16, 0, 18)
+BatchSummaryTitle.Position = UDim2.new(0, 8, 0, 5)
+BatchSummaryTitle.BackgroundTransparency = 1
+BatchSummaryTitle.Text = PersistentData.TotalSproutRounds > 0
+and string.format("TỔNG KẾT ĐỢT #%d: ĐƯỢC %d TOKEN", PersistentData.TotalSproutRounds, PersistentData.LastBatchCount)
+or "TỔNG KẾT ĐỢT ĐẬU: CHƯA CÓ ĐỢT NÀO"
+BatchSummaryTitle.TextColor3 = Color3.fromRGB(0, 255, 150)
+BatchSummaryTitle.Font = Enum.Font.GothamBold
+BatchSummaryTitle.TextSize = 11
+BatchSummaryTitle.TextXAlignment = Enum.TextXAlignment.Left
+BatchSummaryTitle.Parent = BatchBox
+local BatchSummaryDetail = Instance.new("TextLabel")
+BatchSummaryDetail.Size = UDim2.new(1, -16, 0, 34)
+BatchSummaryDetail.Position = UDim2.new(0, 8, 0, 24)
+BatchSummaryDetail.BackgroundTransparency = 1
+BatchSummaryDetail.Text = PersistentData.TotalSproutRounds > 0
+and FormatBatchBreakdown(PersistentData.LastBatchBreakdown)
+or "Chờ hạt đậu nổ để thống kê..."
+BatchSummaryDetail.TextColor3 = Color3.fromRGB(200, 235, 225)
+BatchSummaryDetail.Font = Enum.Font.Code
+BatchSummaryDetail.TextSize = 10
+BatchSummaryDetail.TextWrapped = true
+BatchSummaryDetail.TextXAlignment = Enum.TextXAlignment.Left
+BatchSummaryDetail.TextYAlignment = Enum.TextYAlignment.Top
+BatchSummaryDetail.Parent = BatchBox
+local AllTimeCounterLabel = Instance.new("TextLabel")
+AllTimeCounterLabel.Size = UDim2.new(1, -90, 0, 20)
+AllTimeCounterLabel.Position = UDim2.new(0, 14, 0, 198)
+AllTimeCounterLabel.BackgroundTransparency = 1
+AllTimeCounterLabel.Text = string.format("Tích lũy (Đã lưu): %d token", PersistentData.TotalAllTime)
+AllTimeCounterLabel.TextColor3 = Color3.fromRGB(255, 215, 90)
+AllTimeCounterLabel.Font = Enum.Font.GothamBold
+AllTimeCounterLabel.TextSize = 11
+AllTimeCounterLabel.TextXAlignment = Enum.TextXAlignment.Left
+AllTimeCounterLabel.Parent = MainFrame
+local ResetStatsBtn = Instance.new("TextButton")
+ResetStatsBtn.Size = UDim2.new(0, 58, 0, 20)
+ResetStatsBtn.Position = UDim2.new(1, -70, 0, 198)
+ResetStatsBtn.BackgroundColor3 = Color3.fromRGB(55, 22, 28)
+ResetStatsBtn.Text = "Xóa số"
+ResetStatsBtn.TextColor3 = Color3.fromRGB(255, 140, 145)
+ResetStatsBtn.Font = Enum.Font.GothamBold
+ResetStatsBtn.TextSize = 10
+ResetStatsBtn.Parent = MainFrame
+Instance.new("UICorner", ResetStatsBtn).CornerRadius = UDim.new(0, 6)
+local RankingScroll = Instance.new("ScrollingFrame")
+RankingScroll.Size = UDim2.new(1, -24, 0, 232)
+RankingScroll.Position = UDim2.new(0, 12, 0, 222)
+RankingScroll.BackgroundColor3 = Color3.fromRGB(14, 21, 25)
+RankingScroll.BorderSizePixel = 0
+RankingScroll.ScrollBarThickness = 3
+RankingScroll.ScrollBarImageColor3 = Color3.fromRGB(0, 235, 140)
+RankingScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+RankingScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+RankingScroll.Parent = MainFrame
+Instance.new("UICorner", RankingScroll).CornerRadius = UDim.new(0, 10)
+local RankPadding = Instance.new("UIPadding")
+RankPadding.PaddingTop = UDim.new(0, 6)
+RankPadding.PaddingBottom = UDim.new(0, 6)
+RankPadding.PaddingLeft = UDim.new(0, 6)
+RankPadding.PaddingRight = UDim.new(0, 6)
+RankPadding.Parent = RankingScroll
+local RankLayout = Instance.new("UIListLayout")
+RankLayout.Padding = UDim.new(0, 5)
+RankLayout.SortOrder = Enum.SortOrder.LayoutOrder
+RankLayout.Parent = RankingScroll
+local function RefreshRankingUI()
+for _, child in ipairs(RankingScroll:GetChildren()) do
+if child:IsA("Frame") or child:IsA("TextLabel") then child:Destroy() end
+end
+local sorted = {}
+for name, count in pairs(PersistentData.TokenCounts) do
+if count > 0 then table.insert(sorted, { name = name, count = count }) end
+end
+table.sort(sorted, function(a, b)
+if a.count ~= b.count then return a.count > b.count end
+return a.name < b.name
+end)
+if #sorted == 0 then
+local lbl = Instance.new("TextLabel")
+lbl.Size = UDim2.new(1, 0, 0, 28)
+lbl.BackgroundTransparency = 1
+lbl.Text = "Chưa có dữ liệu lượm token..."
+lbl.TextColor3 = Color3.fromRGB(130, 155, 165)
+lbl.Font = Enum.Font.Code
+lbl.TextSize = 11
+lbl.Parent = RankingScroll
+return
+end
+for idx, entry in ipairs(sorted) do
+local row = Instance.new("Frame")
+row.Size = UDim2.new(1, 0, 0, 26)
+row.BackgroundColor3 = (idx == 1) and Color3.fromRGB(36, 44, 22)
+or ((idx == 2) and Color3.fromRGB(24, 36, 42)
+or ((idx == 3) and Color3.fromRGB(34, 28, 24)
+or Color3.fromRGB(19, 27, 32)))
+row.LayoutOrder = idx
+row.Parent = RankingScroll
+Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
+local rankLbl = Instance.new("TextLabel")
+rankLbl.Size = UDim2.new(0, 34, 1, 0)
+rankLbl.Position = UDim2.new(0, 8, 0, 0)
+rankLbl.BackgroundTransparency = 1
+rankLbl.Text = "#" .. idx
+rankLbl.TextColor3 = (idx == 1) and Color3.fromRGB(255, 215, 0)
+or ((idx == 2) and Color3.fromRGB(190, 230, 255)
+or ((idx == 3) and Color3.fromRGB(255, 165, 100)
+or Color3.fromRGB(120, 165, 175)))
+rankLbl.Font = Enum.Font.GothamBlack
+rankLbl.TextSize = 11
+rankLbl.TextXAlignment = Enum.TextXAlignment.Left
+rankLbl.Parent = row
+local nameLbl = Instance.new("TextLabel")
+nameLbl.Size = UDim2.new(1, -108, 1, 0)
+nameLbl.Position = UDim2.new(0, 42, 0, 0)
+nameLbl.BackgroundTransparency = 1
+nameLbl.Text = entry.name
+nameLbl.TextColor3 = Color3.fromRGB(235, 250, 248)
+nameLbl.Font = Enum.Font.GothamSemibold
+nameLbl.TextSize = 11
+nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+nameLbl.Parent = row
+local cntLbl = Instance.new("TextLabel")
+cntLbl.Size = UDim2.new(0, 60, 1, 0)
+cntLbl.Position = UDim2.new(1, -68, 0, 0)
+cntLbl.BackgroundTransparency = 1
+cntLbl.Text = "x" .. entry.count
+cntLbl.TextColor3 = Color3.fromRGB(0, 255, 155)
+cntLbl.Font = Enum.Font.GothamBold
+cntLbl.TextSize = 11
+cntLbl.TextXAlignment = Enum.TextXAlignment.Right
+cntLbl.Parent = row
+end
+end
+RefreshRankingUI()
+ResetStatsBtn.MouseButton1Click:Connect(function()
+PersistentData.TotalAllTime = 0
+PersistentData.TotalSproutRounds = 0
+PersistentData.TokenCounts = {}
+PersistentData.LastBatchCount = 0
+PersistentData.LastBatchBreakdown = {}
+CurrentBatch.Active = false
+AllTimeCounterLabel.Text = "Tích lũy (Đã lưu): 0 token"
+BatchSummaryTitle.Text = "TỔNG KẾT ĐỢT ĐẬU: ĐÃ XÓA DỮ LIỆU"
+BatchSummaryDetail.Text = "Đang chờ đợt mới..."
+SaveTokenStats(true)
+RefreshRankingUI()
+end)
+-- ========================================================
+-- BỘ ĐẾM LƯỢM THẬT 100% & LỌC SẠCH BUFF KỸ NĂNG ONG
+-- ========================================================
+local IgnoredAbilityIds = {
+["1629649299"] = true, ["2060626811"] = true, ["1472256444"] = true,
+["8083447646"] = true, ["8083443467"] = true, ["2652364563"] = true,
+["6126057730"] = true, ["1472491940"] = true, ["1442863423"] = true,
+["1442725244"] = true, ["1472425802"] = true, ["5144723635"] = true,
+["2766180433"] = true, ["3809516302"] = true, ["3582501342"] = true,
+["17362698291"] = true, ["3030407727"] = true, ["12689980465"] = true,
+["1472135114"] = true, ["4097473201"] = true, ["2499540966"] = true,
+["1442700745"] = true, ["2652424740"] = true, ["6077288982"] = true,
+["6299503651"] = true, ["5705167189"] = true, ["243089383"] = true,
+["5101691186"] = true, ["1837410537"] = true, ["5101329457"] = true,
+["8243060176"] = true, ["8243095906"] = true, ["2499514197"] = true,
+["2000457501"] = true, ["3080919019"] = true, ["2032949183"] = true,
+["18742562354"] = true, ["1472580249"] = true, ["1472532912"] = true,
+["247422112"] = true, ["5101328809"] = true, ["8173559749"] = true,
+["8172818074"] = true, ["15460474729"] = true, ["2305425690"] = true,
+["1442859163"] = true, ["6077286858"] = true, ["12922462485"] = true,
+["1489734171"] = true, ["247421250"] = true, ["5101329167"] = true,
+["15943639398"] = true, ["1753904608"] = true, ["7052520309"] = true,
+["247421299"] = true, ["3877732821"] = true, ["1537260771"] = true,
+["1537235536"] = true, ["1755825914"] = true, ["65867881"] = true,
+["1629547638"] = true, ["1442764904"] = true, ["1442700409"] = true
+}
+local FullAssetNameMap = {
+["2028603146"] = "Star Treat", ["2319943273"] = "Star Jelly", ["2007771339"] = "Star Egg",
+["1471850677"] = "Diamond Egg", ["1987257040"] = "Gifted Diamond Egg", ["4520739302"] = "Mythic Egg",
+["6134473023"] = "Gifted Mythic Egg", ["136537739343771"] = "Choose-A-Mythic Egg",
+["1471849394"] = "Gold Egg", ["1987255318"] = "Gifted Gold Egg", ["1471848094"] = "Silver Egg",
+["1987253833"] = "Gifted Silver Egg", ["3081760043"] = "Plastic Egg", ["4520736128"] = "Atomic Treat",
+["2529092020"] = "Magic Bean", ["2676715441"] = "Festive Bean", ["5144657109"] = "Super Smoothie",
+["4935580111"] = "Purple Potion", ["3835877932"] = "Tropical Drink", ["3027672238"] = "Marshmallow Bee",
+["8310376128"] = "Turpentine", ["8277781666"] = "Caustic Wax", ["8277783113"] = "Swirled Wax",
+["106257173347427"] = "Debug Wax", ["6077173317"] = "Gingerbread Bear", ["3967304192"] = "Spirit Petal",
+["2676671613"] = "Night Bell", ["2659216738"] = "Present", ["1674871631"] = "Ticket",
+["2314214749"] = "Stinger", ["2542899798"] = "Glitter", ["2504978518"] = "Glue",
+["2495935291"] = "Red Extract", ["2495936060"] = "Blue Extract", ["2545746569"] = "Oil",
+["2584584968"] = "Enzymes", ["3030569073"] = "Cloud Vial", ["2306224708"] = "Moon Charm",
+["2863468407"] = "Field Dice", ["8054996680"] = "Smooth Dice", ["8055428094"] = "Loaded Dice",
+["2863122826"] = "Micro-Converter", ["1838129169"] = "Gumdrops", ["8277780065"] = "Hard Wax",
+["8277778300"] = "Soft Wax", ["3080740120"] = "Jelly Beans", ["8277901755"] = "Honeysuckle",
+["8277898895"] = "Whirligig", ["6087969886"] = "Snowflake", ["11782097887"] = "Glitched Drive",
+["11782096305"] = "Blue Drive", ["11782094454"] = "Red Drive", ["11782092199"] = "White Drive",
+["13369738621"] = "Broken Drive", ["11715984593"] = "Comforting Vial", ["11715985633"] = "Invigorating Vial",
+["11715987736"] = "Motivating Vial", ["11715988800"] = "Refreshing Vial", ["11715986643"] = "Satisfying Vial",
+["131089799487446"] = "Nectar Shower Vial", ["1471882621"] = "Royal Jelly", ["4483267595"] = "Neonberry",
+["4483236276"] = "Bitterberry", ["1952796032"] = "Pineapple", ["1952740625"] = "Strawberry",
+["2028453802"] = "Blueberry", ["1952682401"] = "Sunflower Seed", ["2028574353"] = "Treat",
+["3012679515"] = "Coconut", ["1471846464"] = "Honey Token"
+}
+local function GetExactTokenName(tokenObj)
+if not tokenObj then return nil end
+for _, desc in ipairs(tokenObj:GetDescendants()) do
+if desc:IsA("Decal") or desc:IsA("Texture") then
+local id = tostring(desc.Texture or ""):match("%d+")
+if id then
+if IgnoredAbilityIds[id] then return nil end
+if FullAssetNameMap[id] then return FullAssetNameMap[id] end
+end
+end
+end
+if tokenObj:IsA("Decal") or tokenObj:IsA("Texture") then
+local id = tostring(tokenObj.Texture or ""):match("%d+")
+if id then
+if IgnoredAbilityIds[id] then return nil end
+if FullAssetNameMap[id] then return FullAssetNameMap[id] end
+end
+end
+local info = VerifiedSproutTokens[tokenObj]
+if info and info.name and info.name ~= "Sprout Token" then
+return (info.name:gsub("^%b[]%s*", ""))
+end
+return nil
+end
+local VerifiedBagTokens = setmetatable({}, { __mode = "k" })
+local function AddConfirmedItemToStats(cleanName)
+if not cleanName or cleanName == "" then return end
+if not CurrentBatch.Active then
+PersistentData.TotalSproutRounds += 1
+CurrentBatch.Active = true
+CurrentBatch.RoundNumber = PersistentData.TotalSproutRounds
+CurrentBatch.TotalPicked = 0
+CurrentBatch.ItemMap = {}
+end
+CurrentBatch.TotalPicked += 1
+CurrentBatch.LastPickupTime = tick()
+CurrentBatch.ItemMap[cleanName] = (CurrentBatch.ItemMap[cleanName] or 0) + 1
+PersistentData.TotalAllTime += 1
+PersistentData.TokenCounts[cleanName] = (PersistentData.TokenCounts[cleanName] or 0) + 1
+BatchSummaryTitle.Text = string.format("ĐỢT ĐẬU #%d (ĐÃ LƯỢM: %d TOKEN):", CurrentBatch.RoundNumber, CurrentBatch.TotalPicked)
+BatchSummaryDetail.Text = FormatBatchBreakdown(CurrentBatch.ItemMap)
+AllTimeCounterLabel.Text = string.format("Tích lũy (Đã lưu): %d token", PersistentData.TotalAllTime)
+RefreshRankingUI()
+SaveTokenStats(false)
+end
+local function WatchTokenActualPickup(tokenObj)
+if not tokenObj or VerifiedBagTokens[tokenObj] then return end
+if tokenObj:GetAttribute("__BAS_Watching") then return end
+tokenObj:SetAttribute("__BAS_Watching", true)
+local exactName = GetExactTokenName(tokenObj)
+if not exactName then return end
+local lastPos = tokenObj.Position
+local playerWasNear = false
+local heartbeatConn
+local ancestryConn
+local function ConfirmIfPicked()
+if VerifiedBagTokens[tokenObj] then return end
+local char = LocalPlayer.Character
+local hrp = char and char:FindFirstChild("HumanoidRootPart")
+local dist = hrp and (lastPos - hrp.Position).Magnitude or 999
+if playerWasNear or dist <= 9.0 then
+VerifiedBagTokens[tokenObj] = true
+AddConfirmedItemToStats(exactName)
+end
+end
+heartbeatConn = RunService.Heartbeat:Connect(function()
+if not tokenObj or not tokenObj.Parent then
+if heartbeatConn then heartbeatConn:Disconnect() end
+return
+end
+lastPos = tokenObj.Position
+local char = LocalPlayer.Character
+local hrp = char and char:FindFirstChild("HumanoidRootPart")
+if hrp and (lastPos - hrp.Position).Magnitude <= 8.5 then
+playerWasNear = true
+end
+if tokenObj.Transparency > 0.35 then
+if heartbeatConn then heartbeatConn:Disconnect() end
+if ancestryConn then ancestryConn:Disconnect() end
+ConfirmIfPicked()
+end
+end)
+ancestryConn = tokenObj.AncestryChanged:Connect(function(_, newParent)
+if not newParent then
+if heartbeatConn then heartbeatConn:Disconnect() end
+if ancestryConn then ancestryConn:Disconnect() end
+ConfirmIfPicked()
+end
+end)
+end
+RunService.Heartbeat:Connect(function()
+if CurrentBatch.Active and CurrentBatch.TotalPicked > 0 then
+local sf = Workspace:FindFirstChild("Sprouts")
+local hasSprout = sf and (#sf:GetChildren() > 0)
+if not hasSprout and (tick() - CurrentBatch.LastPickupTime >= 4.5) then
+CurrentBatch.Active = false
+PersistentData.LastBatchCount = CurrentBatch.TotalPicked
+PersistentData.LastBatchBreakdown = CurrentBatch.ItemMap
+SaveTokenStats(true)
+BatchSummaryTitle.Text = string.format("TỔNG KẾT ĐỢT #%d: ĐƯỢC %d TOKEN", CurrentBatch.RoundNumber, CurrentBatch.TotalPicked)
+BatchSummaryDetail.Text = FormatBatchBreakdown(CurrentBatch.ItemMap)
+end
+end
+end)
+-- ========================================================
+-- NÚT CẦN GẠT TRƯỢT HIỆN ĐẠI (ANIMATED PILL SWITCH)
+-- ========================================================
+local function CreateHackerToggle(id, name, posY, onToggleCallback)
+local isOn = false
+local Holder = Instance.new("Frame")
+Holder.Size = UDim2.new(1, -24, 0, 42)
+Holder.Position = UDim2.new(0, 12, 0, 80)
+Holder.BackgroundColor3 = Color3.fromRGB(17, 25, 30)
+Holder.BorderSizePixel = 0
+Holder.Parent = MainFrame
+Instance.new("UICorner", Holder).CornerRadius = UDim.new(0, 10)
+local HolderStroke = Instance.new("UIStroke")
+HolderStroke.Color = Color3.fromRGB(32, 48, 55)
+HolderStroke.Thickness = 1
+HolderStroke.Parent = Holder
+local Label = Instance.new("TextLabel")
+Label.Size = UDim2.new(1, -78, 1, 0)
+Label.Position = UDim2.new(0, 12, 0, 0)
+Label.BackgroundTransparency = 1
+Label.Text = name
+Label.TextColor3 = Color3.fromRGB(235, 248, 245)
+Label.Font = Enum.Font.GothamSemibold
+Label.TextSize = 12
+Label.TextXAlignment = Enum.TextXAlignment.Left
+Label.Parent = Holder
+-- Vỏ cần gạt viên thuốc (Track)
+local TrackBtn = Instance.new("TextButton")
+TrackBtn.Size = UDim2.fromOffset(50, 24)
+TrackBtn.Position = UDim2.new(1, -62, 0.5, -12)
+TrackBtn.BackgroundColor3 = Color3.fromRGB(38, 48, 54)
+TrackBtn.Text = ""
+TrackBtn.AutoButtonColor = false
+TrackBtn.Parent = Holder
+Instance.new("UICorner", TrackBtn).CornerRadius = UDim.new(1, 0)
+local TrackStroke = Instance.new("UIStroke")
+TrackStroke.Color = Color3.fromRGB(60, 75, 85)
+TrackStroke.Thickness = 1.2
+TrackStroke.Parent = TrackBtn
+-- Nút tròn trượt bên trong (Knob)
+local Knob = Instance.new("Frame")
+Knob.Size = UDim2.fromOffset(18, 18)
+Knob.Position = UDim2.new(0, 3, 0.5, -9)
+Knob.BackgroundColor3 = Color3.fromRGB(200, 215, 220)
+Knob.BorderSizePixel = 0
+Knob.Parent = TrackBtn
+Instance.new("UICorner", Knob).CornerRadius = UDim.new(1, 0)
+local function SetState(val, triggerCallback)
+isOn = val
+local animInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+if isOn then
+TweenService:Create(TrackBtn, animInfo, { BackgroundColor3 = Color3.fromRGB(0, 215, 130) }):Play()
+TweenService:Create(TrackStroke, animInfo, { Color = Color3.fromRGB(110, 255, 190) }):Play()
+TweenService:Create(HolderStroke, animInfo, { Color = Color3.fromRGB(0, 180, 110) }):Play()
+TweenService:Create(Knob, animInfo, {
+Position = UDim2.new(1, -21, 0.5, -9),
+BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+}):Play()
+else
+TweenService:Create(TrackBtn, animInfo, { BackgroundColor3 = Color3.fromRGB(38, 48, 54) }):Play()
+TweenService:Create(TrackStroke, animInfo, { Color = Color3.fromRGB(60, 75, 85) }):Play()
+TweenService:Create(HolderStroke, animInfo, { Color = Color3.fromRGB(32, 48, 55) }):Play()
+TweenService:Create(Knob, animInfo, {
+Position = UDim2.new(0, 3, 0.5, -9),
+BackgroundColor3 = Color3.fromRGB(185, 200, 208)
+}):Play()
+end
+if triggerCallback ~= false and onToggleCallback then
+task.spawn(pcall, onToggleCallback, isOn)
+end
+end
+TrackBtn.MouseButton1Click:Connect(function()
+SetState(not isOn, true)
+end)
+return SetState
+end
+
+local FullAssetNameMap = {
+    -- HẠNG VIP
+    ["2028603146"] = "Star Treat",
+    ["2319943273"] = "Star Jelly",
+    ["2007771339"] = "Star Egg",
+    ["1471850677"] = "Diamond Egg",
+    ["1987257040"] = "Gifted Diamond Egg",
+    ["4520739302"] = "Mythic Egg",
+    ["6134473023"] = "Gifted Mythic Egg",
+    ["136537739343771"] = "Choose-A-Mythic Egg",
+    ["1471849394"] = "Gold Egg",
+    ["1987255318"] = "Gifted Gold Egg",
+    ["1471848094"] = "Silver Egg",
+    ["1987253833"] = "Gifted Silver Egg",
+    ["3081760043"] = "Plastic Egg",
+    ["4520736128"] = "Atomic Treat",
+    ["2529092020"] = "Magic Bean",
+    ["2676715441"] = "Festive Bean",
+    ["5144657109"] = "Super Smoothie",
+    ["4935580111"] = "Purple Potion",
+    ["3835877932"] = "Tropical Drink",
+    ["3027672238"] = "Marshmallow Bee",
+    ["8310376128"] = "Turpentine",
+    ["8277781666"] = "Caustic Wax",
+    ["8277783113"] = "Swirled Wax",
+    ["106257173347427"] = "Debug Wax",
+    ["6077173317"] = "Gingerbread Bear",
+    ["3967304192"] = "Spirit Petal",
+    ["2676671613"] = "Night Bell",
+    ["2659216738"] = "Present",
+
+    -- HẠNG HIẾM & NGUYÊN LIỆU QUÝ
+    ["1674871631"] = "Ticket",
+    ["2314214749"] = "Stinger",
+    ["2542899798"] = "Glitter",
+    ["2504978518"] = "Glue",
+    ["2495935291"] = "Red Extract",
+    ["2495936060"] = "Blue Extract",
+    ["2545746569"] = "Oil",
+    ["2584584968"] = "Enzymes",
+    ["3030569073"] = "Cloud Vial",
+    ["2306224708"] = "Moon Charm",
+    ["2863468407"] = "Field Dice",
+    ["8054996680"] = "Smooth Dice",
+    ["8055428094"] = "Loaded Dice",
+    ["2863122826"] = "Micro-Converter",
+    ["1838129169"] = "Gumdrops",
+    ["8277780065"] = "Hard Wax",
+    ["8277778300"] = "Soft Wax",
+    ["3080740120"] = "Jelly Beans",
+    ["8277901755"] = "Honeysuckle",
+    ["8277898895"] = "Whirligig",
+    ["6087969886"] = "Snowflake",
+    ["11782097887"] = "Glitched Drive",
+    ["11782096305"] = "Blue Drive",
+    ["11782094454"] = "Red Drive",
+    ["11782092199"] = "White Drive",
+    ["13369738621"] = "Broken Drive",
+    ["11715984593"] = "Comforting Vial",
+    ["11715985633"] = "Invigorating Vial",
+    ["11715987736"] = "Motivating Vial",
+    ["11715988800"] = "Refreshing Vial",
+    ["11715986643"] = "Satisfying Vial",
+    ["131089799487446"] = "Nectar Shower Vial",
+
+    -- HẠNG TRUNG BÌNH & TRÁI CÂY
+    ["1471882621"] = "Royal Jelly",
+    ["4483267595"] = "Neonberry",
+    ["4483236276"] = "Bitterberry",
+    ["1952796032"] = "Pineapple",
+    ["1952740625"] = "Strawberry",
+    ["2028453802"] = "Blueberry",
+    ["1952682401"] = "Sunflower Seed",
+    ["3012679515"] = "Coconut",
+
+    -- BONG BÓNG & CHẬU TRỒNG (BALLOON & PLANTER)
+    ["8058051899"] = "Black Balloon",
+    ["8058046728"] = "Pink Balloon",
+    ["8058047989"] = "Red Balloon",
+    ["8058049243"] = "White Balloon",
+    ["8284642158"] = "Plastic Planter",
+    ["8284643507"] = "Candy Planter",
+    ["8284644329"] = "Red Clay Planter",
+    ["8284645953"] = "Blue Clay Planter",
+    ["8284648621"] = "Tacky Planter",
+    ["8284650236"] = "Pesticide Planter",
+    ["8284652694"] = "Heat-Treated Planter",
+    ["8284655951"] = "Hydroponic Planter",
+    ["8284657454"] = "Petal Planter",
+    ["8310368347"] = "Paper Planter",
+    ["8310370747"] = "Festive Planter",
+    ["8310373847"] = "The Planter Of Plenty",
+    ["8346910600"] = "Ticket Planter",
+    ["15742519363"] = "Sticker Planter",
+
+    -- VẬT PHẨM SỰ KIỆN & KHÁC
+    ["2060626811"] = "Ant Pass",
+    ["3036899811"] = "Robo Pass",
+    ["4528640710"] = "Box-O-Frogs",
+    ["6083456614"] = "Beequip Case",
+    ["6304448225"] = "Beequip Storage Slot",
+    ["1554410815"] = "Eviction",
+    ["2594434716"] = "Translator",
+    ["18741824890"] = "\"The Games\" Silver",
+    ["18743050736"] = "ROBLOX \"The Games\" Shine",
+    ["87936907504321"] = "Winter Spotlight Token",
+
+    -- HẠNG THƯỜNG
+}
+
+local function GetExactTokenName(tokenObj)
+    if not tokenObj then return nil end
+
+    for _, desc in ipairs(tokenObj:GetDescendants()) do
+        if desc:IsA("Decal") or desc:IsA("Texture") then
+            local tex = tostring(desc.Texture or "")
+            local id = tex:match("%d+")
+            if id and FullAssetNameMap[id] then
+                return FullAssetNameMap[id]
+            end
+        end
+    end
+    if tokenObj:IsA("Decal") or tokenObj:IsA("Texture") then
+        local id = tostring(tokenObj.Texture or ""):match("%d+")
+        if id and FullAssetNameMap[id] then
+            return FullAssetNameMap[id]
+        end
+    end
+
+    local info = VerifiedSproutTokens[tokenObj]
+    if info and info.name and info.name ~= "Sprout Token" then
+        return (info.name:gsub("^%b[]%s*", ""))
+    end
+
+    for _, desc in ipairs(tokenObj:GetDescendants()) do
+        if (desc:IsA("Decal") or desc:IsA("Texture")) and tostring(desc.Texture):match("%d+") then
+            local rawId = tostring(desc.Texture):match("%d+")
+            return "Token ID:" .. rawId
+        end
+    end
+
+    return nil
+end
+
+local VerifiedBagTokens = setmetatable({}, { __mode = "k" })
+
+local function AddConfirmedItemToStats(cleanName)
+    if not cleanName or cleanName == "" then return end
+
+    if not CurrentBatch.Active then
+        PersistentData.TotalSproutRounds += 1
+        CurrentBatch.Active = true
+        CurrentBatch.RoundNumber = PersistentData.TotalSproutRounds
+        CurrentBatch.TotalPicked = 0
+        CurrentBatch.ItemMap = {}
+    end
+
+    CurrentBatch.TotalPicked += 1
+    CurrentBatch.LastPickupTime = tick()
+    CurrentBatch.ItemMap[cleanName] = (CurrentBatch.ItemMap[cleanName] or 0) + 1
+
+    PersistentData.TotalAllTime += 1
+    PersistentData.TokenCounts[cleanName] = (PersistentData.TokenCounts[cleanName] or 0) + 1
+
+    BatchSummaryTitle.Text = string.format("ĐỢT ĐẬU #%d (ĐÃ LƯỢM: %d TOKEN):", CurrentBatch.RoundNumber, CurrentBatch.TotalPicked)
+    BatchSummaryDetail.Text = FormatBatchBreakdown(CurrentBatch.ItemMap)
+    AllTimeCounterLabel.Text = string.format("Tổng tích lũy (Đã lưu): %d token", PersistentData.TotalAllTime)
+    RefreshRankingUI()
+    SaveTokenStats(false)
+end
+
+local function WatchTokenActualPickup(tokenObj)
+    if not tokenObj or VerifiedBagTokens[tokenObj] then return end
+    if tokenObj:GetAttribute("__BAS_Watching") then return end
+    tokenObj:SetAttribute("__BAS_Watching", true)
+
+    local exactName = GetExactTokenName(tokenObj)
+    if not exactName then return end
+
+    local lastPos = tokenObj.Position
+    local playerWasNear = false
+    local heartbeatConn
+    local ancestryConn
+
+    local function ConfirmIfPicked()
+        if VerifiedBagTokens[tokenObj] then return end
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local dist = hrp and (lastPos - hrp.Position).Magnitude or 999
+
+        if playerWasNear or dist <= 9.0 then
+            VerifiedBagTokens[tokenObj] = true
+            AddConfirmedItemToStats(exactName)
+        end
+    end
+
+    heartbeatConn = RunService.Heartbeat:Connect(function()
+        if not tokenObj or not tokenObj.Parent then
+            if heartbeatConn then heartbeatConn:Disconnect() end
+            return
+        end
+        lastPos = tokenObj.Position
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp and (lastPos - hrp.Position).Magnitude <= 8.5 then
+            playerWasNear = true
+        end
+
+        if tokenObj.Transparency > 0.35 then
+            if heartbeatConn then heartbeatConn:Disconnect() end
+            if ancestryConn then ancestryConn:Disconnect() end
+            ConfirmIfPicked()
+        end
+    end)
+
+    ancestryConn = tokenObj.AncestryChanged:Connect(function(_, newParent)
+        if not newParent then
+            if heartbeatConn then heartbeatConn:Disconnect() end
+            if ancestryConn then ancestryConn:Disconnect() end
+            ConfirmIfPicked()
+        end
+    end)
+end
+
+RunService.Heartbeat:Connect(function()
+    if CurrentBatch.Active and CurrentBatch.TotalPicked > 0 then
+        local sf = Workspace:FindFirstChild("Sprouts")
+        local hasSprout = sf and (#sf:GetChildren() > 0)
+        if not hasSprout and (tick() - CurrentBatch.LastPickupTime >= 4.5) then
+            CurrentBatch.Active = false
+            PersistentData.LastBatchCount = CurrentBatch.TotalPicked
+            PersistentData.LastBatchBreakdown = CurrentBatch.ItemMap
+            SaveTokenStats(true)
+            BatchSummaryTitle.Text = string.format("TỔNG KẾT ĐỢT #%d: ĐƯỢC %d TOKEN", CurrentBatch.RoundNumber, CurrentBatch.TotalPicked)
+            BatchSummaryDetail.Text = FormatBatchBreakdown(CurrentBatch.ItemMap)
+        end
+    end
+end)
 
 local function CreateHackerToggle(id, name, posY, onToggleCallback)
     local isOn = false
@@ -831,12 +1617,50 @@ local function GetGroundPosition(pos)
 end
 
 -- KIỂM TRA QUÁI VẬT & ỐC SÊN TRÊN CÁNH ĐỒNG
+_G.__BAS_FreezeForMonster = false
+_G.__BAS_FreezeAnchorXZ = nil
+_G.__BAS_LastFreezeJump = 0
+
+_G.__BAS_FreezeForMonster = false
+_G.__BAS_FreezeAnchorXZ = nil
+_G.__BAS_LastFreezeJump = 0
+_G.__BAS_ActiveFlyTween = nil
+
+-- Hàm kiểm tra xem Đậu Thần có đang nổ hoặc còn token Đậu Thần cần bay đi lượm hay không
+local function IsSproutLootBurstActive()
+    local sf = Workspace:FindFirstChild("Sprouts")
+    local hasActiveSprout = sf and (#sf:GetChildren() > 0)
+    -- Nếu đậu vừa nổ (không còn cây đậu nhưng có burst trong 20s gần nhất) hoặc đang có token đậu cần lượm
+    if not hasActiveSprout and (#RecentSproutBursts > 0) then
+        return true
+    end
+    if type(GetOnlySproutTokens) == "function" then
+        local toks = GetOnlySproutTokens()
+        if toks and #toks > 0 then
+            return true
+        end
+    end
+    return false
+end
+
 local function GetFieldThreatInfo(currentZone)
-    if not currentZone then return nil, nil end
+    if not currentZone then
+        _G.__BAS_FreezeForMonster = false
+        _G.__BAS_FreezeAnchorXZ = nil
+        return nil, nil, nil, {}
+    end
     local monstersFolder = Workspace:FindFirstChild("Monsters")
-    if not monstersFolder then return nil, nil end
+    if not monstersFolder then
+        _G.__BAS_FreezeForMonster = false
+        _G.__BAS_FreezeAnchorXZ = nil
+        return nil, nil, nil, {}
+    end
+
     local normalMonster = nil
     local stumpSnailPos = nil
+    local mondoChickPos = nil
+    local activeMonsterList = {}
+
     for _, mob in ipairs(monstersFolder:GetChildren()) do
         if mob:IsA("Model") then
             local mobHum = mob:FindFirstChildOfClass("Humanoid")
@@ -844,17 +1668,177 @@ local function GetFieldThreatInfo(currentZone)
             if mobRoot and (not mobHum or mobHum.Health > 0) then
                 if IsInsideZone(mobRoot.Position, currentZone) then
                     local lowerName = string.lower(mob.Name)
-                    if lowerName:find("snail") or currentZone.Name == "Stump Field" then
+                    if lowerName:find("mondo") or lowerName:find("chick") then
+                        mondoChickPos = mobRoot.Position
+                    elseif lowerName:find("snail") or currentZone.Name == "Stump Field" then
                         stumpSnailPos = mobRoot.Position
+                        table.insert(activeMonsterList, { pos = mobRoot.Position, radius = 16 })
                     else
                         normalMonster = mob
+                        table.insert(activeMonsterList, { pos = mobRoot.Position, radius = 13 })
                     end
                 end
             end
         end
     end
 
-    return normalMonster, stumpSnailPos
+    -- NGOẠI LỆ QUAN TRỌNG: Nếu Đậu Thần vừa nổ & đang bay lượm token đậu -> MỞ KHÓA HOÀN TOÀN!
+    if IsSproutLootBurstActive() then
+        _G.__BAS_FreezeForMonster = false
+        _G.__BAS_FreezeAnchorXZ = nil
+        return normalMonster, stumpSnailPos, mondoChickPos, activeMonsterList
+    end
+
+    -- Nếu gặp quái thường (và KHÔNG phải lúc đậu vừa nổ): Bật chế độ đứng yên & nhảy né 1.5s/lần
+    if normalMonster ~= nil then
+        if not _G.__BAS_FreezeForMonster then
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                _G.__BAS_FreezeAnchorXZ = Vector3.new(hrp.Position.X, 0, hrp.Position.Z)
+            end
+        end
+        _G.__BAS_FreezeForMonster = true
+        isFlying = false
+        isDashingTokens = false
+        holdingTokenObj = nil
+
+        if _G.__BAS_ActiveFlyTween then
+            pcall(function() _G.__BAS_ActiveFlyTween:Cancel() end)
+            _G.__BAS_ActiveFlyTween = nil
+        end
+
+        if _G.__BAS_State then
+            _G.__BAS_State.IsCollectingToken = false
+            _G.__BAS_State.IsMoving = false
+        end
+    else
+        _G.__BAS_FreezeForMonster = false
+        _G.__BAS_FreezeAnchorXZ = nil
+    end
+
+    return normalMonster, stumpSnailPos, mondoChickPos, activeMonsterList
+end
+
+-- DỌN SẠCH CÁC VÒNG LẶP KHÓA CŨ BỊ TRÙNG & CHẠY DUY NHẤT 1 LUỒNG MỞ KHÓA LỰC NHẢY 1.5s/LẦN
+if _G.__BAS_MonsterHardLockConn then
+    pcall(function() _G.__BAS_MonsterHardLockConn:Disconnect() end)
+    _G.__BAS_MonsterHardLockConn = nil
+end
+if _G.__BAS_MonsterHardLockHB then
+    pcall(function() _G.__BAS_MonsterHardLockHB:Disconnect() end)
+    _G.__BAS_MonsterHardLockHB = nil
+end
+if _G.__BAS_MonsterLockLoop then
+    pcall(function() _G.__BAS_MonsterLockLoop:Disconnect() end)
+    _G.__BAS_MonsterLockLoop = nil
+end
+
+_G.__BAS_MonsterHardLockHB = RunService.Heartbeat:Connect(function()
+    if not autoFarmSproutEnabled or isConvertingHoney or isHoppingNow or isClaimingHive then
+        _G.__BAS_FreezeForMonster = false
+        _G.__BAS_FreezeAnchorXZ = nil
+        return
+    end
+
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum then return end
+
+    local curZone = GetFieldZoneAt(hrp.Position)
+    if not curZone then
+        _G.__BAS_FreezeForMonster = false
+        _G.__BAS_FreezeAnchorXZ = nil
+        return
+    end
+
+    GetFieldThreatInfo(curZone)
+
+    if _G.__BAS_FreezeForMonster then
+        if not _G.__BAS_FreezeAnchorXZ then
+            _G.__BAS_FreezeAnchorXZ = Vector3.new(hrp.Position.X, 0, hrp.Position.Z)
+        end
+
+        if _G.__BAS_ActiveFlyTween then
+            pcall(function() _G.__BAS_ActiveFlyTween:Cancel() end)
+            _G.__BAS_ActiveFlyTween = nil
+        end
+
+        -- 1. Nhảy thẳng đứng lên trời mỗi 1.5s (Mở khóa hoàn toàn lực nhảy)
+        if tick() - (_G.__BAS_LastFreezeJump or 0) >= 1.5 then
+            _G.__BAS_LastFreezeJump = tick()
+            hum.WalkSpeed = 16
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+            hum.Jump = true
+            hrp.AssemblyLinearVelocity = Vector3.new(0, 52, 0)
+            return
+        end
+
+        -- 2. Khi đang bay/nhảy trên không: Không ép CFrame để nhân vật nhảy tự nhiên
+        local isAirborne = (hum.FloorMaterial == Enum.Material.Air) or (math.abs(hrp.AssemblyLinearVelocity.Y) > 1.5)
+        if isAirborne then
+            local vel = hrp.AssemblyLinearVelocity
+            hrp.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
+        else
+            -- Khi đang đứng chạm đất chờ lượt nhảy tiếp theo: Ghìm tọa độ ngang X, Z tại chỗ
+            hum.WalkSpeed = 0
+            local vel = hrp.AssemblyLinearVelocity
+            hrp.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
+            hrp.CFrame = CFrame.new(_G.__BAS_FreezeAnchorXZ.X, hrp.Position.Y, _G.__BAS_FreezeAnchorXZ.Z) * hrp.CFrame.Rotation
+        end
+    else
+        if hum.WalkSpeed == 0 then
+            hum.WalkSpeed = TARGET_WALKSPEED or 60
+        end
+    end
+end)
+
+local function ComputeSafeDetourPoint(currentPos, targetPos, monsterList, mondoPos)
+    local flatCurrent = Vector3.new(currentPos.X, 0, currentPos.Z)
+    local flatTarget = Vector3.new(targetPos.X, 0, targetPos.Z)
+    local seg = flatTarget - flatCurrent
+    local segLen = seg.Magnitude
+    if segLen < 1 then return targetPos end
+
+    local dir = seg.Unit
+    local perpLeft = Vector3.new(-dir.Z, 0, dir.X)
+    local perpRight = Vector3.new(dir.Z, 0, -dir.X)
+
+    for _, mobInfo in ipairs(monsterList) do
+        local flatMob = Vector3.new(mobInfo.pos.X, 0, mobInfo.pos.Z)
+        local toMob = flatMob - flatCurrent
+        local proj = toMob:Dot(dir)
+
+        if proj > 0 and proj < (segLen + 4) then
+            local closestOnLine = flatCurrent + dir * proj
+            local perpDist = (flatMob - closestOnLine).Magnitude
+            local safeRadius = mobInfo.radius or 13
+
+            if perpDist < safeRadius then
+                local leftCandidate = flatMob + perpLeft * (safeRadius + 6)
+                local rightCandidate = flatMob + perpRight * (safeRadius + 6)
+                local bestDetour = ((leftCandidate - flatCurrent).Magnitude < (rightCandidate - flatCurrent).Magnitude)
+                    and leftCandidate or rightCandidate
+                return Vector3.new(bestDetour.X, targetPos.Y, bestDetour.Z)
+            end
+        end
+    end
+
+    if mondoPos then
+        local flatMondo = Vector3.new(mondoPos.X, 0, mondoPos.Z)
+        local toMondo = flatMondo - flatCurrent
+        local proj = toMondo:Dot(dir)
+        if proj > 0 and proj < segLen then
+            local closest = flatCurrent + dir * proj
+            if (flatMondo - closest).Magnitude < 9 then
+                local side = flatMondo + perpLeft * 12
+                return Vector3.new(side.X, targetPos.Y, side.Z)
+            end
+        end
+    end
+
+    return targetPos
 end
 
 -- KIỂM TRA ĐÃ CÓ TỔ ONG CHƯA
@@ -1100,7 +2084,7 @@ RunService.Stepped:Connect(function()
     end
 end)
 
--- Luồng lướt lượm token mượt mà (nhường quyền tuyệt đối cho Claim Hive & Convert Honey)
+-- Luồng lướt lượm token mượt mà (Đã ghép Bước B: Xác nhận lượm chuẩn + Đi đường vòng né quái)
 RunService.RenderStepped:Connect(function(dt)
     local char = LocalPlayer.Character
     if not char then return end
@@ -1126,6 +2110,7 @@ RunService.RenderStepped:Connect(function(dt)
             hrp.AssemblyLinearVelocity = Vector3.zero
             local target = sproutTokens[1]
             local tokenObj = target.obj
+            WatchTokenActualPickup(tokenObj)
             local goalPos = tokenObj.Position + Vector3.new(0, 0.8, 0)
 
             -- Đứng trên token đủ 0.1s (TOKEN_HOLD_TIME) để ăn chắc vật phẩm
@@ -1138,13 +2123,20 @@ RunService.RenderStepped:Connect(function(dt)
                 return
             end
 
-            local delta = goalPos - hrp.Position
+            -- Tính điểm đi đường vòng né quái vật nếu có quái chắn ngang đường
+            local curZone = GetFieldZoneAt(hrp.Position) or GetFieldZoneAt(goalPos)
+            local _, _, mondoPos, mobList = GetFieldThreatInfo(curZone)
+            local moveTarget = ComputeSafeDetourPoint(hrp.Position, goalPos, mobList, mondoPos)
+
+            local delta = moveTarget - hrp.Position
             local dist = delta.Magnitude
             local step = DASH_SPEED * dt
             if dist <= math.max(step, 2.5) then
-                hrp.CFrame = CFrame.new(goalPos)
-                holdingTokenObj = tokenObj
-                holdingStartTime = tick()
+                hrp.CFrame = CFrame.new(moveTarget)
+                if (moveTarget - goalPos).Magnitude <= 3.0 then
+                    holdingTokenObj = tokenObj
+                    holdingStartTime = tick()
+                end
             else
                 hrp.CFrame = CFrame.new(hrp.Position + delta.Unit * step)
             end
@@ -1645,88 +2637,317 @@ ClaimHiveIfNeeded = GoClaimHiveFirst
 
 local placedSprinklerZone = nil
 
-local function GetEquippedSprinklerInfo()
-    local sprinklerName = ""
-    local searchTargets = { LocalPlayer, LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }
-    for _, container in ipairs(searchTargets) do
-        if container then
-            for _, obj in ipairs(container:GetDescendants()) do
-                local n = string.lower(obj.Name)
-                if obj:IsA("StringValue") and (n:find("sprinkler") or n:find("saturator")) then
-                    sprinklerName = string.lower(obj.Value)
+local isPlacingSprinklers = false
+
+local function PlaceSmartSprinklers(zone)
+    if not zone or placedSprinklerZone == zone or isPlacingSprinklers then return end
+    placedSprinklerZone = zone
+    isPlacingSprinklers = true
+
+    pcall(function()
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hum or not hrp then return end
+
+        local spName, count = GetEquippedSprinklerInfo()
+        -- Đảm bảo tối thiểu kiểm tra 2 cái nếu là Silver (hoặc tối đa theo loại vòi)
+        if count < 2 and spName == "Sprinkler" then
+            count = 2
+        end
+
+        local points = {}
+        if count <= 1 then
+            table.insert(points, SafeGround(zone.Position))
+        elseif count == 2 then
+            -- Silver Sprinkler (2 cái): Đặt 2 vị trí rõ rệt trên cánh đồng
+            table.insert(points, SafeGround(zone.Position + Vector3.new(-8, 0, 0)))
+            table.insert(points, SafeGround(zone.Position + Vector3.new(8, 0, 0)))
+        else
+            local half = 8.5
+            local squareOffsets = {
+                Vector3.new(-half, 0, -half),
+                Vector3.new(half, 0, -half),
+                Vector3.new(half, 0, half),
+                Vector3.new(-half, 0, half)
+            }
+            for i = 1, math.min(count, 4) do
+                table.insert(points, SafeGround(zone.Position + squareOffsets[i]))
+            end
+        end
+
+        local ev = ReplicatedStorage:FindFirstChild("Events")
+        local actEvent = ev and ev:FindFirstChild("PlayerActivesCommand")
+        if not actEvent then return end
+
+        for i, pt in ipairs(points) do
+            if not autoFarmSproutEnabled or isHoppingNow then break end
+            StatusLabel.Text = string.format("> Đặt %s (%d/%d)...", spName, i, #points)
+
+            -- 1. Đưa nhân vật tới điểm đặt & ép rơi tự do chạm mặt đất thật
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.CFrame = CFrame.new(pt + Vector3.new(0, 1.5, 0)) * hrp.CFrame.Rotation
+            hum:ChangeState(Enum.HumanoidStateType.Running)
+            hum:MoveTo(pt)
+
+            -- Chờ tối đa 0.6s cho tới khi chân nhân vật thực sự chạm đất (FloorMaterial ~= Air)
+            local groundWait = tick() + 0.6
+            while tick() < groundWait do
+                if hum.FloorMaterial ~= Enum.Material.Air then
                     break
-                elseif (obj:IsA("Tool") or obj:IsA("Model")) and (n:find("sprinkler") or n:find("saturator")) then
-                    sprinklerName = n
+                end
+                task.wait(0.05)
+            end
+            task.wait(0.15)
+
+            -- 2. Gửi lệnh đặt vòi nước khi chân đã chạm đất vững vàng
+            pcall(function()
+                actEvent:FireServer({ Name = "Sprinkler Builder" })
+            end)
+
+            -- 3. Đợi 0.55s để server hoàn tất hồi chiêu đặt vòi trước khi sang cái tiếp theo
+            task.wait(0.55)
+        end
+    end)
+
+    isPlacingSprinklers = false
+end
+
+local isPlacingSprinklers = false
+
+local function CountMySprinklersInZone(zone)
+    if not zone then return 0 end
+    local foundCount = 0
+    local myNameLower = string.lower(LocalPlayer.Name)
+    local containers = { Workspace:FindFirstChild("Gadgets"), Workspace }
+    local counted = {}
+
+    for _, container in ipairs(containers) do
+        if container then
+            for _, obj in ipairs(container:GetChildren()) do
+                if not counted[obj] and (obj:IsA("Model") or obj:IsA("BasePart")) then
+                    local lowerName = string.lower(obj.Name)
+                    if lowerName:find("sprinkler") or lowerName:find("saturator") then
+                        local ownerObj = obj:FindFirstChild("Owner") or obj:FindFirstChild("Player")
+                        local isMine = true
+                        if ownerObj and ownerObj:IsA("ObjectValue") and ownerObj.Value ~= nil then
+                            isMine = (ownerObj.Value == LocalPlayer)
+                        elseif ownerObj and ownerObj:IsA("StringValue") and ownerObj.Value ~= "" then
+                            isMine = (string.lower(ownerObj.Value) == myNameLower)
+                        end
+
+                        if isMine then
+                            local pos = obj:IsA("Model") and obj:GetPivot().Position or obj.Position
+                            if IsInsideZone(pos, zone) then
+                                counted[obj] = true
+                                foundCount += 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return foundCount
+end
+
+local isPlacingSprinklers = false
+
+local function CountMySprinklersInZone(zone)
+    if not zone then return 0 end
+    local foundCount = 0
+    local myNameLower = string.lower(LocalPlayer.Name)
+    local containers = { Workspace:FindFirstChild("Gadgets"), Workspace }
+    local counted = {}
+
+    for _, container in ipairs(containers) do
+        if container then
+            for _, obj in ipairs(container:GetChildren()) do
+                if not counted[obj] and (obj:IsA("Model") or obj:IsA("BasePart")) then
+                    local lowerName = string.lower(obj.Name)
+                    if lowerName:find("sprinkler") or lowerName:find("saturator") then
+                        local ownerObj = obj:FindFirstChild("Owner") or obj:FindFirstChild("Player")
+                        local isMine = true
+                        if ownerObj and ownerObj:IsA("ObjectValue") and ownerObj.Value ~= nil then
+                            isMine = (ownerObj.Value == LocalPlayer)
+                        elseif ownerObj and ownerObj:IsA("StringValue") and ownerObj.Value ~= "" then
+                            isMine = (string.lower(ownerObj.Value) == myNameLower)
+                        end
+
+                        if isMine then
+                            local pos = obj:IsA("Model") and obj:GetPivot().Position or obj.Position
+                            if IsInsideZone(pos, zone) then
+                                counted[obj] = true
+                                foundCount += 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return foundCount
+end
+
+local function PlaceSmartSprinklers(zone)
+    if not zone or placedSprinklerZone == zone or _G.__BAS_PlacingSprinklers then return end
+    placedSprinklerZone = zone
+    _G.__BAS_PlacingSprinklers = true
+
+    local okPlace, errPlace = pcall(function()
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hum or not hrp then return end
+
+        local spName, targetCount = "Sprinkler", 2
+        if type(GetEquippedSprinklerInfo) == "function" then
+            spName, targetCount = GetEquippedSprinklerInfo()
+        end
+        if targetCount < 2 and spName == "Sprinkler" then
+            targetCount = 2
+        end
+
+        local points = {}
+        if targetCount <= 1 then
+            table.insert(points, SafeGround(zone.Position))
+        elseif targetCount == 2 then
+            table.insert(points, SafeGround(zone.Position + Vector3.new(-8, 0, 0)))
+            table.insert(points, SafeGround(zone.Position + Vector3.new(8, 0, 0)))
+        else
+            local half = 8.5
+            local squareOffsets = {
+                Vector3.new(-half, 0, -half),
+                Vector3.new(half, 0, -half),
+                Vector3.new(half, 0, half),
+                Vector3.new(-half, 0, half)
+            }
+            for i = 1, math.min(targetCount, 4) do
+                table.insert(points, SafeGround(zone.Position + squareOffsets[i]))
+            end
+        end
+
+        local ev = ReplicatedStorage:FindFirstChild("Events")
+        local actEvent = ev and ev:FindFirstChild("PlayerActivesCommand")
+
+        local function CountSprinklersHere()
+            local gadgets = Workspace:FindFirstChild("Gadgets")
+            if not gadgets then return 0 end
+            local cnt = 0
+            for _, obj in ipairs(gadgets:GetChildren()) do
+                local n = string.lower(obj.Name)
+                if n:find("sprinkler") or n:find("saturator") then
+                    local pos = obj:IsA("Model") and obj:GetPivot().Position or (obj:IsA("BasePart") and obj.Position or nil)
+                    if pos and (pos - zone.Position).Magnitude <= 65 then
+                        cnt += 1
+                    end
+                end
+            end
+            return cnt
+        end
+
+        local beforeCount = CountSprinklersHere()
+
+        -- Hàm kích hoạt đặt vòi nước đa kênh (Remote + Tool + Phím 1)
+        local function TriggerSprinklerAction()
+            if actEvent then
+                pcall(function()
+                    actEvent:FireServer({ Name = "Sprinkler Builder" })
+                end)
+            end
+
+            local bp = LocalPlayer:FindFirstChild("Backpack")
+            local spTool = (char and char:FindFirstChild("Sprinkler Builder")) or (bp and bp:FindFirstChild("Sprinkler Builder"))
+            if spTool and spTool:IsA("Tool") then
+                local prevTool = char and char:FindFirstChildOfClass("Tool")
+                pcall(function()
+                    spTool.Parent = char
+                    spTool:Activate()
+                end)
+                task.wait(0.05)
+                if prevTool and prevTool ~= spTool then
+                    pcall(function() prevTool.Parent = char end)
+                end
+            end
+
+            pcall(function()
+                local vim = game:GetService("VirtualInputManager")
+                vim:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+                task.wait(0.04)
+                vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+            end)
+        end
+
+        -- Hàm con: Tới điểm đặt -> Nhảy cao vọt lên -> Đặt ngay lúc đang ở đỉnh cao trên không
+        local function JumpAndPlaceAt(pt)
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.CFrame = CFrame.new(pt) * hrp.CFrame.Rotation
+            task.wait(0.12)
+
+            local oldJumpPower = hum.JumpPower
+            local oldUseJumpPower = hum.UseJumpPower
+            hum.UseJumpPower = true
+            hum.JumpPower = 75
+            hum.Jump = true
+            hrp.AssemblyLinearVelocity = Vector3.new(0, 48, 0)
+
+            -- Đợi 0.28s cho nhân vật bay lên cao nhất trên không trung
+            task.wait(0.28)
+
+            -- Đặt vòi nước ngay trong lúc nhân vật đang lơ lửng ở tầm cao
+            TriggerSprinklerAction()
+
+            -- Trả lại lực nhảy gốc & đợi 0.65s cho nhân vật hạ cánh & hồi chiêu đặt vòi
+            hum.JumpPower = oldJumpPower
+            hum.UseJumpPower = oldUseJumpPower
+            task.wait(0.65)
+        end
+
+        -- 1. Đặt lượt đầu tiên
+        for i, pt in ipairs(points) do
+            if not autoFarmSproutEnabled or isHoppingNow then break end
+            if StatusLabel then
+                StatusLabel.Text = string.format("> Nhảy đặt %s (%d/%d)...", spName, i, targetCount)
+            end
+            JumpAndPlaceAt(pt)
+        end
+
+        -- 2. Kiểm tra lại & tự động quay lại nhảy đặt bù nếu chưa đủ số lượng
+        local retryRound = 0
+        while retryRound < 3 and autoFarmSproutEnabled and not isHoppingNow do
+            task.wait(0.35)
+            local newlyPlaced = CountSprinklersHere() - beforeCount
+            if newlyPlaced >= targetCount then
+                if StatusLabel then
+                    StatusLabel.Text = string.format("> Đã đặt đủ %d/%d %s!", newlyPlaced, targetCount, spName)
+                end
+                break
+            end
+
+            retryRound += 1
+            if StatusLabel then
+                StatusLabel.Text = string.format("> Thiếu vòi (%d/%d), nhảy đặt bù...", math.max(0, newlyPlaced), targetCount)
+            end
+            for idx = math.max(1, newlyPlaced + 1), targetCount do
+                if not autoFarmSproutEnabled or isHoppingNow then break end
+                local fillPt = points[idx] or SafeGround(zone.Position + Vector3.new(math.random(-9, 9), 0, math.random(-9, 9)))
+                JumpAndPlaceAt(fillPt)
+                if (CountSprinklersHere() - beforeCount) >= targetCount then
                     break
                 end
             end
         end
-        if sprinklerName ~= "" then break end
+    end)
+
+    if not okPlace and StatusLabel then
+        StatusLabel.Text = "> Lỗi vòi: " .. tostring(errPlace):sub(1, 35)
     end
 
-    if sprinklerName:find("saturator") then
-        return "Supreme Saturator", 1
-    elseif sprinklerName:find("diamond") then
-        return "Diamond Sprinkler", 4
-    elseif sprinklerName:find("golden") or sprinklerName:find("gold") then
-        return "Golden Sprinkler", 3
-    elseif sprinklerName:find("silver") then
-        return "Silver Sprinkler", 2
-    elseif sprinklerName:find("basic") then
-        return "Basic Sprinkler", 1
-    end
-    return "Sprinkler", 1
+    _G.__BAS_PlacingSprinklers = false
 end
 
-local function PlaceSmartSprinklers(zone)
-    if not zone or placedSprinklerZone == zone then return end
-    placedSprinklerZone = zone
-
-    local char = LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hum or not hrp then return end
-
-    local spName, count = GetEquippedSprinklerInfo()
-    local center = SafeGround(zone.Position)
-    local points = {}
-
-    if count <= 1 then
-        table.insert(points, center)
-    else
-        local half = 7.5
-        local squareOffsets = {
-            Vector3.new(-half, 0, -half),
-            Vector3.new(half, 0, -half),
-            Vector3.new(half, 0, half),
-            Vector3.new(-half, 0, half)
-        }
-        for i = 1, math.min(count, 4) do
-            table.insert(points, SafeGround(zone.Position + squareOffsets[i]))
-        end
-    end
-
-    local ev = ReplicatedStorage:FindFirstChild("Events")
-    local actEvent = ev and ev:FindFirstChild("PlayerActivesCommand")
-
-    for i, pt in ipairs(points) do
-        if not autoFarmSproutEnabled or isHoppingNow then break end
-        StatusLabel.Text = string.format("> Đặt %s (%d/%d)...", spName, i, #points)
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.CFrame = CFrame.new(pt) * hrp.CFrame.Rotation
-        task.wait(0.12)
-
-        hum.Jump = true
-        task.wait(0.18)
-
-        if actEvent then
-            pcall(function()
-                actEvent:FireServer({ Name = "Sprinkler Builder" })
-            end)
-        end
-        task.wait(0.35)
-    end
-end
 task.spawn(function()
     local scriptSession = _G.__BAS_LOAD_TIME
     local currentOrbitPoint = nil
@@ -1735,10 +2956,11 @@ task.spawn(function()
 
     while _G.__BAS_LOAD_TIME == scriptSession do
         local okMain, errMain = pcall(function()
-            if not autoFarmSproutEnabled or isHoppingNow then return end
+            if not autoFarmSproutEnabled or isHoppingNow or _G.__BAS_PlacingSprinklers then return end
 
             local sprout, sproutPos = SafeFindSprout()
 
+            -- 1. Ưu tiên nhận tổ ong trống trước khi đào Đậu Thần
             if sprout and not CheckHaveHive() then
                 local hives = Workspace:FindFirstChild("Honeycombs")
                 local hasEmptyHive = false
@@ -1755,6 +2977,7 @@ task.spawn(function()
                 end
             end
 
+            -- 2. Nhường quyền khi đang lướt lượm token của Đậu Thần vừa nổ
             if isDashingTokens then
                 if cachedSproutTokens and #cachedSproutTokens > 0 then
                     StatusLabel.Text = "> Lướt lượm: " .. cachedSproutTokens[1].name
@@ -1762,6 +2985,7 @@ task.spawn(function()
                 return
             end
 
+            -- 3. Chuyển mật khi đầy balo
             if type(IsBagFull) == "function" and IsBagFull() and CheckHaveHive() then
                 currentOrbitPoint = nil
                 if type(ConvertHoneyAtHive) == "function" then ConvertHoneyAtHive() end
@@ -1777,60 +3001,143 @@ task.spawn(function()
                 local isStumpField = sproutZone and (sproutZone.Name == "Stump Field")
                 local groundSproutPos = SafeGround(sproutPos)
 
+                -- Bay tới cánh đồng có Đậu Thần
                 if (hrp.Position - groundSproutPos).Magnitude > 45 then
                     StatusLabel.Text = "> Đã có tổ! Đang bay qua đào Đậu..."
                     local dest = SafeOrbitPoint(sproutPos, isStumpField, nil)
                     if type(FlyTo) == "function" then FlyTo(dest, FLY_SPEED) else hrp.CFrame = CFrame.new(dest) end
                     currentOrbitPoint = nil
-                else
-                    if sproutZone and placedSprinklerZone ~= sproutZone then
-                        PlaceSmartSprinklers(sproutZone)
-                    end
-
-                    local normalMonster, snailPos = SafeThreatInfo(sproutZone)
-                    if normalMonster and sproutZone then
-                        local fieldCenter = SafeGround(sproutZone.Position)
-                        StatusLabel.Text = "> Gặp quái! Đứng giữa & nhảy né (1.5s)..."
-                        hum:MoveTo((hrp.Position - fieldCenter).Magnitude > 5 and fieldCenter or hrp.Position)
-                        if tick() - (lastMonsterJump or 0) >= 1.5 then
-                            hum.Jump = true
-                            lastMonsterJump = tick()
-                        end
-                        currentOrbitPoint = nil
-                        return
-                    end
-
-                    local farmAnchor = (isStumpField and sproutZone) and sproutZone.Position or sproutPos
-                    local beeToken = SafeBeeToken(farmAnchor, isStumpField and 22 or 55, snailPos)
-                    if beeToken then
-                        StatusLabel.Text = isStumpField and "> Farm giữa đồng Ốc Sên..." or "> Lượm Token Ong..."
-                        hum.WalkSpeed = TARGET_WALKSPEED or 60
-                        hum:MoveTo(SafeGround(beeToken.Position))
-                        currentOrbitPoint = nil
-                    else
-                        StatusLabel.Text = isStumpField and "> Đứng farm gần giữa..." or "> Đang đào Đậu Thần..."
-                        hum.WalkSpeed = TARGET_WALKSPEED or 60
-                        local reached = currentOrbitPoint and ((hrp.Position - currentOrbitPoint).Magnitude < 4.5)
-                        if not currentOrbitPoint or reached or (tick() - lastOrbitSwitch >= 0.65) then
-                            currentOrbitPoint = SafeOrbitPoint(farmAnchor, isStumpField, snailPos)
-                            lastOrbitSwitch = tick()
-                        end
-                        hum:MoveTo(currentOrbitPoint)
-                    end
+                    return
                 end
-            elseif hum and hrp then
-                local currentZone = SafeZoneAt(hrp.Position)
-                local normalMonster, snailPos = SafeThreatInfo(currentZone)
-                if normalMonster and currentZone then
-                    local fieldCenter = SafeGround(currentZone.Position)
-                    StatusLabel.Text = "> Gặp quái! Đứng giữa & nhảy né (1.5s)..."
-                    hum:MoveTo((hrp.Position - fieldCenter).Magnitude > 5 and fieldCenter or hrp.Position)
+
+                local normalMonster, snailPos, mondoChickPos = GetFieldThreatInfo(sproutZone)
+
+                -- TRƯỜNG HỢP A: GẶP MONDO CHICK -> Né tránh xa không đụng vào (>= 40 studs)
+                if mondoChickPos and sproutZone then
+                    StatusLabel.Text = "> Gặp Mondo Chick! Né tránh xa an toàn..."
+                    local awayVec = Vector3.new(hrp.Position.X - mondoChickPos.X, 0, hrp.Position.Z - mondoChickPos.Z)
+                    if awayVec.Magnitude < 1 then awayVec = Vector3.new(1, 0, 0) end
+                    local safeFarPos = SafeGround(mondoChickPos + awayVec.Unit * 40)
+
+                    if not IsInsideZone(safeFarPos, sproutZone) then
+                        local centerPull = Vector3.new(sproutZone.Position.X - mondoChickPos.X, 0, sproutZone.Position.Z - mondoChickPos.Z)
+                        if centerPull.Magnitude > 1 then
+                            safeFarPos = SafeGround(sproutZone.Position + centerPull.Unit * 18)
+                        end
+                    end
+
+                    hum.WalkSpeed = TARGET_WALKSPEED or 60
+                    if (hrp.Position - safeFarPos).Magnitude > 5 then
+                        hum:MoveTo(safeFarPos)
+                    else
+                        hum:MoveTo(hrp.Position)
+                    end
+                    currentOrbitPoint = nil
+                    return
+                end
+
+                -- TRƯỜNG HỢP B: GẶP QUÁI THƯỜNG -> Đứng khóa cứng tại chỗ & nhảy 1.5s/lần
+                if normalMonster and sproutZone then
+                    StatusLabel.Text = "> Gặp quái! Khóa đứng yên & nhảy (1.5s)..."
+                    hum:MoveTo(hrp.Position)
                     if tick() - (lastMonsterJump or 0) >= 1.5 then
                         hum.Jump = true
                         lastMonsterJump = tick()
                     end
+                    currentOrbitPoint = nil
+                    return
+                end
+
+                -- TRƯỜNG HỢP C: SẠCH QUÁI -> Đặt vòi nước & Farm mượt mà
+                if sproutZone and placedSprinklerZone ~= sproutZone then
+                    PlaceSmartSprinklers(sproutZone)
+                end
+
+                -- Nếu là đồng Ốc Sên (Stump Field): Đứng farm gọn ở giữa cánh đồng
+                if isStumpField or snailPos then
+                    local centerZonePos = SafeGround(sproutZone.Position)
+                    StatusLabel.Text = "> Đồng Ốc Sên! Đứng farm ở giữa cánh đồng..."
+                    hum.WalkSpeed = TARGET_WALKSPEED or 60
+                    if (hrp.Position - centerZonePos).Magnitude > 6 then
+                        hum:MoveTo(centerZonePos)
+                    else
+                        local beeToken = SafeBeeToken(sproutZone.Position, 16, snailPos)
+                        if beeToken then
+                            hum:MoveTo(SafeGround(beeToken.Position))
+                        else
+                            hum:MoveTo(centerZonePos)
+                        end
+                    end
+                    return
+                end
+
+                -- DI CHUYỂN FARM CÂY ĐẬU THẦN SIÊU MƯỢT (XOAY VÒNG LIÊN TỤC KHÔNG GIẬT)
+                hum.WalkSpeed = TARGET_WALKSPEED or 60
+                local bestBeeToken = SafeBeeToken(sproutPos, 48, nil)
+
+                if bestBeeToken and bestBeeToken.Parent then
+                    StatusLabel.Text = "> Gom Token Ong tăng tốc đào..."
+                    local tokenGroundPos = SafeGround(bestBeeToken.Position)
+                    if not currentOrbitPoint or (currentOrbitPoint - tokenGroundPos).Magnitude > 2.5 then
+                        currentOrbitPoint = tokenGroundPos
+                    end
+                    hum:MoveTo(currentOrbitPoint)
                 else
-                    local beeToken = SafeBeeToken(nil, 70, snailPos)
+                    StatusLabel.Text = "> Đang xoay vòng đào Đậu Thần mượt..."
+                    local flatDist = currentOrbitPoint and (Vector3.new(hrp.Position.X, 0, hrp.Position.Z) - Vector3.new(currentOrbitPoint.X, 0, currentOrbitPoint.Z)).Magnitude or 999
+
+                    if not currentOrbitPoint or flatDist <= 4.0 or (tick() - lastOrbitSwitch >= 1.4) then
+                        local offsetFromSprout = Vector3.new(hrp.Position.X - sproutPos.X, 0, hrp.Position.Z - sproutPos.Z)
+                        local currentAngle = (offsetFromSprout.Magnitude > 1)
+                            and math.atan2(offsetFromSprout.Z, offsetFromSprout.X)
+                            or (orbitAngle or 0)
+
+                        orbitAngle = currentAngle + math.rad(55)
+                        local orbitRadius = 11.5
+                        local nextWaypoint = Vector3.new(
+                            sproutPos.X + math.cos(orbitAngle) * orbitRadius,
+                            sproutPos.Y,
+                            sproutPos.Z + math.sin(orbitAngle) * orbitRadius
+                        )
+
+                        if sproutZone and not IsInsideZone(nextWaypoint, sproutZone) then
+                            nextWaypoint = sproutPos:Lerp(sproutZone.Position, 0.35)
+                        end
+
+                        currentOrbitPoint = SafeGround(nextWaypoint)
+                        lastOrbitSwitch = tick()
+                    end
+
+                    hum:MoveTo(currentOrbitPoint)
+                end
+
+            elseif hum and hrp then
+                -- Khi chưa có Đậu Thần nhưng nhân vật đang đứng trên cánh đồng
+                local currentZone = SafeZoneAt(hrp.Position)
+                local normalMonster, snailPos, mondoChickPos = GetFieldThreatInfo(currentZone)
+
+                if mondoChickPos and currentZone then
+                    StatusLabel.Text = "> Gặp Mondo Chick! Né tránh xa không đụng..."
+                    local awayVec = Vector3.new(hrp.Position.X - mondoChickPos.X, 0, hrp.Position.Z - mondoChickPos.Z)
+                    if awayVec.Magnitude < 1 then awayVec = Vector3.new(1, 0, 0) end
+                    local safeFarPos = SafeGround(mondoChickPos + awayVec.Unit * 40)
+                    if (hrp.Position - safeFarPos).Magnitude > 5 then
+                        hum:MoveTo(safeFarPos)
+                    end
+                elseif normalMonster and currentZone then
+                    StatusLabel.Text = "> Gặp quái! Khóa đứng yên & nhảy (1.5s)..."
+                    hum:MoveTo(hrp.Position)
+                    if tick() - (lastMonsterJump or 0) >= 1.5 then
+                        hum.Jump = true
+                        lastMonsterJump = tick()
+                    end
+                elseif (snailPos or (currentZone and currentZone.Name == "Stump Field")) and currentZone then
+                    local centerPos = SafeGround(currentZone.Position)
+                    if (hrp.Position - centerPos).Magnitude > 6 then
+                        hum:MoveTo(centerPos)
+                    end
+                else
+                    local beeToken = SafeBeeToken(nil, 70, nil)
                     if beeToken then
                         hum.WalkSpeed = TARGET_WALKSPEED or 60
                         hum:MoveTo(SafeGround(beeToken.Position))
