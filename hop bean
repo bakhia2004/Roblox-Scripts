@@ -375,28 +375,34 @@ local function ProtectAndParentGui(guiInstance)
 end
 
 local TokenPriorityMap = {
-    ["2319943273"] = {name = "Star Treat", priority = 1},
-    ["3030569073"] = {name = "Star Jelly", priority = 1},
-    ["4483236276"] = {name = "Diamond Egg", priority = 1},
-    ["1471850942"] = {name = "Gold Egg", priority = 1},
-    ["1471850819"] = {name = "Silver Egg", priority = 1},
-    ["3835877932"] = {name = "Tropical Drink", priority = 1},
-    ["4519523935"] = {name = "Purple Potion", priority = 1},
-    ["4519549299"] = {name = "Super Smoothie", priority = 1},
-    ["2529092020"] = {name = "Magic Bean", priority = 1},
-    ["1674871631"] = {name = "Ticket", priority = 2},
-    ["2504978518"] = {name = "Glue", priority = 2},
-    ["2495936060"] = {name = "Red Extract", priority = 2},
-    ["2495935291"] = {name = "Blue Extract", priority = 2},
-    ["2542899798"] = {name = "Oil", priority = 2},
-    ["2545746569"] = {name = "Enzymes", priority = 2},
-    ["2584584968"] = {name = "Glitter", priority = 2},
-    ["1952682401"] = {name = "Stinger", priority = 2},
-    ["2306224708"] = {name = "Moon Charm", priority = 2},
-    ["2863468407"] = {name = "Field Dice", priority = 2},
-    ["1838129169"] = {name = "Gumdrops", priority = 2},
-    ["2028574353"] = {name = "Micro-Converter", priority = 2},
-    ["5144657109"] = {name = "Cloud Vial", priority = 2},
+    -- HẠNG 1: CỰC PHẨM SIÊU XỊN (ƯU TIÊN SỐ 1 TUYỆT ĐỐI)
+    ["2319943273"] = {name = "[VIP] Star Treat", priority = 1},
+    ["3030569073"] = {name = "[VIP] Star Jelly", priority = 1},
+    ["4483236276"] = {name = "[VIP] Diamond Egg", priority = 1},
+    ["4483267595"] = {name = "[VIP] Mythic Egg", priority = 1},
+    ["1471850942"] = {name = "[VIP] Gold Egg", priority = 1},
+    ["1471850819"] = {name = "[VIP] Silver Egg", priority = 1},
+    ["2529092020"] = {name = "[VIP] Magic Bean", priority = 1},
+    ["4519549299"] = {name = "[VIP] Super Smoothie", priority = 1},
+    ["4519523935"] = {name = "[VIP] Purple Potion", priority = 1},
+    ["3835877932"] = {name = "[VIP] Tropical Drink", priority = 1},
+    ["2306224708"] = {name = "[VIP] Moon Charm", priority = 1},
+
+    -- HẠNG 2: ĐỒ HIẾM & NGUYÊN LIỆU QUÝ
+    ["1674871631"] = {name = "[HIẾM] Ticket", priority = 2},
+    ["1952682401"] = {name = "[HIẾM] Stinger", priority = 2},
+    ["2584584968"] = {name = "[HIẾM] Glitter", priority = 2},
+    ["2504978518"] = {name = "[HIẾM] Glue", priority = 2},
+    ["2495936060"] = {name = "[HIẾM] Red Extract", priority = 2},
+    ["2495935291"] = {name = "[HIẾM] Blue Extract", priority = 2},
+    ["2542899798"] = {name = "[HIẾM] Oil", priority = 2},
+    ["2545746569"] = {name = "[HIẾM] Enzymes", priority = 2},
+    ["5144657109"] = {name = "[HIẾM] Cloud Vial", priority = 2},
+    ["2863468407"] = {name = "[HIẾM] Field Dice", priority = 2},
+    ["2028574353"] = {name = "[HIẾM] Micro-Converter", priority = 2},
+    ["1838129169"] = {name = "[HIẾM] Gumdrops", priority = 2},
+
+    -- HẠNG 3: ĐỒ TRUNG BÌNH
     ["1471882621"] = {name = "Royal Jelly", priority = 3},
     ["2314215206"] = {name = "Neonberry", priority = 3},
     ["2314214749"] = {name = "Bitterberry", priority = 3},
@@ -405,7 +411,9 @@ local TokenPriorityMap = {
     ["1472135773"] = {name = "Blueberry", priority = 3},
     ["1472135114"] = {name = "Sunflower Seed", priority = 3},
     ["1471850677"] = {name = "Treat", priority = 3},
-    ["1471849394"] = {name = "Honey Token", priority = 4}
+
+    -- HẠNG 4: ĐỒ DỎM (VÉT SAU CÙNG KHI ĐÃ SẠCH ĐỒ XỊN)
+    ["1471849394"] = {name = "[DỎM] Honey Token", priority = 4}
 }
 
 local VerifiedSproutTokens = setmetatable({}, {__mode = "k"})
@@ -859,89 +867,71 @@ local function HasClaimedHive()
     return (hc ~= nil and hc.Value ~= nil)
 end
 
--- ƯU TIÊN SỐ 1: TỰ ĐỘNG NHẬN TỔ ONG (CLAIM HIVE) NGAY LẬP TỨC & CHỐNG XUNG ĐỘT LUỒNG
+-- ƯU TIÊN SỐ 1: NHẬN TỔ ONG CHUẨN BSS (CFrameValue)
 local function ClaimHiveIfNeeded()
     if HasClaimedHive() then
         isClaimingHive = false
         if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = false end
         return true
     end
-
-    if isClaimingHive then
-        -- Chờ luồng đang nhận tổ hoàn tất thay vì gọi chồng chéo
-        local waitTimeout = tick() + 5
-        while isClaimingHive and tick() < waitTimeout do
-            task.wait(0.1)
-        end
-        return HasClaimedHive()
-    end
+    if isClaimingHive then return false end
 
     isClaimingHive = true
     if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = true end
 
-    local hives = Workspace:FindFirstChild("Honeycombs")
-    if hives then
-        -- Sắp xếp tổ gần nhân vật nhất để nhận nhanh nhất
-        local hiveList = {}
+    pcall(function()
+        local hives = Workspace:FindFirstChild("Honeycombs")
         local char = LocalPlayer.Character
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        for _, hive in ipairs(hives:GetChildren()) do
-            local owner = hive:FindFirstChild("Owner")
-            local spawnPos = hive:FindFirstChild("SpawnPos")
-            if owner and owner.Value == nil and spawnPos then
-                local dist = hrp and (spawnPos.Position - hrp.Position).Magnitude or 9999
-                table.insert(hiveList, { hive = hive, spawnPos = spawnPos, dist = dist })
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+        if hives and hrp then
+            local hiveList = {}
+            for _, hive in ipairs(hives:GetChildren()) do
+                local owner = hive:FindFirstChild("Owner")
+                local sp = hive:FindFirstChild("SpawnPos")
+                local pos = sp and (sp:IsA("CFrameValue") and sp.Value.Position or (sp:IsA("BasePart") and sp.Position)) or nil
+                if owner and owner.Value == nil and pos then
+                    table.insert(hiveList, { hive = hive, pos = pos, dist = (pos - hrp.Position).Magnitude })
+                end
             end
-        end
-        table.sort(hiveList, function(a, b) return a.dist < b.dist end)
+            table.sort(hiveList, function(a, b) return a.dist < b.dist end)
 
-        for _, item in ipairs(hiveList) do
-            if HasClaimedHive() then break end
-            local hive = item.hive
-            local owner = hive:FindFirstChild("Owner")
-            local spawnPos = item.spawnPos
-            char = LocalPlayer.Character
-            hrp = char and char:FindFirstChild("HumanoidRootPart")
+            for _, item in ipairs(hiveList) do
+                if HasClaimedHive() then break end
+                local hive, pos = item.hive, item.pos
+                local owner = hive:FindFirstChild("Owner")
 
-            if owner and owner.Value == nil and spawnPos and hrp then
-                if StatusLabel then
-                    StatusLabel.Text = "> Ưu tiên: Đang nhận tổ ong trống..."
-                end
-                -- Xóa vận tốc cũ trước khi dịch chuyển tới trước tổ để tránh bị văng
-                hrp.AssemblyLinearVelocity = Vector3.zero
-                hrp.AssemblyAngularVelocity = Vector3.zero
-                hrp.CFrame = spawnPos.CFrame + Vector3.new(0, 3, 0)
-                task.wait(0.25)
+                if owner and owner.Value == nil then
+                    if StatusLabel then StatusLabel.Text = "> Ưu tiên: Đang chạy lại nhận tổ ong..." end
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    hrp.CFrame = CFrame.new(pos + Vector3.new(0, 2.5, 0)) * hrp.CFrame.Rotation
+                    if hum then hum:MoveTo(pos) end
+                    task.wait(0.2)
 
-                local events = ReplicatedStorage:FindFirstChild("Events")
-                local claimEvent = events and events:FindFirstChild("ClaimHive")
-                local hiveIdObj = hive:FindFirstChild("HiveID")
-                if claimEvent and hiveIdObj then
-                    pcall(function()
-                        claimEvent:FireServer(hiveIdObj.Value)
-                    end)
-                end
+                    local events = ReplicatedStorage:FindFirstChild("Events")
+                    local claimEvent = events and events:FindFirstChild("ClaimHive")
+                    local hiveIdObj = hive:FindFirstChild("HiveID")
+                    local hId = (hiveIdObj and hiveIdObj.Value) or tonumber(string.match(hive.Name, "%d+"))
+                    if claimEvent and hId then pcall(function() claimEvent:FireServer(hId) end) end
 
-                -- Chờ tối đa 1.2s để server xác nhận đã nhận tổ thành công
-                local confirmDeadline = tick() + 1.2
-                while tick() < confirmDeadline do
+                    local confirmDeadline = tick() + 1.5
+                    while tick() < confirmDeadline do
+                        if HasClaimedHive() then break end
+                        task.wait(0.1)
+                    end
                     if HasClaimedHive() then break end
-                    task.wait(0.1)
-                end
-
-                if HasClaimedHive() then
-                    break
                 end
             end
         end
-    end
+    end)
 
     isClaimingHive = false
     if _G.__BAS_State then _G.__BAS_State.IsClaimingHive = false end
     return HasClaimedHive()
 end
 
--- CHỈ LẤY TOKEN ĐẬU THẦN NẰM TRONG CÁNH ĐỒNG ĐANG CÓ / VỪA NỔ ĐẬU (BỎ QUA ĐỒ LẠC TRÊN MAP)
+-- LỌC TOKEN ĐẬU THẦN: ƯU TIÊN SỐ 1 ĐỒ XỊN [VIP]/[HIẾM] -> VÉT ĐỒ DỎM SAU
 local function GetOnlySproutTokens()
     local list = {}
     local char = LocalPlayer.Character
@@ -954,13 +944,9 @@ local function GetOnlySproutTokens()
         if info and not CollectedTokens[token] and token.Parent and token.Transparency < 0.75 then
             local tokenField = GetFieldZoneAt(token.Position)
             if tokenField then
-                -- Kiểm tra kép: cánh đồng này phải đang có Đậu Thần hoặc vừa nổ Đậu Thần
                 local fieldHasSprout = false
                 for _, spInfo in pairs(TrackedSprouts) do
-                    if spInfo.zone == tokenField then
-                        fieldHasSprout = true
-                        break
-                    end
+                    if spInfo.zone == tokenField then fieldHasSprout = true break end
                 end
                 if not fieldHasSprout then
                     for _, burst in ipairs(RecentSproutBursts) do
@@ -974,7 +960,7 @@ local function GetOnlySproutTokens()
                 if fieldHasSprout then
                     table.insert(list, {
                         obj = token,
-                        priority = info.priority,
+                        priority = info.priority or 5,
                         name = info.name,
                         dist = (token.Position - hrp.Position).Magnitude
                     })
@@ -1008,34 +994,101 @@ local function IsBagFull()
     return pollen >= capacity
 end
 
+local lastMemCleanTime = tick()
+
 local function ConvertHoneyAtHive()
     if isConvertingHoney or isClaimingHive then return end
     isConvertingHoney = true
+    isFlying = false
+    isDashingTokens = false
 
-    -- Đảm bảo đã có tổ trước khi về chuyển mật
-    if not HasClaimedHive() then
-        ClaimHiveIfNeeded()
+    pcall(function()
+        if not HasClaimedHive() then
+            ClaimHiveIfNeeded()
+        end
+
+        local hive = LocalPlayer:FindFirstChild("Honeycomb") and LocalPlayer.Honeycomb.Value
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+        if hive and hive:FindFirstChild("SpawnPos") and hrp then
+            local sp = hive.SpawnPos
+            local hivePos = sp:IsA("CFrameValue") and sp.Value.Position or (sp:IsA("BasePart") and sp.Position)
+            if hivePos then
+                local standPos = hivePos + Vector3.new(0, 2.5, 0)
+                local dist = (hrp.Position - standPos).Magnitude
+
+                -- 1. Bay mượt về tổ (không dịch chuyển tức thời)
+                if dist > 4 then
+                    if StatusLabel then StatusLabel.Text = "> Đầy balo! Đang bay về tổ chuyển mật..." end
+                    local tw = TweenService:Create(
+                        hrp,
+                        TweenInfo.new(math.clamp(dist / (FLY_SPEED or 82), 0.15, 6), Enum.EasingStyle.Linear),
+                        { CFrame = CFrame.new(standPos) * hrp.CFrame.Rotation }
+                    )
+                    tw:Play()
+                    local tEnd = tick() + 6.5
+                    while tw.PlaybackState == Enum.PlaybackState.Playing and tick() < tEnd do
+                        if not autoFarmSproutEnabled or isHoppingNow then break end
+                        hrp.AssemblyLinearVelocity = Vector3.zero
+                        task.wait(0.05)
+                    end
+                    pcall(function() tw:Cancel() end)
+                end
+
+                -- 2. Đứng gọn tại bệ tổ & kích hoạt chuyển mật
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                if hum then hum:MoveTo(hivePos) end
+                task.wait(0.35)
+
+                local events = ReplicatedStorage:FindFirstChild("Events")
+                if events and events:FindFirstChild("PlayerHiveCommand") then
+                    pcall(function() events.PlayerHiveCommand:FireServer("ToggleHoneyMaking") end)
+                end
+
+                -- 3. Đứng yên chuyển mật cho tới khi balo về 0% (pollen <= 0)
+                local timeout = tick() + 35
+                while tick() < timeout and autoFarmSproutEnabled and not isHoppingNow do
+                    local curPollen = GetPollenStats()
+                    if curPollen <= 0 then break end
+                    if StatusLabel then
+                        StatusLabel.Text = string.format("> Đang chuyển mật (còn %d)...", math.floor(curPollen))
+                    end
+                    if (hrp.Position - standPos).Magnitude > 6 then
+                        if hum then hum:MoveTo(hivePos) end
+                    end
+                    task.wait(0.3)
+                end
+
+                -- 4. Đã về 0% balo -> Đứng đợi thêm đúng 3 giây rồi mới bay lên lại đào
+                if autoFarmSproutEnabled and not isHoppingNow then
+                    if StatusLabel then StatusLabel.Text = "> Đã xong 0%! Đợi 3s rồi bay lên đào..." end
+                    task.wait(3.0)
+                end
+            end
+        end
+    end)
+
+    if tick() - lastMemCleanTime > 600 then
+        lastMemCleanTime = tick()
+        table.clear(RecentSproutBursts)
+        if cachedSproutTokens then table.clear(cachedSproutTokens) end
+        collectgarbage("collect")
     end
 
-    local hive = LocalPlayer:FindFirstChild("Honeycomb") and LocalPlayer.Honeycomb.Value
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if hive and hive:FindFirstChild("SpawnPos") and hrp then
-        StatusLabel.Text = "> Đầy balo! Về tổ chuyển mật..."
-        hrp.CFrame = hive.SpawnPos.CFrame + Vector3.new(0, 3, 0)
-        task.wait(0.5)
-        local events = ReplicatedStorage:FindFirstChild("Events")
-        if events and events:FindFirstChild("PlayerHiveCommand") then
-            pcall(function() events.PlayerHiveCommand:FireServer("ToggleHoneyMaking") end)
-        end
-        local timeout = tick() + 25
-        while IsBagFull() and tick() < timeout and autoFarmSproutEnabled and not isHoppingNow and not isClaimingHive do
-            task.wait(0.5)
-        end
-        task.wait(1.0)
-    end
     isConvertingHoney = false
 end
+
+-- Chống Roblox kick 20 phút AFK khi treo máy xuyên đêm
+local antiAfkConn = LocalPlayer.Idled:Connect(function()
+    pcall(function()
+        local vu = game:GetService("VirtualUser")
+        vu:CaptureController()
+        vu:ClickButton2(Vector2.new())
+    end)
+end)
+if _G.__BAS_Connections then table.insert(_G.__BAS_Connections, antiAfkConn) end
 
 -- Bật xuyên vật cản an toàn khi đang bay, lướt token hoặc đi nhận tổ
 RunService.Stepped:Connect(function()
@@ -1593,6 +1646,91 @@ end
 
 HasClaimedHive = CheckHaveHive
 ClaimHiveIfNeeded = GoClaimHiveFirst
+
+local placedSprinklerZone = nil
+
+local function GetEquippedSprinklerInfo()
+    local sprinklerName = ""
+    local searchTargets = { LocalPlayer, LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }
+    for _, container in ipairs(searchTargets) do
+        if container then
+            for _, obj in ipairs(container:GetDescendants()) do
+                local n = string.lower(obj.Name)
+                if obj:IsA("StringValue") and (n:find("sprinkler") or n:find("saturator")) then
+                    sprinklerName = string.lower(obj.Value)
+                    break
+                elseif (obj:IsA("Tool") or obj:IsA("Model")) and (n:find("sprinkler") or n:find("saturator")) then
+                    sprinklerName = n
+                    break
+                end
+            end
+        end
+        if sprinklerName ~= "" then break end
+    end
+
+    if sprinklerName:find("saturator") then
+        return "Supreme Saturator", 1
+    elseif sprinklerName:find("diamond") then
+        return "Diamond Sprinkler", 4
+    elseif sprinklerName:find("golden") or sprinklerName:find("gold") then
+        return "Golden Sprinkler", 3
+    elseif sprinklerName:find("silver") then
+        return "Silver Sprinkler", 2
+    elseif sprinklerName:find("basic") then
+        return "Basic Sprinkler", 1
+    end
+    return "Sprinkler", 1
+end
+
+local function PlaceSmartSprinklers(zone)
+    if not zone or placedSprinklerZone == zone then return end
+    placedSprinklerZone = zone
+
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hum or not hrp then return end
+
+    local spName, count = GetEquippedSprinklerInfo()
+    local center = SafeGround(zone.Position)
+    local points = {}
+
+    if count <= 1 then
+        table.insert(points, center)
+    else
+        local half = 7.5
+        local squareOffsets = {
+            Vector3.new(-half, 0, -half),
+            Vector3.new(half, 0, -half),
+            Vector3.new(half, 0, half),
+            Vector3.new(-half, 0, half)
+        }
+        for i = 1, math.min(count, 4) do
+            table.insert(points, SafeGround(zone.Position + squareOffsets[i]))
+        end
+    end
+
+    local ev = ReplicatedStorage:FindFirstChild("Events")
+    local actEvent = ev and ev:FindFirstChild("PlayerActivesCommand")
+
+    for i, pt in ipairs(points) do
+        if not autoFarmSproutEnabled or isHoppingNow then break end
+        StatusLabel.Text = string.format("> Đặt %s (%d/%d)...", spName, i, #points)
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.CFrame = CFrame.new(pt) * hrp.CFrame.Rotation
+        task.wait(0.12)
+
+        hum.Jump = true
+        task.wait(0.18)
+
+        if actEvent then
+            pcall(function()
+                actEvent:FireServer({ Name = "Sprinkler Builder" })
+            end)
+        end
+        task.wait(0.35)
+    end
+end
 task.spawn(function()
     local scriptSession = _G.__BAS_LOAD_TIME
     local currentOrbitPoint = nil
@@ -1649,6 +1787,10 @@ task.spawn(function()
                     if type(FlyTo) == "function" then FlyTo(dest, FLY_SPEED) else hrp.CFrame = CFrame.new(dest) end
                     currentOrbitPoint = nil
                 else
+                    if sproutZone and placedSprinklerZone ~= sproutZone then
+                        PlaceSmartSprinklers(sproutZone)
+                    end
+
                     local normalMonster, snailPos = SafeThreatInfo(sproutZone)
                     if normalMonster and sproutZone then
                         local fieldCenter = SafeGround(sproutZone.Position)
