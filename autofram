@@ -1,0 +1,3689 @@
+--[[
+	BSS Ultimate  (Bee Swarm Simulator automation suite)
+	------------------------------------------------------------------
+	Single-file script. Every game interface used here was read from the
+	live client (ReplicatedStorage.Events.ClientCall wrappers, ClientStatCache,
+	Quests, EggTypes, BlenderRecipes, Collectors.LocalCollect).
+	Progress/config/accounts live in the executor workspace folder "BSS_Ultimate".
+	Toggle the window with RightControl (configurable in Settings).
+]]
+
+-- ============================================================
+-- 0. Re-run guard: unload any previous instance cleanly first
+-- ============================================================
+local genv = (getgenv and getgenv()) or _G
+if genv.BSSU and genv.BSSU.Unload then pcall(genv.BSSU.Unload) end
+
+-- Wait until the game and our character data exist before touching anything
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+-- cloneref hides service references from simple detection; fall back to raw service
+local function svc(name)
+	local s = game:GetService(name)
+	return (cloneref and cloneref(s)) or s
+end
+
+local Players          = svc("Players")
+local RS               = svc("ReplicatedStorage")
+local RunService       = svc("RunService")
+local UIS              = svc("UserInputService")
+local TweenService     = svc("TweenService")
+local HttpService      = svc("HttpService")
+local TeleportService  = svc("TeleportService")
+local GuiService       = svc("GuiService")
+local PathfindingService = svc("PathfindingService")
+local Lighting         = svc("Lighting")
+local CoreGui          = svc("CoreGui")
+local VirtualUser      = svc("VirtualUser")
+
+local lp = Players.LocalPlayer
+lp:WaitForChild("CoreStats", 30) -- Honey/Pollen/Capacity values (verified on this build)
+
+-- Executor HTTP function (different executors expose different names)
+local httpRequest = (syn and syn.request) or request or http_request or (http and http.request)
+
+local VERSION = "1.0.0"
+
+-- ============================================================
+-- 1. Files: folder layout inside the executor workspace
+-- ============================================================
+local ROOT        = "BSS_Ultimate"
+local CONFIG_PATH = ROOT .. "/config.json"
+local ACC_DIR     = ROOT .. "/accounts"
+local SCRIPT_PATH = ROOT .. "/script.lua"
+
+-- Create a folder only if the executor supports it and it doesn't exist
+local function ensureFolder(path)
+	if makefolder and isfolder and not isfolder(path) then pcall(makefolder, path) end
+end
+ensureFolder(ROOT)
+ensureFolder(ACC_DIR)
+
+-- ============================================================
+-- 2. Maid: tracks connections/instances/threads for one-shot cleanup
+-- ============================================================
+local Maid = {}
+Maid.__index = Maid
+function Maid.new() return setmetatable({ tasks = {} }, Maid) end
+-- Register something to be cleaned up later; returns it for inline use
+function Maid:Give(t) table.insert(self.tasks, t) return t end
+-- Clean everything in reverse order of registration
+function Maid:Clean()
+	for i = #self.tasks, 1, -1 do
+		local t = self.tasks[i]
+		self.tasks[i] = nil
+		local ty = typeof(t)
+		if ty == "RBXScriptConnection" then t:Disconnect()
+		elseif ty == "Instance" then pcall(function() t:Destroy() end)
+		elseif ty == "function" then pcall(t)
+		elseif ty == "thread" then pcall(task.cancel, t) end
+	end
+end
+local maid = Maid.new()
+
+-- ============================================================
+-- 3. Config: defaults, load/save as JSON, change listeners
+-- ============================================================
+local Defaults = {
+	-- Auto Farm
+	AutoFarm = false, FarmField = "Sunflower Field", FieldLock = true, FieldWhitelist = {}, FarmPattern = "Zigzag",
+	AutoConvert = true, ConvertAt = 95, ConvertTimeout = 300, PlaceSprinkler = true, SprinklerCount = 1,
+	SwingTool = true, CollectTokensInField = true, TokenRadius = 60, AutoClaimHive = true,
+	-- Movement
+	TravelMode = "Tween", TravelSpeed = 90, TokenWalkSpeed = 0, FarmNoclip = true, WalkStuckReset = true, CruiseHeight = 35, WalkSpeed = 0,
+	-- Auto Quest
+	AutoQuest = false, QuestComplete = true, QuestGive = true, QuestPools = true, QuestGuidedFarm = true, QuestNPCsOff = {}, QuestAbsentNPCs = false,
+	-- Auto Collect
+	AutoDispensers = false, Dispensers = {
+		["Honey Dispenser"] = true, ["Treat Dispenser"] = true, ["Blueberry Dispenser"] = true,
+		["Strawberry Dispenser"] = true, ["Coconut Dispenser"] = true, ["Glue Dispenser"] = true,
+		["Free Ant Pass Dispenser"] = true, ["Free Royal Jelly Dispenser"] = true,
+		["Free Robo Pass Dispenser"] = true, ["Wealth Clock"] = true,
+		["Blue Field Booster"] = true, ["Red Field Booster"] = true, ["Field Booster"] = true,
+	},
+	CollectSprouts = true,
+	-- Tokens: checked rare tokens are grabbed first; "Only checked" skips everything else
+	TokenOnly = false, TokenAbility = true,
+	TokenPick = {
+		Mythic = true, GiftedMythic = true, Diamond = true, GiftedDiamond = true, Gold = true, StarJelly = true,
+		StarTreat = true, Ticket = true, MagicBean = true, Glitter = true, MoonCharm = true, CloudVial = true,
+		SpiritPetal = true, NightBell = true, LoadedDice = true, SmoothDice = true, SuperSmoothie = true,
+		PurplePotion = true, TropicalDrink = true, Turpentine = true,
+	},
+	-- Auto Mob & Boss
+	AutoMobs = false, MobTypes = { Ladybug = true, ["Rhino Beetle"] = true, Spider = true },
+	MobTimeout = 60, BossTimeout = 600, MobDodge = true, MobRetreatHP = 40, MobCooldowns = {},
+	MobTweenFallback = true, -- Walk mode: Tween to a mob/boss the walk planner has no route to (Coconut Crab)
+	CrabTokenDive = false, -- experimental: from the Coconut Crab pad, drop down for tokens only when it is safe
+	-- Auto Item
+	AutoItems = false, ItemsOn = {}, ItemEvery = 600, ItemKeep = 0,
+	ItemWaitBuff = true, -- items that give a timed boost are used again only when that boost has run out
+	FieldBoostCombo = true, -- Glitter + Field Dice both ticked: alternate them to stack the field boost to x4
+	AutoBlender = false, BlenderRecipe = "RedExtract", BlenderCount = 1,
+	-- Auto craft & equip (target = a shop item name, "" = none)
+	AutoCraft = false, CraftTarget = "", CraftEquip = true, CraftWaitAll = false, CraftBuyTickets = false,
+	CraftShopBuy = true, -- buy missing ingredients (eggs, Royal Jelly, Stingers...) from the shops
+	CraftUseQueue = false, CraftQueue = {}, -- craft route: item names in the order the user numbered them
+	-- Smart Farm
+	SmartFarm = false, SmartExploreSec = 90, SmartReexploreMin = 60,
+	-- Webhook
+	WebhookURL = "", WebhookPing = "", WebhookQuests = true, WebhookBoss = true, WebhookDisconnect = true, WebhookReportMin = 30,
+	-- Multi account / misc
+	MultiAccount = true, AntiAFK = true,
+	-- Performance
+	PerfFps = 0, PerfNo3D = false, PerfNoParticles = false, PerfLowQuality = false,
+	-- UI
+	UIKey = "RightControl", Language = "English",
+}
+
+-- Deep copy so Defaults is never mutated
+local function deepCopy(t)
+	if type(t) ~= "table" then return t end
+	local c = {}
+	for k, v in pairs(t) do c[k] = deepCopy(v) end
+	return c
+end
+
+local Config = deepCopy(Defaults)
+
+-- Load saved config; a saved key replaces the default only if its type matches
+local function loadConfig()
+	if not (isfile and readfile and isfile(CONFIG_PATH)) then return end
+	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CONFIG_PATH)) end)
+	if not ok or type(data) ~= "table" then return end
+	for k, v in pairs(data) do
+		if Defaults[k] ~= nil and type(v) == type(Defaults[k]) then Config[k] = v end
+	end
+end
+loadConfig()
+-- Only two movement modes exist now; map any older saved value to Tween
+if Config.TravelMode ~= "Tween" and Config.TravelMode ~= "Walk" then Config.TravelMode = "Tween" end
+
+-- Debounced save: many changes in a short burst = one disk write
+local saveQueued = false
+local function saveConfig()
+	if saveQueued or not writefile then return end
+	saveQueued = true
+	task.delay(1, function()
+		saveQueued = false
+		pcall(function() writefile(CONFIG_PATH, HttpService:JSONEncode(Config)) end)
+	end)
+end
+
+-- Per-key change listeners (UI refreshers + feature side effects)
+local listeners = {}
+local function onChange(key, fn)
+	listeners[key] = listeners[key] or {}
+	table.insert(listeners[key], fn)
+end
+local function setConfig(key, value)
+	Config[key] = value
+	saveConfig()
+	for _, fn in ipairs(listeners[key] or {}) do task.spawn(pcall, fn, value) end
+end
+
+-- ============================================================
+-- 4. Runtime state
+-- ============================================================
+local S = {
+	running = true,
+	activity = "Idle",
+	swinging = false,               -- true while the tool-swing thread should fire ToolCollect
+	log = {},
+	session = { start = os.clock(), honey = 0, pollen = 0, tokens = 0, quests = 0, kills = 0, converts = 0, toys = 0, items = 0 },
+	honeyBins = {},                 -- honey gained per minute, last 30 minutes (sparkline)
+	binHoney = 0,
+	fieldStats = {},                -- [field] = {secs, pollen, last}
+	spawnerBackoff = {},            -- [spawner] = os.clock() until which we skip it
+	toyBackoff = {},                -- [toy] = os.clock() until which we skip it
+	questBackoff = {},              -- [quest or pool] = os.clock() until which we skip it
+	fieldBackoff = {},              -- [field] = os.clock() until which it's treated as unreachable
+	tokenBlacklist = setmetatable({}, { __mode = "k" }), -- tokens we failed to pick up (owned by others)
+	tokenTouched = setmetatable({}, { __mode = "k" }),   -- [token] = os.clock() when we stepped on it (it fades out afterwards)
+	itemLast = {},                  -- [itemKey] = os.clock() last used
+	texMap = {},                    -- decal texture id -> item key (built from EggTypes)
+	lastQuestTick = 0, lastBlender = 0, lastHop = os.clock(),
+	sprinklerField = nil, patternIdx = 0, currentField = nil,
+	bossAnnounced = {},
+	perfDisabled = {},              -- particle instances we disabled (restored on toggle off)
+}
+
+-- ============================================================
+-- 5. Game modules (all required with pcall; missing ones gate their feature)
+-- ============================================================
+local function req(inst)
+	if not inst then return nil end
+	local ok, m = pcall(require, inst)
+	return ok and m or nil
+end
+local G = {
+	Events      = req(RS:FindFirstChild("Events")),
+	CSC         = req(RS:FindFirstChild("ClientStatCache")),
+	Quests      = req(RS:FindFirstChild("Quests")),
+	OsTime      = req(RS:FindFirstChild("OsTime")),
+	EggTypes    = req(RS:FindFirstChild("EggTypes")),
+	Blender     = req(RS:FindFirstChild("BlenderRecipes")),
+	StatReqs    = req(RS:FindFirstChild("StatReqs")),
+	IP          = req(RS:FindFirstChild("ItemPackages")), -- shop packages: GetCost / PlayerHas / Equip
+	Actives     = req(RS:FindFirstChild("PlayerActives")),
+	Buffs       = req(RS:FindFirstChild("Buffs")), -- buff data: Dur (seconds), OverriddenBy
+	MonsterTypes = req(RS:FindFirstChild("MonsterTypes")), -- monster data: Stats.RespawnCooldown / AttackRadius, Timeout
+	LocalCollect = RS:FindFirstChild("Collectors") and req(RS.Collectors:FindFirstChild("LocalCollect")),
+}
+
+-- Game clock (server-synced). Used for monster/toy/quest-pool timers.
+local function now()
+	-- Same value as the game's OsTime module (measured diff 0.000 s), but calling that module
+	-- drops the calling thread's permission to edit our GUI, so it is never called.
+	local ok, t = pcall(function() return workspace:GetServerTimeNow() end)
+	return (ok and type(t) == "number") and t or os.time()
+end
+-- Live stats table (same table the game UI reads)
+local function stats()
+	if not G.CSC then return nil end
+	local ok, st = pcall(function() return G.CSC:Get() end)
+	return ok and st or nil
+end
+-- Read a ValueBase child safely (some names collide with ModuleScripts on this build)
+local function val(parent, name)
+	local c = parent and parent:FindFirstChild(name)
+	if c and c:IsA("ValueBase") then return c.Value end
+	return nil
+end
+
+-- ============================================================
+-- 6. Logging, notifications, activity (UI hooks are filled in later)
+-- ============================================================
+local UI = {}
+local lastLogMsg, lastLogAt = nil, 0
+local function log(kind, msg)
+	-- Same message again within 10s: drop it (keeps the log readable if something repeats)
+	if msg == lastLogMsg and os.clock() - lastLogAt < 10 then return end
+	lastLogMsg, lastLogAt = msg, os.clock()
+	local line = os.date("%H:%M:%S") .. " [" .. kind:upper() .. "] " .. tostring(msg)
+	table.insert(S.log, line)
+	if #S.log > 300 then table.remove(S.log, 1) end
+	if UI.AppendLog then pcall(UI.AppendLog, line, kind) end
+	if (kind == "err" or kind == "warn") and UI.Notify then pcall(UI.Notify, tostring(msg), kind) end
+end
+local function setActivity(text)
+	if S.activity ~= text then S.activity = text if UI.SetStatus then pcall(UI.SetStatus, text) end end
+end
+
+-- Fire a game remote through the game's own Events.ClientCall wrapper
+local function fire(name, ...)
+	if not G.Events then log("err", "Events module unavailable") return nil end
+	local ok, res = pcall(G.Events.ClientCall, name, ...)
+	if not ok then log("err", "Remote " .. name .. " failed: " .. tostring(res)) return nil end
+	return res
+end
+
+-- ============================================================
+-- 7. Webhook (queued so Discord rate limits are respected)
+-- ============================================================
+local whQueue = {}
+local function webhook(title, desc, color)
+	if Config.WebhookURL == "" or not httpRequest then return end
+	table.insert(whQueue, { title = title, desc = desc, color = color or 16759328 })
+end
+maid:Give(task.spawn(function()
+	while S.running do
+		local item = table.remove(whQueue, 1)
+		if item and Config.WebhookURL ~= "" then
+			local body = {
+				content = (Config.WebhookPing ~= "" and Config.WebhookPing) or nil,
+				embeds = { {
+					title = item.title, description = item.desc, color = item.color,
+					footer = { text = lp.Name .. " • BSS Ultimate " .. VERSION },
+					timestamp = DateTime.now():ToIsoDate(),
+				} },
+			}
+			local ok, err = pcall(httpRequest, { Url = Config.WebhookURL, Method = "POST",
+				Headers = { ["Content-Type"] = "application/json" }, Body = HttpService:JSONEncode(body) })
+			if not ok then log("warn", "Webhook failed: " .. tostring(err)) end
+		end
+		task.wait(2)
+	end
+end))
+
+-- ============================================================
+-- 8. Number/time formatting helpers (pure)
+-- ============================================================
+local function fmtNum(n)
+	n = tonumber(n) or 0
+	local a = math.abs(n)
+	if a >= 1e12 then return string.format("%.2fT", n / 1e12) end
+	if a >= 1e9 then return string.format("%.2fB", n / 1e9) end
+	if a >= 1e6 then return string.format("%.2fM", n / 1e6) end
+	if a >= 1e3 then return string.format("%.1fK", n / 1e3) end
+	return tostring(math.floor(n))
+end
+local function fmtTime(s)
+	s = math.max(0, math.floor(s or 0))
+	local h, m, sec = math.floor(s / 3600), math.floor(s % 3600 / 60), s % 60
+	if h > 0 then return string.format("%d:%02d:%02d", h, m, sec) end
+	return string.format("%d:%02d", m, sec)
+end
+
+-- ============================================================
+-- 9. Character helpers + movement
+-- ============================================================
+local function hrp() local c = lp.Character return c and c:FindFirstChild("HumanoidRootPart") end
+local function hum() local c = lp.Character return c and c:FindFirstChildOfClass("Humanoid") end
+local function alive() local h = hum() return h ~= nil and h.Health > 0 and hrp() ~= nil end
+local function pollen() return lp.CoreStats.Pollen.Value end
+local function capacity() return lp.CoreStats.Capacity.Value end
+local function honey() return lp.CoreStats.Honey.Value end
+local function bagFull() return capacity() > 0 and pollen() >= capacity() * (Config.ConvertAt / 100) end
+
+-- Noclip while flying so terrain/props can't snag the character
+local noclip = false
+local noclipSaved = {} -- parts we turned off, restored when noclip ends
+local function restoreCollisions()
+	for p in pairs(noclipSaved) do if p.Parent then p.CanCollide = true end end
+	noclipSaved = {}
+end
+maid:Give(RunService.Stepped:Connect(function()
+	local c = lp.Character
+	if not c then return end
+	if noclip then
+		for _, p in ipairs(c:GetDescendants()) do
+			if p:IsA("BasePart") and p.CanCollide then noclipSaved[p] = true p.CanCollide = false end
+		end
+	elseif next(noclipSaved) then
+		-- Measured: with UpperTorso/LowerTorso non-collidable the Humanoid can't walk at all
+		restoreCollisions()
+	end
+end))
+
+-- Move the root part toward a point at `speed` studs/sec, one Heartbeat at a time.
+-- Returns false if cancelled, the character died, or the leg timed out.
+local function flyLeg(target, speed, cancel)
+	local root = hrp()
+	if not root then return false end
+	local deadline = os.clock() + (root.Position - target).Magnitude / speed * 2 + 5
+	-- Stall detection: a gate/invisible wall stops progress; fail after 1.5s without 2 studs of progress
+	local bestD, bestT = (root.Position - target).Magnitude, os.clock()
+	while true do
+		if not S.running or (cancel and cancel()) or os.clock() > deadline then return false end
+		local cur = hrp() and (hrp().Position - target).Magnitude or bestD
+		if cur < bestD - 2 then bestD, bestT = cur, os.clock() elseif os.clock() - bestT > 1.5 then return false end
+		root = hrp()
+		if not root then return false end
+		local dt = RunService.Heartbeat:Wait()
+		local delta = target - root.Position
+		local d = delta.Magnitude
+		local rot = root.CFrame - root.CFrame.Position
+		if d < 1.5 then
+			root.CFrame = CFrame.new(target) * rot
+			root.AssemblyLinearVelocity = Vector3.zero
+			return true
+		end
+		root.CFrame = CFrame.new(root.Position + delta.Unit * math.min(d, speed * dt)) * rot
+		root.AssemblyLinearVelocity = Vector3.zero
+	end
+end
+
+-- One TweenService leg: root CFrame tweened linearly at `speed` studs/sec.
+-- Velocity is held at zero while tweening so gravity doesn't drag the character.
+-- Returns false if cancelled, the character died, or it didn't arrive.
+local function tweenLeg(target, speed, cancel)
+	local root = hrp()
+	if not root then return false end
+	local dist = (root.Position - target).Magnitude
+	if dist < 1 then return true end
+	local rot = root.CFrame - root.CFrame.Position
+	local tween = TweenService:Create(root, TweenInfo.new(dist / speed, Enum.EasingStyle.Linear), { CFrame = CFrame.new(target) * rot })
+	local hold = RunService.Heartbeat:Connect(function()
+		local r = hrp()
+		if r then r.AssemblyLinearVelocity = Vector3.zero end
+	end)
+	local done = false
+	local doneConn = tween.Completed:Connect(function(state) done = (state == Enum.PlaybackState.Completed) end)
+	tween:Play()
+	local t0, limit = os.clock(), dist / speed + 5
+	-- Poll every frame (not every 0.05s) so chained hops start with no idle gap
+	while tween.PlaybackState == Enum.PlaybackState.Playing or tween.PlaybackState == Enum.PlaybackState.Begin do
+		if not S.running or (cancel and cancel()) or not alive() or os.clock() - t0 > limit then tween:Cancel() break end
+		RunService.Heartbeat:Wait()
+	end
+	hold:Disconnect()
+	doneConn:Disconnect()
+	local r = hrp()
+	if r then r.AssemblyLinearVelocity = Vector3.zero end
+	return done and r ~= nil and (r.Position - target).Magnitude < 6
+end
+
+-- Walk with PathfindingService (slow but natural); returns false if no path
+local function walkPath(target, cancel)
+	local h, root = hum(), hrp()
+	if not (h and root) then return false end
+	local path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true, WaypointSpacing = 6 })
+	local ok = pcall(function() path:ComputeAsync(root.Position, target) end)
+	if not ok or path.Status ~= Enum.PathStatus.Success then return false end
+	for _, wp in ipairs(path:GetWaypoints()) do
+		if not S.running or (cancel and cancel()) or not alive() then return false end
+		if wp.Action == Enum.PathWaypointAction.Jump then h.Jump = true end
+		h:MoveTo(wp.Position)
+		local t0 = os.clock()
+		while ((hrp().Position - wp.Position) * Vector3.new(1, 0, 1)).Magnitude > 3 and os.clock() - t0 < 3 do task.wait(0.05) end
+	end
+	return true
+end
+
+-- ---------- Walk navigation (realistic walking across the map) ----------
+-- Measured: PathfindingService only finds paths up to ~100 studs on this map and needs
+-- ~100 ms per query, so long routes are planned with our own A* instead. A grid step is
+-- walkable when raycasts show solid ground every 4 studs, no rise above jump height and
+-- nothing solid at body height in between (RespectCanCollide, so decorations don't block).
+local NAV = { STEP = 16, SAMPLE = 4, CLIMB = 2.4, JUMP = 6, DROP = 250, WEIGHT = 1.3, MAX_POPS = 8000 }
+local navRay = RaycastParams.new()
+navRay.FilterType = Enum.RaycastFilterType.Exclude
+navRay.RespectCanCollide = true
+navRay.CollisionGroup = "Players" -- same collision rules as the character (flowers, bees, ghosts don't block)
+local function navFilter()
+	navRay.FilterDescendantsInstances = { lp.Character, workspace:FindFirstChild("Bees"), workspace.Collectibles,
+		workspace:FindFirstChild("Particles"), workspace.Monsters, workspace:FindFirstChild("Gadgets") }
+end
+-- Top solid surface under (x,z), searching downward from fromY
+local function groundBelow(x, z, fromY)
+	local hit = workspace:Raycast(Vector3.new(x, fromY, z), Vector3.new(0, -(NAV.DROP + 12), 0), navRay)
+	return hit and hit.Position or nil
+end
+-- Can a Humanoid walk from ground point a to ground point b?  -> ok, needsJump, endGround
+local function segWalkable(a, b)
+	local flat = Vector3.new(b.X - a.X, 0, b.Z - a.Z)
+	local n = math.max(1, math.ceil(flat.Magnitude / NAV.SAMPLE))
+	local prev, jump = a, false
+	for i = 1, n do
+		local q = a + flat * (i / n)
+		local g = groundBelow(q.X, q.Z, prev.Y + NAV.JUMP + 1)
+		if not g then return false end
+		local dy = g.Y - prev.Y
+		if dy > NAV.JUMP or dy < -NAV.DROP then return false end
+		if dy > NAV.CLIMB then jump = true end
+		-- Body clearance: a level ray 3 studs above the higher of the two samples. (A ray along
+		-- the slope clipped ramps and wedges and made every hill look like a wall - measured.)
+		-- Obstacles between the samples at three heights above the higher sample.
+		-- Measured jump height of this character is ~15 studs, so anything that only
+		-- blocks the low/mid rays (fences, field rims) is jumped; a hit at 12 studs is a wall.
+		local top = math.max(prev.Y, g.Y)
+		local function blocked(h)
+			local from = Vector3.new(prev.X, top + h, prev.Z)
+			return workspace:Raycast(from, Vector3.new(g.X, top + h, g.Z) - from, navRay) ~= nil
+		end
+		if blocked(12) then return false end
+		if blocked(1.5) or blocked(5) then
+			if blocked(9) then return false end
+			jump = true
+		end
+		prev = g
+	end
+	return true, jump, prev
+end
+-- Tiny binary heap keyed on .f
+local function heapPush(h, n)
+	table.insert(h, n)
+	local i = #h
+	while i > 1 do
+		local p = i // 2
+		if h[p].f <= h[i].f then break end
+		h[p], h[i] = h[i], h[p]
+		i = p
+	end
+end
+local function heapPop(h)
+	local top = h[1]
+	local last = table.remove(h)
+	if #h > 0 then
+		h[1] = last
+		local i = 1
+		while true do
+			local l, r, m = i * 2, i * 2 + 1, i
+			if h[l] and h[l].f < h[m].f then m = l end
+			if h[r] and h[r].f < h[m].f then m = r end
+			if m == i then break end
+			h[m], h[i] = h[i], h[m]
+			i = m
+		end
+	end
+	return top
+end
+local function navKey(p) return math.floor(p.X / NAV.STEP + 0.5) .. "," .. math.floor(p.Z / NAV.STEP + 0.5) .. "," .. math.floor(p.Y / 5 + 0.5) end
+-- Weighted A* over ground points NAV.STEP apart. Returns a list of ground points or nil.
+local function navPlan(startG, goalG)
+	navFilter()
+	local t0 = os.clock()
+	local open, closed = {}, {}
+	heapPush(open, { pos = startG, g = 0, f = (goalG - startG).Magnitude * NAV.WEIGHT })
+	local pops = 0
+	while #open > 0 and pops < NAV.MAX_POPS and S.running do
+		local cur = heapPop(open)
+		local key = navKey(cur.pos)
+		if not closed[key] then
+			closed[key] = true
+			pops += 1
+			local flatToGoal = ((goalG - cur.pos) * Vector3.new(1, 0, 1)).Magnitude
+			if flatToGoal <= NAV.STEP * 1.6 then
+				local ok, jump = segWalkable(cur.pos, goalG)
+				if ok then
+					local route = { { pos = goalG, jump = jump } }
+					local n = cur
+					while n do table.insert(route, 1, { pos = n.pos, jump = n.jump }) n = n.parent end
+					S.navDebug = string.format("plan ok: %d nodes, %d pops, %.2fs", #route, pops, os.clock() - t0)
+					return route
+				end
+			end
+			for dx = -1, 1 do
+				for dz = -1, 1 do
+					if dx ~= 0 or dz ~= 0 then
+						local nx, nz = cur.pos.X + dx * NAV.STEP, cur.pos.Z + dz * NAV.STEP
+						local g0 = groundBelow(nx, nz, cur.pos.Y + NAV.JUMP + 1)
+						if g0 and not closed[navKey(g0)] then
+							local ok, jump, g = segWalkable(cur.pos, g0)
+							if ok then
+								local ng = cur.g + (g - cur.pos).Magnitude + (jump and 4 or 0)
+								heapPush(open, { pos = g, g = ng, f = ng + (goalG - g).Magnitude * NAV.WEIGHT, parent = cur, jump = jump })
+							end
+						end
+					end
+				end
+			end
+			if pops % 150 == 0 then RunService.Heartbeat:Wait() end -- keep the client responsive
+		end
+	end
+	S.navDebug = string.format("plan failed: %d pops, %.2fs", pops, os.clock() - t0)
+	-- Search ran out of ground to explore after only a few cells: we're boxed in
+	-- (the main map is several thousand cells, so this can't trigger there).
+	S.navEnclosed = (#open == 0 and pops < 1500)
+	return nil
+end
+-- Drop zig-zag nodes: jump straight to the farthest node still walkable in a line
+local function navSmooth(route)
+	local out, i = { route[1] }, 1
+	while i < #route do
+		local j = math.min(#route, i + 10)
+		while j > i + 1 do
+			local ok, jump = segWalkable(route[i].pos, route[j].pos)
+			if ok then route[j].jump = route[j].jump or jump break end
+			j -= 1
+		end
+		table.insert(out, route[j])
+		i = j
+	end
+	return out
+end
+-- Walk the route node by node. Jumps when the next node is higher than a step.
+local function navFollow(route, cancel)
+	local h = hum()
+	for i = 2, #route do
+		local node = route[i]
+		local target = node.pos + Vector3.new(0, 3, 0)
+		local t0, best, bestT = os.clock(), math.huge, os.clock()
+		while true do
+			if not S.running or not alive() or (cancel and cancel()) then return false end
+			local r = hrp()
+			local flat = ((target - r.Position) * Vector3.new(1, 0, 1)).Magnitude
+			if flat < 2.5 then break end
+			h:MoveTo(target)
+			if node.jump and flat < 8 and target.Y - (r.Position.Y - 3) > NAV.CLIMB then h.Jump = true end
+			if flat < best - 0.5 then best, bestT = flat, os.clock() end
+			-- jump-flagged legs: hop as soon as progress stalls (fence / rim in the way)
+			if os.clock() - bestT > (node.jump and 0.35 or 1.2) then h.Jump = true end
+			if os.clock() - bestT > 3 then
+				S.navDebug = string.format("follow stuck on node %d/%d at %s", i, #route, tostring(r.Position))
+				return false
+			end
+			RunService.Heartbeat:Wait()
+		end
+	end
+	return true
+end
+
+-- Main travel. Two modes, used everywhere (between places AND inside fields):
+--   Tween: straight line with noclip = shortest path, through objects
+--   Walk : PathfindingService walk; if no path exists, falls back to a straight tween so it never gets stuck
+local function travelTo(target, cancel)
+	local root = hrp()
+	if not root then return false end
+	-- A field picked by the user while we're on the way cancels this trip at once
+	local tripStart, userCancel = os.clock(), cancel
+	S.travelCancelled = false
+	cancel = function()
+		if (S.interruptAt or 0) > tripStart then S.travelCancelled = true return true end
+		return userCancel ~= nil and userCancel() or false
+	end
+	local start = root.Position
+	-- Very far targets (sky zones ~25k studs up): place the character directly.
+	-- Fixed distance now that the Route tab (which had the slider) is gone.
+	local FAR_HOP_DIST = 1500
+	if (target - start).Magnitude > FAR_HOP_DIST then
+		root.CFrame = CFrame.new(target) * (root.CFrame - root.CFrame.Position)
+		root.AssemblyLinearVelocity = Vector3.zero
+		task.wait(0.5)
+		return (hrp() ~= nil) and (hrp().Position - target).Magnitude < 25
+	end
+	if Config.TravelMode == "Walk" then
+		noclip = false
+		S.navEnclosed = false
+		local h = hum()
+		-- Stage 1: plan with the raycast A*, walk it, re-plan from where we are if a leg gets stuck
+		for attempt = 1, 3 do
+			local r = hrp()
+			if not (h and r) or not S.running or (cancel and cancel()) then break end
+			if (r.Position - target).Magnitude < 8 then return true end
+			navFilter()
+			local startG = groundBelow(r.Position.X, r.Position.Z, r.Position.Y) or (r.Position - Vector3.new(0, 3, 0))
+			local goalG = groundBelow(target.X, target.Z, target.Y + 4) or (target - Vector3.new(0, 3, 0))
+			local route = navPlan(startG, goalG)
+			if not route then break end
+			if navFollow(navSmooth(route), cancel) then
+				r = hrp()
+				if r and (r.Position - target).Magnitude < 10 then return true end
+			end
+		end
+		local r = hrp()
+		if r and (r.Position - target).Magnitude < 8 then return true end
+		-- No tween in Walk mode.		local r = hrp()
+		if r and (r.Position - target).Magnitude < 8 then return true end
+		-- No tween in Walk mode. Keep walking straight at the target (physical, no noclip),
+		-- jumping and side-stepping whenever progress stops for 1s.
+		local fl = ((target - r.Position) * Vector3.new(1, 0, 1)).Magnitude
+		if fl > 60 and S.navEnclosed and Config.WalkStuckReset and h then
+			-- Boxed in with no way out on foot: reset like a player would, respawn at the hive
+			log("warn", "Walk: boxed in (" .. (S.navDebug or "?") .. "), resetting character")
+			S.justReset = os.clock()
+			h.Health = 0
+			local t1 = os.clock()
+			repeat task.wait(0.5) until (alive() and hum() ~= h) or os.clock() - t1 > 15
+			task.wait(1)
+			return false -- caller retries next round from the hive
+		end
+		if fl > 60 then
+			log("warn", "Walk: no walkable route to the target (" .. (S.navDebug or "?") .. ")")
+			return false
+		end
+		local deadline2 = os.clock() + fl / math.max(h and h.WalkSpeed or 16, 16) * 3 + 15
+		local bestD, bestT, side, lastIssue = math.huge, os.clock(), 1, 0
+		while h and S.running and alive() and not (cancel and cancel()) and os.clock() < deadline2 do
+			local rr = hrp()
+			local flat = (target - rr.Position) * Vector3.new(1, 0, 1)
+			if flat.Magnitude < 6 and math.abs(target.Y - rr.Position.Y) < 8 then return true end
+			if flat.Magnitude < bestD - 1 then bestD, bestT = flat.Magnitude, os.clock() end
+			if os.clock() - bestT > 1 then
+				h.Jump = true
+				h:MoveTo(rr.Position + Vector3.new(-flat.Z, 0, flat.X).Unit * 12 * side)
+				side = -side
+				task.wait(0.6)
+				bestT, lastIssue = os.clock(), 0
+			elseif os.clock() - lastIssue > 1 then
+				h:MoveTo(target) -- MoveTo expires after 8s, so keep re-issuing
+				lastIssue = os.clock()
+			end
+			RunService.Heartbeat:Wait()
+		end
+		r = hrp()
+		if r and (r.Position - target).Magnitude < 8 then return true end
+		log("warn", "Walk: couldn't reach the target on foot")
+		return false
+	end
+	local h = hum()
+	if h then h:MoveTo(root.Position) end -- cancel any pending walk so the Humanoid doesn't fight the tween
+	noclip = true
+	local ok = tweenLeg(target, Config.TravelSpeed, cancel)
+	noclip = (Config.FarmNoclip and Config.TravelMode == "Tween" and S.swinging) or false
+	return ok
+end
+
+-- Move inside a field (pattern points, sprinklers) with the selected mode.
+-- Tween keeps the current height (fields are flat); Walk uses Humanoid:MoveTo.
+local function walkInField(point, timeout)
+	if Config.TravelMode == "Tween" then
+		local r = hrp()
+		if r then tweenLeg(Vector3.new(point.X, r.Position.Y, point.Z), Config.TravelSpeed) end
+		return
+	end
+	local h = hum()
+	if not h then return end
+	h:MoveTo(point)
+	local t0 = os.clock()
+	while alive() and os.clock() - t0 < (timeout or 2.5) do
+		if ((hrp().Position - point) * Vector3.new(1, 0, 1)).Magnitude < 4 then break end
+		RunService.Heartbeat:Wait()
+	end
+end
+
+-- Apply custom WalkSpeed (0 = leave game value); original restored on unload
+local origWalkSpeed
+local speedHookHum, speedHook
+local function applyWalkSpeed()
+	local h = hum()
+	if not h then return end
+	if Config.WalkSpeed > 0 then
+		origWalkSpeed = origWalkSpeed or h.WalkSpeed
+		if h.WalkSpeed ~= Config.WalkSpeed then h.WalkSpeed = Config.WalkSpeed end
+		-- The game's movement buffs rewrite WalkSpeed constantly (seen 38 <-> 46),
+		-- so re-apply ours whenever it changes. Token chasing may raise it further.
+		if speedHookHum ~= h then
+			if speedHook then speedHook:Disconnect() end
+			speedHookHum = h
+			speedHook = h:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+				local want = Config.WalkSpeed
+				if S.chasingTokens and Config.TokenWalkSpeed > 0 then want = Config.TokenWalkSpeed end
+				if S.running and want > 0 and h.WalkSpeed ~= want then h.WalkSpeed = want end
+			end)
+			maid:Give(speedHook)
+		end
+	else
+		if speedHook then speedHook:Disconnect() speedHook, speedHookHum = nil, nil end
+		if origWalkSpeed then h.WalkSpeed = origWalkSpeed origWalkSpeed = nil end
+	end
+end
+
+-- ============================================================
+-- 10. Fields
+-- ============================================================
+local function getField(name) return workspace.FlowerZones:FindFirstChild(name) end
+-- Real farm fields of this map in the game's own order (FlowerZones.ID: Sunflower=1, Dandelion=2 ...).
+-- Verified every zone matches its flowers (FP<ID>-x-y) within 1-4 studs. Ant Field (challenge
+-- arena) and the Hive Hub / brick fields (far off-map) are left out.
+local function fieldNames()
+	local t = {}
+	for _, z in ipairs(workspace.FlowerZones:GetChildren()) do
+		if z.Name ~= "Ant Field" and math.abs(z.Position.X) < 5000 and math.abs(z.Position.Z) < 5000 then table.insert(t, z) end
+	end
+	table.sort(t, function(a, b) return (val(a, "ID") or 99) < (val(b, "ID") or 99) end)
+	local names = {}
+	for _, z in ipairs(t) do table.insert(names, z.Name) end
+	return names
+end
+-- Field whitelist: empty = every field allowed
+local function fieldAllowed(name)
+	if (S.fieldBackoff[name] or 0) > os.clock() then return false end
+	if next(Config.FieldWhitelist) == nil then return true end
+	return Config.FieldWhitelist[name] == true
+end
+-- Point inside a field; fx/fz in [-1,1] relative to the field's half size
+local function fieldPoint(zone, fx, fz)
+	local half = zone.Size / 2
+	return (zone.CFrame * CFrame.new(fx * half.X * 0.85, 0, fz * half.Z * 0.85)).Position + Vector3.new(0, 3, 0)
+end
+-- Is a world position inside a field's footprint (with margin)?
+local function inField(zone, pos, margin)
+	local o = zone.CFrame:PointToObjectSpace(pos)
+	local half = zone.Size / 2
+	return math.abs(o.X) <= half.X + margin and math.abs(o.Z) <= half.Z + margin and math.abs(o.Y) < 30
+end
+-- Which field contains this position (nil if none)
+local function fieldAt(pos)
+	for _, z in ipairs(workspace.FlowerZones:GetChildren()) do
+		if z:IsA("BasePart") and inField(z, pos, 4) then return z end
+	end
+	return nil
+end
+
+-- Farm pattern waypoints, advanced one step per call (S.patternIdx persists)
+local function nextPatternPoint(zone)
+	S.patternIdx += 1
+	local i = S.patternIdx
+	if Config.FarmPattern == "Zigzag" then
+		local rows = { -0.9, -0.5, -0.1, 0.3, 0.7 }
+		local r = rows[(math.floor((i - 1) / 2) % #rows) + 1]
+		local side = (((i - 1) % 2) == 0) and -1 or 1
+		if math.floor((i - 1) / 2) % 2 == 1 then side = -side end
+		return fieldPoint(zone, side * 0.9, r)
+	elseif Config.FarmPattern == "Circle" then
+		local a = i * (math.pi / 6)
+		return fieldPoint(zone, math.cos(a) * 0.7, math.sin(a) * 0.7)
+	else -- Random
+		return fieldPoint(zone, math.random() * 2 - 1, math.random() * 2 - 1)
+	end
+end
+
+-- ============================================================
+-- 11. Tokens / collectibles
+-- ============================================================
+-- texture id -> EggTypes key (e.g. "Ticket"), read from the game's own item data
+local function buildTexMap()
+	if not (G.EggTypes and G.EggTypes.GetTypes) then return end
+	local ok, types = pcall(G.EggTypes.GetTypes)
+	if not ok or type(types) ~= "table" then return end
+	for key, d in pairs(types) do
+		if type(d) == "table" then
+			if d.Icon then S.texMap[d.Icon] = key end
+			if d.ProportionateIcon and not S.texMap[d.ProportionateIcon] then S.texMap[d.ProportionateIcon] = key end
+		end
+	end
+end
+buildTexMap()
+
+-- Name of a token part ("Other" = ability tokens / unmapped icons)
+local function tokenName(part)
+	local d = part:FindFirstChild("FrontDecal")
+	return (d and S.texMap[d.Texture]) or "Other"
+end
+-- Rare/important tokens offered as checkboxes (keys verified against this build's EggTypes icons)
+local RARE_TOKENS = {
+	"Mythic", "GiftedMythic", "Diamond", "GiftedDiamond", "Gold", "GiftedGold", "Silver",
+	"StarJelly", "StarTreat", "AtomicTreat", "Ticket", "MagicBean", "Glitter", "MoonCharm",
+	"CloudVial", "SpiritPetal", "NightBell", "Micro-Converter", "Stinger",
+	"LoadedDice", "SmoothDice", "FieldDice",
+	"SuperSmoothie", "PurplePotion", "TropicalDrink", "Turpentine",
+	"RedExtract", "BlueExtract", "Enzymes", "Oil", "Glue", "Gumdrops", "JellyBeans", "Coconut", "Snowflake",
+}
+-- Priority: 2 = checked (grabbed first), 1 = normal, -1 = skipped.
+-- "Other" = tokens without an item icon (ability / boost tokens, honey tokens).
+local function tokenPriority(name)
+	local picked = Config.TokenPick[name] or (name == "Other" and Config.TokenAbility)
+	if Config.TokenOnly then return picked and 2 or -1 end
+	return picked and 2 or 1
+end
+
+-- Hop onto tokens inside `zone` (or within radius of `center` if zone is nil)
+local function collectTokens(zone, center, maxTime)
+	local deadline = os.clock() + maxTime
+	local h0 = hum()
+	local prevSpeed = h0 and h0.WalkSpeed
+	S.chasingTokens = true
+	if h0 and Config.TokenWalkSpeed > 0 then h0.WalkSpeed = Config.TokenWalkSpeed end
+	local function restore()
+		S.chasingTokens = false
+		if h0 and prevSpeed and Config.TokenWalkSpeed > 0 and h0.Parent then h0.WalkSpeed = (Config.WalkSpeed > 0 and Config.WalkSpeed) or prevSpeed end
+	end
+	while S.running and alive() and os.clock() < deadline do
+		local root = hrp()
+		local best, bestScore
+		for _, c in ipairs(workspace.Collectibles:GetChildren()) do
+			if c:IsA("BasePart") and c.Transparency < 1 and not S.tokenBlacklist[c] and not S.tokenTouched[c] then
+				local d = (c.Position - root.Position).Magnitude
+				local inside = zone and inField(zone, c.Position, 6) or (center and (c.Position - center).Magnitude <= Config.TokenRadius)
+				if inside and d <= Config.TokenRadius then
+					local pr = tokenPriority(tokenName(c))
+					if pr >= 0 then
+						local score = pr * 1000 - d
+						if not bestScore or score > bestScore then best, bestScore = c, score end
+					end
+				end
+			end
+		end
+		if not best then restore() return end
+		-- Walk onto the token (Humanoid:MoveTo). As soon as we're on it (or it vanished)
+		-- we pick the next one, no fixed wait. Gives up on a token after 2s.
+		local h = hum()
+		if Config.TravelMode == "Tween" then
+			local r = hrp()
+			if r then tweenLeg(Vector3.new(best.Position.X, r.Position.Y, best.Position.Z), Config.TravelSpeed) end
+		elseif h then
+			h:MoveTo(best.Position)
+		end
+		local t0 = os.clock()
+		local touched = false
+		local fade0 = best.Transparency
+		local stillSince = nil
+		while best.Parent and best.Transparency < 1 and alive() and os.clock() - t0 < 2 do
+			-- Measured: the Humanoid settles ~3-4 studs from the token and the pickup already
+			-- happens there; a fade starting is also proof of pickup.
+			if ((hrp().Position - best.Position) * Vector3.new(1, 0, 1)).Magnitude < 4 or best.Transparency > fade0 + 0.01 then touched = true break end
+			-- Settled short of it (standing still for 0.2s): aim 3 studs past the token
+			local rr = hrp()
+			if h and rr and Config.TravelMode == "Walk" then
+				if rr.AssemblyLinearVelocity.Magnitude < 1 then
+					stillSince = stillSince or os.clock()
+					if os.clock() - stillSince > 0.2 then
+						local dir = (best.Position - rr.Position) * Vector3.new(1, 0, 1)
+						if dir.Magnitude > 0.1 then h:MoveTo(best.Position + dir.Unit * 3) end
+						stillSince = nil
+					end
+				else
+					stillSince = nil
+				end
+			end
+			RunService.Heartbeat:Wait()
+		end
+		local tok = best
+		if touched or tok.Parent == nil or tok.Transparency >= 1 then
+			-- Measured: a picked-up token fades out ~1-1.5s after touch. Move on right away and
+			-- check in the background; if it's still there unfaded after 2.5s it isn't ours.
+			S.tokenTouched[tok] = os.clock()
+			local startT = tok.Transparency
+			task.delay(2.5, function()
+				if tok.Parent and tok.Transparency <= startT then
+					S.tokenBlacklist[tok] = true
+				else
+					S.session.tokens += 1
+				end
+			end)
+		else
+			S.tokenBlacklist[tok] = true -- couldn't reach it in 2s
+		end
+	end
+	restore()
+end
+
+-- ============================================================
+-- 12. Tool swinging thread (verified: ClientCall("ToolCollect") raises pollen)
+-- ============================================================
+maid:Give(task.spawn(function()
+	while S.running do
+		local cd = 0.5
+		if S.swinging and Config.SwingTool and alive() then
+			local lc = G.LocalCollect
+			local ctype = lc and lc.GetCollectorType and lc.GetCollectorType()
+			if ctype ~= "None" then
+				fire("ToolCollect")
+				cd = (lc and lc.GetCollectorCooldown and lc.GetCollectorCooldown()) or 0.5
+			end
+		end
+		task.wait(math.max(0.1, cd))
+	end
+end))
+
+-- ============================================================
+-- 13. Hive: claim + convert
+-- ============================================================
+local function myHive()
+	local hc = lp:FindFirstChild("Honeycomb")
+	return hc and hc.Value or nil
+end
+-- Claim a free hive (game call: ClientCall("ClaimHive", HiveID))
+local function ensureHive()
+	if myHive() then return myHive() end
+	for _, h in ipairs(workspace.Honeycombs:GetChildren()) do
+		local owner, id = h:FindFirstChild("Owner"), h:FindFirstChild("HiveID")
+		if owner and owner.Value == nil and id then
+			fire("ClaimHive", id.Value)
+			task.wait(2)
+			if myHive() then log("ok", "Claimed " .. h.Name) return myHive() end
+		end
+	end
+	return nil
+end
+
+-- Go to the hive pad and convert until the bag is empty.
+-- Verified: Phase goes Idle -> ProducingHoney after ToggleHoneyMaking, and
+-- toggling while ProducingHoney STOPS it, so we only toggle from Idle.
+local function convert()
+	local hive = myHive() or (Config.AutoClaimHive and ensureHive())
+	if not hive then log("warn", "No hive claimed, can't convert") task.wait(3) return false end
+	local spawn = val(hive, "SpawnPos") or (lp:FindFirstChild("SpawnPos") and lp.SpawnPos.Value)
+	if not spawn then log("err", "Hive pad position not found") return false end
+	local pad = spawn.Position + Vector3.new(0, 3, 0)
+	S.swinging = false
+	setActivity("Converting at " .. hive.Name)
+	if not travelTo(pad) then return false end
+	local phase = hive:FindFirstChild("Phase")
+	local t0, lastToggle = os.clock(), 0
+	while S.running and os.clock() - t0 < Config.ConvertTimeout do
+		if pollen() <= 0 then break end
+		if not alive() then return false end
+		if (hrp().Position - pad).Magnitude > 12 then travelTo(pad) end
+		if phase and phase.Value == "Idle" and os.clock() - lastToggle > 3 then
+			fire("PlayerHiveCommand", "ToggleHoneyMaking")
+			lastToggle = os.clock()
+		end
+		task.wait(0.5)
+	end
+	task.wait(2) -- bees still carrying the last batch
+	S.session.converts += 1
+	S.sprinklerField = nil
+	return true
+end
+
+-- ============================================================
+-- 14. Quests
+-- ============================================================
+-- NPC filter: user skip-list, and (by default) only NPCs physically present in this server's map
+local function npcEnabled(npc)
+	if npc == nil or Config.QuestNPCsOff[npc] then return false end
+	if not Config.QuestAbsentNPCs and not workspace.NPCs:FindFirstChild(npc) then return false end
+	return true
+end
+
+-- Progress fractions for an active quest ({} on failure)
+local function questProgress(name, st)
+	local ok, prog = pcall(function() return G.Quests:Progress(name, st) end)
+	if not ok or type(prog) ~= "table" then return {} end
+	return prog
+end
+local function questDone(prog)
+	if #prog == 0 then return false end
+	for _, v in ipairs(prog) do if (v[1] or 0) < 1 then return false end end
+	return true
+end
+
+-- Every quest-pool name used by any quest definition
+local poolNames
+local function getPoolNames()
+	if poolNames then return poolNames end
+	poolNames = {}
+	local seen = {}
+	local ok, all = pcall(function() return G.Quests:GetAllQuests() end)
+	if ok and type(all) == "table" then
+		for _, def in pairs(all) do
+			if type(def) == "table" and def.Pool and not seen[def.Pool] then
+				seen[def.Pool] = true
+				table.insert(poolNames, { pool = def.Pool, npc = def.NPC })
+			end
+		end
+	end
+	return poolNames
+end
+
+-- Quest driver. Mirrors the NPC dialogue controller exactly:
+--   phase, state = NPCs.ResolveEventPhase(npcName); ev = NPCs.Get(npcName).Events[phase]
+--   Single Quest: Start -> GiveQuest(ev.Quest), Finish -> CompleteQuest(ev.Quest)
+--   Repeat Quest: Start -> GiveQuestFromPool(ev.QuestPool), Finish -> CompleteQuestFromPool(ev.QuestPool)
+-- Remote-only: verified the server accepts these away from the NPC.
+local NPCMod = req(RS:FindFirstChild("NPCs"))
+local function questNPCNames()
+	local names, seen = {}, {}
+	for _, n in ipairs(workspace.NPCs:GetChildren()) do seen[n.Name] = true table.insert(names, n.Name) end
+	if Config.QuestAbsentNPCs and G.Quests then
+		local ok, all = pcall(function() return G.Quests:GetAllQuests() end)
+		if ok then for _, d in pairs(all) do if type(d) == "table" and d.NPC and not seen[d.NPC] then seen[d.NPC] = true table.insert(names, d.NPC) end end end
+	end
+	return names
+end
+local function isActiveQuest(name)
+	local st = stats()
+	for _, q in ipairs(st and st.Quests and st.Quests.Active or {}) do if q.Name == name then return true end end
+	return false
+end
+local function activePoolQuest(pool)
+	local st = stats()
+	for _, q in ipairs(st and st.Quests and st.Quests.Active or {}) do
+		local d = G.Quests:Get(q.Name)
+		if d and d.Pool == pool then return q.Name end
+	end
+	return nil
+end
+local function questTick()
+	if not (NPCMod and G.Quests) then return end
+	for _, npc in ipairs(questNPCNames()) do
+		if not S.running or not Config.AutoQuest then return end
+		local key = "npc:" .. npc
+		if npcEnabled(npc) and (S.questBackoff[key] or 0) < os.clock() then
+			local okP, phase, state = pcall(NPCMod.ResolveEventPhase, npc)
+			local okG, data = pcall(NPCMod.Get, npc)
+			local ev = okP and okG and type(data) == "table" and data.Events and data.Events[phase]
+			if ev and (ev.Type == "Single Quest" or ev.Type == "Repeat Quest") then
+				local single = ev.Type == "Single Quest"
+				if state == "Finish" and Config.QuestComplete then
+					local qname = single and ev.Quest or activePoolQuest(ev.QuestPool)
+					if single then fire("CompleteQuest", ev.Quest) else fire("CompleteQuestFromPool", ev.QuestPool) end
+					task.wait(1.5)
+					if qname and not isActiveQuest(qname) then
+						S.session.quests += 1
+						log("ok", "Quest completed: " .. qname .. " (" .. npc .. ")")
+						if Config.WebhookQuests then webhook("✅ Quest completed", qname .. " (" .. npc .. ")", 5763719) end
+					else
+						S.questFails = S.questFails or {}
+						S.questFails[key] = (S.questFails[key] or 0) + 1
+						local wait = math.min(3600, 300 * 3 ^ (S.questFails[key] - 1)) -- 5m, 15m, 45m, 60m
+						S.questBackoff[key] = os.clock() + wait
+						log("info", npc .. ": server did not accept completion, retry in " .. math.floor(wait / 60) .. " min")
+					end
+				elseif state == "Start" then
+					if single and Config.QuestGive then
+						fire("GiveQuest", ev.Quest)
+						log("info", "Accepted quest: " .. tostring(ev.Quest) .. " (" .. npc .. ")")
+						S.questBackoff[key] = os.clock() + 10
+					elseif not single and Config.QuestPools then
+						fire("GiveQuestFromPool", ev.QuestPool)
+						log("info", "Accepted pool quest: " .. tostring(ev.QuestPool) .. " (" .. npc .. ")")
+						S.questBackoff[key] = os.clock() + 10
+					end
+					task.wait(0.5)
+				end
+			end
+		end
+	end
+end
+
+-- Incomplete tasks of active quests (for quest-guided farming/mobs/items/toys)
+local function openQuestTasksRaw()
+	local out = {}
+	local st = stats()
+	if not (st and G.Quests and st.Quests) then return out end
+	for _, a in ipairs(st.Quests.Active or {}) do
+		local def = G.Quests:Get(a.Name)
+		if def and npcEnabled(def.NPC) and type(def.Tasks) == "table" then
+			local prog = questProgress(a.Name, st)
+			for i, t in ipairs(def.Tasks) do
+				if prog[i] and (prog[i][1] or 0) < 1 then table.insert(out, t) end
+			end
+		end
+	end
+	return out
+end
+
+local questTaskCache, questTaskTime = {}, 0
+local function openQuestTasks()
+	if os.clock() - questTaskTime > 3 then questTaskCache, questTaskTime = openQuestTasksRaw(), os.clock() end
+	return questTaskCache
+end
+
+-- ============================================================
+-- 15. Smart Farm: measured pollen/sec per field
+-- ============================================================
+local function recordRate(field, secs, gained)
+	if secs <= 0 or gained < 0 then return end
+	local fs = S.fieldStats[field] or { secs = 0, pollen = 0, last = 0 }
+	-- Re-explore: decay old data so the choice adapts as the hive changes
+	if os.clock() - fs.last > Config.SmartReexploreMin * 60 and fs.secs > 0 then fs.secs, fs.pollen = 0, 0 end
+	fs.secs += secs
+	fs.pollen += gained
+	fs.last = os.clock()
+	S.fieldStats[field] = fs
+end
+local function fieldRate(field)
+	local fs = S.fieldStats[field]
+	return (fs and fs.secs > 0) and fs.pollen / fs.secs or 0
+end
+-- Fields that are not normal farm fields on this build: the Ant Challenge arena,
+-- and the Hive Hub / brick fields that sit far outside the main map.
+local function isFarmField(name)
+	if name == "Ant Field" then return false end
+	local z = getField(name)
+	return z ~= nil and math.abs(z.Position.X) < 5000 and math.abs(z.Position.Z) < 5000
+end
+local function smartField()
+	local best, bestRate
+	for _, name in ipairs(fieldNames()) do
+		if fieldAllowed(name) and isFarmField(name) then
+			local fs = S.fieldStats[name]
+			local stale = fs and (os.clock() - fs.last > Config.SmartReexploreMin * 60)
+			if not fs or fs.secs < Config.SmartExploreSec or stale then return name end -- explore first
+			local r = fieldRate(name)
+			if not bestRate or r > bestRate then best, bestRate = name, r end
+		end
+	end
+	return best
+end
+
+-- Best allowed field for a pollen color (uses FlowerZones Red/White/Blue fractions + measured rate)
+local function bestColorField(color)
+	local best, bestScore
+	for _, z in ipairs(workspace.FlowerZones:GetChildren()) do
+		if fieldAllowed(z.Name) and isFarmField(z.Name) then
+			local frac = val(z, color) or 0
+			local score = frac * (1 + fieldRate(z.Name) / 100)
+			if frac > 0 and (not bestScore or score > bestScore) then best, bestScore = z.Name, score end
+		end
+	end
+	return best
+end
+
+-- Field required by an open quest task, if any
+local function questField()
+	for _, t in ipairs(openQuestTasks()) do
+		if t.Type == "Collect Pollen" or t.Type == "Collect Goo" then
+			if t.Zone and getField(t.Zone) and fieldAllowed(t.Zone) then return t.Zone end
+			if t.Color then local f = bestColorField(t.Color) if f then return f end end
+		end
+	end
+	return nil
+end
+
+-- Field priority: sprout > quest > smart > selected
+local function chooseField()
+	if Config.FieldLock and getField(Config.FarmField) then return Config.FarmField, "selected" end
+	if Config.CollectSprouts then
+		local sprouts = workspace:FindFirstChild("Sprouts")
+		for _, s in ipairs(sprouts and sprouts:GetChildren() or {}) do
+			local pos = s:IsA("Model") and s:GetPivot().Position or (s:IsA("BasePart") and s.Position)
+			local z = pos and fieldAt(pos)
+			if z and fieldAllowed(z.Name) then return z.Name, "sprout" end
+		end
+	end
+	if Config.AutoQuest and Config.QuestGuidedFarm then
+		local q = questField()
+		if q then return q, "quest" end
+	end
+	if Config.SmartFarm then
+		local s = smartField()
+		if s then return s, "smart" end
+	end
+	if fieldAllowed(Config.FarmField) or (S.fieldBackoff[Config.FarmField] or 0) <= os.clock() then return Config.FarmField, "manual" end
+	return smartField() or Config.FarmField, "fallback"
+end
+
+-- ============================================================
+-- 16. Items (PlayerActivesCommand {Name = DisplayName}, the game's own call)
+-- ============================================================
+local usableItems -- list of {key, display, cooldown}
+local function getUsableItems()
+	if usableItems then return usableItems end
+	usableItems = {}
+	if not (G.EggTypes and G.Actives) then return usableItems end
+	local ok, types = pcall(G.EggTypes.GetTypes)
+	if not ok then return usableItems end
+	for key, d in pairs(types) do
+		if type(d) == "table" and d.Usable and d.DisplayName then
+			local okA, act = pcall(G.Actives.Get, d.DisplayName)
+			if okA and act then
+				local it = { key = key, display = d.DisplayName, cooldown = d.UseCooldown or 1 }
+				-- timed boost this item gives (EggTypes.Buff -> Buffs.Get(name).Dur), e.g. Red Extract = 600 s
+				if d.Buff and G.Buffs then
+					local okB, b = pcall(G.Buffs.Get, d.Buff)
+					if okB and type(b) == "table" and type(b.Dur) == "number" then
+						it.buff, it.buffDur, it.overriddenBy = d.Buff, b.Dur, b.OverriddenBy
+					end
+				end
+				table.insert(usableItems, it)
+			end
+		end
+	end
+	table.sort(usableItems, function(a, b) return a.display < b.display end)
+	return usableItems
+end
+
+-- Seconds left on the boost an item gave. The game stores the last use of each item in
+-- PlayerActiveTimes[DisplayName] (server clock, verified: updates right after use).
+local ITEM_REFRESH_MARGIN = 2 -- re-use this many seconds before the boost ends (stays seamless)
+local function buffLeft(name, dur, st)
+	local t = st and st.PlayerActiveTimes and st.PlayerActiveTimes[name]
+	if type(t) ~= "number" or type(dur) ~= "number" then return 0 end
+	return dur - (now() - t)
+end
+-- A stronger boost that replaces this one is running (Purple Potion / Super Smoothie over the extracts)
+local function overriddenNow(it, st)
+	for _, other in ipairs(it.overriddenBy or {}) do
+		local okB, b = pcall(G.Buffs.Get, other)
+		if okB and type(b) == "table" and buffLeft(other, b.Dur, st) > 0 then return true end
+	end
+	return false
+end
+
+local function useItem(it)
+	fire("PlayerActivesCommand", { Name = it.display })
+	S.itemLast[it.key] = os.clock()
+	S.session.items += 1
+	log("info", "Used " .. it.display)
+end
+
+-- Glitter + Field Dice combo is active (both ticked): those two are then used only by the combo thread
+local function comboOn()
+	return Config.AutoItems and Config.FieldBoostCombo and Config.ItemsOn.Glitter == true and Config.ItemsOn.FieldDice == true
+end
+
+-- Use enabled items + items an open "Use Items" quest asks for.
+-- boostOnly = only items with a player-wide timed boost (safe to use anywhere; the item thread
+-- below calls it every second so a boost is renewed right when it ends, even while travelling).
+local function useItems(boostOnly)
+	if S.itemsBusy then return end -- brain and item thread never use items at the same moment
+	local st = stats()
+	if not (st and st.Eggs) then return end
+	local questItems = {}
+	if Config.AutoQuest and Config.QuestGuidedFarm then
+		for _, t in ipairs(openQuestTasks()) do if t.Type == "Use Items" and t.Item then questItems[t.Item] = true end end
+	end
+	S.itemsBusy = true -- set after the quest lookup so an error there cannot leave it stuck
+	for _, it in ipairs(getUsableItems()) do
+		if boostOnly and not it.buff then continue end
+		if comboOn() and (it.key == "Glitter" or it.key == "FieldDice") then continue end -- the combo thread owns these
+		local wanted = (Config.AutoItems and Config.ItemsOn[it.key]) or questItems[it.key]
+		local count = st.Eggs[it.key] or 0
+		local every = questItems[it.key] and it.cooldown or math.max(it.cooldown, Config.ItemEvery)
+		local ready = os.clock() - (S.itemLast[it.key] or -1e9) >= every
+		-- boost items (not quest uses): wait until the boost has run out instead of a fixed timer
+		if not questItems[it.key] and Config.ItemWaitBuff and it.buff then
+			ready = buffLeft(it.display, it.buffDur, st) <= ITEM_REFRESH_MARGIN
+				and not overriddenNow(it, st)
+				and os.clock() - (S.itemLast[it.key] or -1e9) >= math.max(it.cooldown, 5) -- cache-lag guard
+		end
+		if wanted and count > Config.ItemKeep and ready then
+			pcall(useItem, it)
+			task.wait(0.5)
+		end
+	end
+	S.itemsBusy = false
+end
+
+-- Sprinkler (PlayerActives entry "Sprinkler Builder" exists on this build)
+local function placeSprinklers(zone)
+	local st = stats()
+	if not st or st.EquippedSprinkler == nil or st.EquippedSprinkler == "None" then return end
+	for i = 1, Config.SprinklerCount do
+		if Config.SprinklerCount > 1 then
+			local a = (i / Config.SprinklerCount) * math.pi * 2
+			walkInField(fieldPoint(zone, math.cos(a) * 0.4, math.sin(a) * 0.4), 4)
+		end
+		fire("PlayerActivesCommand", { Name = "Sprinkler Builder" })
+		task.wait(1.2)
+	end
+	log("info", "Placed sprinkler(s) in " .. zone.Name)
+end
+
+-- ============================================================
+-- 17a. Auto craft & equip
+--      Pick a shop item (mask, guard, tool...). The planner walks the whole recipe tree:
+--      what you have, what is missing, what the Blender can make, what a shop sells.
+--      The executor then makes / buys the missing parts in order and finally buys + equips the item.
+--      Everything here is remote-only (verified: Purchase, Equip and PlaceOrder work from anywhere),
+--      so it runs on its own thread and never moves the character.
+-- ============================================================
+-- Only these names leave the block below (used by the Blender tick and the GUI).
+-- Everything else stays inside it, which keeps the main chunk under Luau's 200-local limit.
+local Shop, sortTargets, itemName, blenderProgress, blenderClaim, craftBusy
+do
+local CRAFT_TARGET_CATS = { Accessory = true, Collector = true } -- equippable shop categories (masks, guards, bags, tools)
+local CRAFT_MAX_DEPTH = 12   -- recipe tree depth guard (the real trees are at most ~6 deep)
+local CRAFT_TICK = 5         -- seconds between planner / executor passes
+local CRAFT_MAX_BUYS = 25    -- shop purchases per pass (each purchase is one remote call)
+local CRAFT_BUY_GAP = 0.35   -- seconds between purchase calls
+local BLENDER_DONE_MARGIN = 5 -- seconds after the computed end before an order is claimed
+-- Ingredients never bought with Tickets when they go into this Blender recipe
+-- (Glue: Gumdrops come from the Blender or stock only, never the Gumdrop Dispenser)
+local NO_TICKET_BUY = { Glue = { Gumdrops = true } }
+
+-- Shop catalogue, read from the map: workspace.Shops.<Shop>.Items.<Item> has ItemCategory / ItemType / ItemAmount values
+Shop = { targets = {}, targetList = {}, offers = {} }
+local function scanShops()
+	Shop.targets, Shop.targetList, Shop.offers = {}, {}, {}
+	local root = workspace:FindFirstChild("Shops")
+	if not root then return end
+	for _, shop in ipairs(root:GetChildren()) do
+		local items = shop:FindFirstChild("Items")
+		if items then
+			for _, it in ipairs(items:GetChildren()) do
+				local cat, typ = val(it, "ItemCategory"), val(it, "ItemType")
+				if type(cat) == "string" and type(typ) == "string" then
+					if CRAFT_TARGET_CATS[cat] and not Shop.targets[typ] then
+						-- something you can equip: a possible target
+						Shop.targets[typ] = { Category = cat, Type = typ, shop = shop.Name }
+						table.insert(Shop.targetList, typ)
+					elseif cat == "Eggs" then
+						-- an ingredient sold in packs (Royal Jelly x1/x10/..., Diamond Egg x1 for tickets, ...)
+						local amt = val(it, "ItemAmount")
+						if type(amt) == "number" and amt > 0 then
+							local list = Shop.offers[typ] or {}
+							local dup = false
+							for _, o in ipairs(list) do if o.amount == amt then dup = true end end
+							if not dup then table.insert(list, { amount = amt, shop = shop.Name }) end
+							Shop.offers[typ] = list
+						end
+					end
+				end
+			end
+		end
+	end
+	for _, list in pairs(Shop.offers) do table.sort(list, function(a, b) return a.amount > b.amount end) end -- biggest pack first
+	table.sort(Shop.targetList)
+end
+pcall(scanShops)
+
+-- Game price of a package (honey + ingredients), always as an array of {Category, Type, Amount}
+local function packCost(pack, st)
+	if not G.IP then return nil end
+	local ok, cost = pcall(G.IP.GetCost, pack, st)
+	if not ok or type(cost) ~= "table" then return nil end
+	if cost[1] == nil then cost = { cost } end
+	return cost
+end
+-- Targets cheapest first: honey price of the item itself (from the game's GetCost), ties by name
+Shop.price = {}
+function sortTargets()
+	local st = stats()
+	if not st then return end
+	for _, name in ipairs(Shop.targetList) do
+		local t = Shop.targets[name]
+		local h = 0
+		for _, c in ipairs(packCost({ Category = t.Category, Type = t.Type }, st) or {}) do
+			if c.Category == "Honey" then h += c.Amount or 0 end
+		end
+		Shop.price[name] = h
+	end
+	table.sort(Shop.targetList, function(a, b)
+		local pa, pb = Shop.price[a] or 0, Shop.price[b] or 0
+		if pa ~= pb then return pa < pb end
+		return a < b
+	end)
+end
+pcall(sortTargets)
+-- Display name of an item key ("BlueExtract" -> "Blue Extract")
+function itemName(k)
+	local ok, d = pcall(function() return G.EggTypes.Get(k) end)
+	return (ok and type(d) == "table" and d.DisplayName) or tostring(k)
+end
+-- Blender recipe for an item if this player may use it. Second value = recipe exists but is locked (badges).
+local function blendRecipe(k, st)
+	if not G.Blender then return nil end
+	local ok, r = pcall(G.Blender.Get, k)
+	if not ok or type(r) ~= "table" or type(r.Ingredients) ~= "table" then return nil end
+	if type(r.Requirements) == "table" and #r.Requirements > 0 and G.StatReqs then
+		local okR, pass = pcall(G.StatReqs.Check, st, r.Requirements)
+		if okR and not pass then return nil, true end
+	end
+	return r
+end
+-- Current Blender order: what, how many, seconds left. Same clock as the game's BlenderGui:
+-- playtime now = PlaytimeAtLoad + OfflineProgressTime + (server time - LoadTime).
+function blenderProgress(st)
+	local bs = st and st.BlenderState
+	if type(bs) ~= "table" or not bs.Recipe then return nil end
+	local okR, r = pcall(G.Blender.Get, bs.Recipe)
+	local total = ((okR and type(r) == "table" and r.Time) or 0) * (bs.Count or 1)
+	local playNow = (st.PlaytimeAtLoad or st.PlayTime or 0) + (st.OfflineProgressTime or 0) + (now() - (st.LoadTime or now()))
+	local left = (bs.StartTime or playNow) + total - playNow
+	return { recipe = bs.Recipe, count = bs.Count or 1, left = left, done = left <= -BLENDER_DONE_MARGIN }
+end
+-- Claim a finished Blender order (the game GUI's "StopOrder" on a finished order collects it)
+function blenderClaim(bp)
+	local res = fire("BlenderCommand", "StopOrder")
+	if G.CSC then pcall(function() G.CSC:Set("BlenderState", nil) end) pcall(function() G.CSC:Update() end) end
+	log(res ~= nil and "ok" or "warn", "Blender: collected " .. tostring(bp.count) .. "x " .. tostring(bp.recipe))
+	return res
+end
+
+-- Planner (no side effects). Returns P:
+--   P.top      = the item's direct price: { {k, need, have} }
+--   P.steps    = ordered actions, ingredients first: {kind="blend", item, count} / {kind="buy", item, amount, packs, cost}
+--   P.missing  = raw materials nothing can make (berries, vials, ...) -> must be farmed/collected
+--   P.honeyNeed= honey for the item + every honey-priced pack in the plan
+local function planCraft(targetName, st)
+	local P = { target = targetName, top = {}, steps = {}, missing = {}, missingOrder = {}, lockedRecipe = {},
+		honeyNeed = 0, blendSecs = 0 }
+	local t = Shop.targets[targetName]
+	if not t then P.error = "Not sold in any shop" return P end
+	if not G.IP then P.error = "ItemPackages module unavailable" return P end
+	local pack = { Category = t.Category, Type = t.Type }
+	P.pack, P.shop = pack, t.shop
+	-- already owned / equipped?
+	local okH, owned = pcall(G.IP.PlayerHas, pack, st)
+	P.owned = okH and owned == true
+	if P.owned then
+		local okE, eq = pcall(G.IP.PlayerHasEquipped, pack, st)
+		P.equipped = okE and eq == true
+		return P
+	end
+	-- purchase requirements (badges, quests...) and restricted items
+	local okC, can = pcall(G.IP.CanPurchase, pack, st)
+	if okC and can == false then P.locked = true end
+	local okQ, reqs = pcall(G.IP.PurchaseRequirements, pack, st)
+	if okQ and type(reqs) == "table" and next(reqs) ~= nil and G.StatReqs then
+		local ok2, pass = pcall(G.StatReqs.Check, st, reqs)
+		if ok2 and not pass then P.locked = true end
+	end
+
+	local eggs = st.Eggs or {}
+	local stock = {} -- virtual inventory: what is left after earlier parts of the plan took their share
+	local function have(k) if stock[k] == nil then stock[k] = eggs[k] or 0 end return stock[k] end
+	-- an order already in the Blender counts as stock (its ingredients were already used)
+	local bp = blenderProgress(st)
+	if bp then stock[bp.recipe] = have(bp.recipe) + bp.count P.blending = bp end
+	local function miss(k, n)
+		if not P.missing[k] then P.missing[k] = 0 table.insert(P.missingOrder, k) end
+		P.missing[k] += n
+	end
+	-- How a shop pack is paid: honeyOnly (Royal Jelly, Treat, Ticket) / ok (only honey + ingredients)
+	local function offerInfo(k)
+		local offers = Shop.offers[k]
+		if not offers then return nil end
+		local cost = packCost({ Category = "Eggs", Type = k, Amount = offers[#offers].amount }, st)
+		if not cost then return nil end
+		local honeyOnly, ok = true, true
+		for _, c in ipairs(cost) do
+			if c.Category ~= "Honey" then honeyOnly = false end
+			if c.Category ~= "Honey" and not (c.Category == "Eggs" and c.Type) then ok = false end
+		end
+		return { honeyOnly = honeyOnly, ok = ok, offers = offers }
+	end
+
+	local need
+	-- add a price list to the plan (honey total + ingredient needs)
+	local function addCost(cost, mult, depth)
+		for _, c in ipairs(cost or {}) do
+			if c.Category == "Honey" then P.honeyNeed += (c.Amount or 0) * mult
+			elseif c.Category == "Eggs" and c.Type then need(c.Type, (c.Amount or 0) * mult, depth) end
+		end
+	end
+	-- buy d of item k: split into the shop's pack sizes, biggest first; the last remainder rounds up
+	local function planBuy(k, d, info, depth)
+		local left = d
+		for i, o in ipairs(info.offers) do
+			local n = (i == #info.offers) and math.ceil(left / o.amount) or math.floor(left / o.amount)
+			if n > 0 then
+				local cost = packCost({ Category = "Eggs", Type = k, Amount = o.amount }, st)
+				addCost(cost, n, depth + 1)
+				table.insert(P.steps, { kind = "buy", item = k, amount = o.amount, packs = n, cost = cost })
+				left -= n * o.amount
+			end
+		end
+		if left < 0 then stock[k] = have(k) - left end -- overshoot of the last pack stays in stock
+	end
+	-- Copy / put back the whole plan state, so one way of getting an item can be tried and undone
+	local function snapshot()
+		return { stock = table.clone(stock), steps = table.clone(P.steps), missing = table.clone(P.missing),
+			missingOrder = table.clone(P.missingOrder), lockedRecipe = table.clone(P.lockedRecipe),
+			honeyNeed = P.honeyNeed, blendSecs = P.blendSecs }
+	end
+	local function restore(s)
+		stock = table.clone(s.stock)
+		P.steps, P.missing, P.missingOrder = table.clone(s.steps), table.clone(s.missing), table.clone(s.missingOrder)
+		P.lockedRecipe, P.honeyNeed, P.blendSecs = table.clone(s.lockedRecipe), s.honeyNeed, s.blendSecs
+	end
+	-- need n of item k: use stock first, then get the rest the best way available
+	need = function(k, n, depth, parent) -- parent = Blender recipe this is an ingredient of (or nil)
+		if n <= 0 then return end
+		local h = have(k)
+		local take = math.min(h, n)
+		stock[k] = h - take
+		local d = n - take
+		if d <= 0 then return end
+		if depth > CRAFT_MAX_DEPTH then miss(k, d) return end
+		local info = Config.CraftShopBuy and offerInfo(k) or nil
+		local recipe, locked = blendRecipe(k, st)
+		-- every way to get d more of k, in order of preference
+		local ways = {}
+		if info and info.honeyOnly and (k ~= "Ticket" or Config.CraftBuyTickets) then
+			table.insert(ways, function() planBuy(k, d, info, depth) end)         -- shop, honey only (Royal Jelly, Treat...)
+		end
+		if recipe then
+			table.insert(ways, function()                                          -- Blender: ingredients first
+				for _, ing in ipairs(recipe.Ingredients) do need(ing.Type, ing.Amount * d, depth + 1, k) end
+				table.insert(P.steps, { kind = "blend", item = k, count = d })
+				P.blendSecs += (recipe.Time or 300) * d
+			end)
+		end
+		local noTickets = parent and NO_TICKET_BUY[parent] and NO_TICKET_BUY[parent][k]
+		if info and info.ok and not info.honeyOnly and not noTickets then
+			table.insert(ways, function() planBuy(k, d, info, depth) end)         -- shop, paid with Tickets / other items (eggs, Stingers...)
+		end
+		if #ways == 0 then
+			if locked then P.lockedRecipe[k] = true end
+			miss(k, d)                                                              -- nothing can make it: farm / collect
+			return
+		end
+		-- Try each way. Keep the first one that leaves nothing missing; if every way leaves
+		-- something missing, keep the one that leaves the fewest different items missing.
+		local base = snapshot()
+		local best, bestMiss
+		for i, way in ipairs(ways) do
+			if i > 1 then restore(base) end
+			way()
+			local added = 0
+			for key, v in pairs(P.missing) do if v > (base.missing[key] or 0) then added += 1 end end
+			if added == 0 then return end
+			if not best or added < bestMiss then best, bestMiss = snapshot(), added end
+		end
+		restore(best)
+	end
+
+	local cost = packCost(pack, st)
+	if not cost then P.error = "No price for this item" return P end
+	for _, c in ipairs(cost) do
+		if c.Category == "Honey" then
+			P.honeyNeed += c.Amount or 0
+			P.itemHoney = c.Amount or 0
+		elseif c.Category == "Eggs" and c.Type then
+			local h = eggs[c.Type] or 0
+			if bp and bp.recipe == c.Type then h += bp.count end
+			table.insert(P.top, { k = c.Type, need = c.Amount or 0, have = h })
+		end
+	end
+	for _, r in ipairs(P.top) do need(r.k, r.need, 1) end
+	P.ready = #P.steps == 0 and #P.missingOrder == 0 and not P.locked
+	return P
+end
+
+-- Remote helpers (argument shapes copied from the game's Shop controller)
+local function craftEquip(pack)
+	local res = fire("ItemPackageEvent", "Equip", pack)
+	if res and G.IP and G.CSC then pcall(G.IP.Equip, pack, G.CSC:Get()) end -- same local update the shop GUI does
+	return res
+end
+local function craftPurchase(pack)
+	local res = fire("ItemPackageEvent", "Purchase", pack)
+	if res and G.CSC then pcall(function() G.CSC:Update() end) end
+	return res
+end
+
+-- How many units of a price list we can pay right now from the real inventory
+local function affordable(cost, st)
+	local n = math.huge
+	for _, c in ipairs(cost or {}) do
+		local amt = c.Amount or 0
+		if amt > 0 then
+			local h = (c.Category == "Honey") and honey() or ((st.Eggs or {})[c.Type] or 0)
+			n = math.min(n, math.floor(h / amt))
+		end
+	end
+	return n == math.huge and 0 or n
+end
+
+-- Does the player own this shop item? (also cached for the route list in the GUI)
+S.craftOwnedMap = {}
+local function craftOwned(name, st)
+	local t = Shop.targets[name]
+	if not (t and G.IP and st) then return false end
+	local ok, has = pcall(G.IP.PlayerHas, { Category = t.Category, Type = t.Type }, st)
+	S.craftOwnedMap[name] = ok and has == true
+	return S.craftOwnedMap[name]
+end
+-- Item Auto craft works on now: the single pick, or with the route on, the first item
+-- in the numbered list that is not owned yet ("" = nothing to do / route finished)
+local function craftCurrent(st)
+	if not Config.CraftUseQueue then return Config.CraftTarget end
+	local cur = ""
+	for _, name in ipairs(Config.CraftQueue) do
+		if Shop.targets[name] and not craftOwned(name, st) and cur == "" then cur = name end
+	end
+	return cur
+end
+-- Auto craft is on and has something set (single item or a non-empty route)
+function craftBusy()
+	if not Config.AutoCraft then return false end
+	if Config.CraftUseQueue then return #Config.CraftQueue > 0 end
+	return Config.CraftTarget ~= ""
+end
+
+-- One executor pass: claim Blender -> pick the current item -> buy/blend the first doable step -> buy the item
+local function craftTick()
+	if not G.IP then S.craftPlan = nil return end
+	local st = stats()
+	if not st then return end
+	-- 1. a finished Blender order is collected first (whoever placed it)
+	local bp = blenderProgress(st)
+	if bp and bp.done then blenderClaim(bp) S.craftStatus = "Collected " .. bp.recipe task.wait(1.5) return end
+	-- 2. which item: route moves on by itself once the current item is owned
+	local name = craftCurrent(st)
+	if name ~= S.craftActive then
+		if Config.CraftUseQueue and S.craftActive and S.craftActive ~= "" and S.craftOwnedMap[S.craftActive] then
+			log("ok", "Craft route: " .. S.craftActive .. " done" .. (name ~= "" and (" -> next: " .. name) or ""))
+		end
+		S.craftActive = name
+	end
+	if name == "" then
+		S.craftPlan = nil
+		if Config.CraftUseQueue and not S.routeDone then
+			S.routeDone = true
+			S.craftStatus = "Route finished"
+			log("ok", "Craft route finished: every item is owned")
+			webhook("🗺️ Craft route", "Every item in the route is owned", 5763719)
+		end
+		return
+	end
+	S.routeDone = nil
+
+	local P = planCraft(name, st)
+	S.craftPlan = P
+	if P.error then S.craftStatus = P.error return end
+	-- 2. owned: equip it, then report once
+	if P.owned then
+		if P.equipped then
+			S.craftStatus = "Done"
+			if S.craftDone ~= name then
+				S.craftDone = name
+				log("ok", "Auto craft: " .. name .. " is equipped")
+				webhook("🎯 Auto craft", name .. " crafted and equipped", 5763719)
+			end
+		elseif Config.CraftEquip then
+			local res = craftEquip(P.pack)
+			log(res and "ok" or "warn", "Auto craft: equip " .. name .. (res and "" or " refused"))
+		end
+		return
+	end
+	S.craftDone = nil
+	if P.locked then S.craftStatus = "Requirements not met" return end
+	if Config.CraftWaitAll and #P.missingOrder > 0 then S.craftStatus = "Waiting for missing items" return end
+
+	-- 3. everything made: buy the item (the game equips it on purchase; equip again to be sure)
+	if #P.steps == 0 then
+		if #P.missingOrder > 0 then S.craftStatus = "Waiting for missing items" return end
+		if honey() < P.honeyNeed then S.craftStatus = "Waiting for honey" return end
+		local res = craftPurchase(P.pack)
+		log(res and "ok" or "warn", "Auto craft: buy " .. name .. (res and "" or " refused"))
+		if res then task.wait(1) craftEquip(P.pack) end
+		S.craftStatus = res and ("Bought " .. name) or "Purchase refused"
+		return
+	end
+
+	-- 4. do the first step whose inputs are in the real inventory now
+	local busy = bp ~= nil
+	local acted = false
+	for _, step in ipairs(P.steps) do
+		if step.kind == "buy" then
+			local n = math.min(step.packs, affordable(step.cost, st), CRAFT_MAX_BUYS)
+			if n > 0 then
+				local okCount = 0
+				local pack = { Category = "Eggs", Type = step.item, Amount = step.amount }
+				for _ = 1, n do
+					if not (S.running and Config.AutoCraft) then break end
+					if craftPurchase(pack) then okCount += 1 else break end
+					task.wait(CRAFT_BUY_GAP)
+				end
+				log(okCount > 0 and "ok" or "warn", string.format("Auto craft: bought %d x %d %s", okCount, step.amount, itemName(step.item)))
+				S.craftStatus = "Buying " .. itemName(step.item)
+				acted = true
+				break
+			end
+		elseif step.kind == "blend" and not busy then
+			-- order as many as the real inventory allows (up to what the plan needs)
+			local okR, r = pcall(G.Blender.Get, step.item)
+			if okR and type(r) == "table" then
+				local m = step.count
+				for _, ing in ipairs(r.Ingredients) do
+					m = math.min(m, math.floor(((st.Eggs or {})[ing.Type] or 0) / ing.Amount))
+				end
+				if m > 0 then
+					local res = fire("BlenderCommand", "PlaceOrder", { Recipe = step.item, Count = m })
+					if res and G.CSC then pcall(function() G.CSC:Set("BlenderState", res) end) end -- same as the game GUI
+					log(res and "ok" or "warn", "Auto craft: Blender " .. itemName(step.item) .. " x" .. m .. (res and " (" .. fmtTime((r.Time or 300) * m) .. ")" or " refused"))
+					S.craftStatus = "Blending " .. itemName(step.item)
+					acted = true
+					break
+				end
+			end
+		end
+	end
+	if not acted then
+		if busy then S.craftStatus = "Blender busy: " .. itemName(bp.recipe) .. " " .. fmtTime(bp.left)
+		elseif #P.missingOrder > 0 then S.craftStatus = "Waiting for missing items"
+		else S.craftStatus = "Waiting for honey" end
+	end
+end
+
+-- Own thread: runs the executor when on, otherwise keeps a preview plan for the GUI
+-- (a setting that changes the plan re-plans right away)
+for _, key in ipairs({ "CraftShopBuy", "CraftBuyTickets" }) do
+	onChange(key, function() S.craftPreview = 0 end)
+end
+S.craftPreview = 0
+maid:Give(task.spawn(function()
+	while S.running do
+		-- every 10s: which shop items are owned (route list + item picker show it)
+		if os.clock() - (S.ownScan or 0) > 10 then
+			S.ownScan = os.clock()
+			local st = stats()
+			if st then for _, n in ipairs(Shop.targetList) do craftOwned(n, st) end end
+		end
+		if craftBusy() then
+			local ok, e = pcall(craftTick)
+			if not ok then log("err", "Auto craft: " .. tostring(e)) end
+			task.wait(CRAFT_TICK)
+		else
+			if os.clock() - S.craftPreview > 10 then
+				S.craftPreview = os.clock()
+				local st = stats()
+				if st then
+					-- preview: same item choice as the executor, plan only
+					local okC, name = pcall(craftCurrent, st)
+					S.craftActive = okC and name or ""
+					if S.craftActive ~= "" then
+						local ok, P = pcall(planCraft, S.craftActive, st)
+						if ok then S.craftPlan = P end
+					else
+						S.craftPlan = nil
+					end
+				end
+			end
+			S.craftStatus = nil
+			task.wait(1)
+		end
+	end
+end))
+onChange("CraftTarget", function() S.craftPreview = 0 S.craftPlan = nil S.craftDone = nil end)
+onChange("CraftQueue", function() S.craftPreview = 0 S.routeDone = nil end)
+onChange("CraftUseQueue", function() S.craftPreview = 0 S.craftPlan = nil S.routeDone = nil end)
+end -- end of the Auto craft block
+
+-- ============================================================
+-- 17. Blender (ClientCall("BlenderCommand","PlaceOrder",{Recipe,Count}))
+-- ============================================================
+local function blenderTick()
+	if not (G.Blender and G.StatReqs) then return end
+	if craftBusy() then return end -- Auto craft owns the Blender while it runs
+	local st = stats()
+	if not st then return end
+	local bp = blenderProgress(st)
+	if bp then
+		if bp.done then blenderClaim(bp) end
+		return -- never stop an unfinished order
+	end
+	local ok, recipe = pcall(G.Blender.Get, Config.BlenderRecipe)
+	if not ok or type(recipe) ~= "table" then return end
+	if recipe.Requirements then
+		local okR, pass = pcall(G.StatReqs.Check, st, recipe.Requirements)
+		if okR and not pass then return end
+	end
+	for _, ing in ipairs(recipe.Ingredients or {}) do
+		if (st.Eggs[ing.Type] or 0) < ing.Amount * Config.BlenderCount then return end
+	end
+	local order = { Recipe = Config.BlenderRecipe, Count = Config.BlenderCount }
+	local res = fire("BlenderCommand", "PlaceOrder", order)
+	if not res then
+		-- Fallback: try again standing at the Blender
+		local toy = workspace.Toys:FindFirstChild("Blender")
+		local plat = toy and toy:FindFirstChild("Platform")
+		if plat and travelTo(plat.Position + Vector3.new(0, 4, 0)) then res = fire("BlenderCommand", "PlaceOrder", order) end
+	end
+	if res and G.CSC then pcall(function() G.CSC:Set("BlenderState", res) end) end -- same as the game GUI does
+	log(res and "ok" or "warn", "Blender order " .. Config.BlenderRecipe .. " x" .. Config.BlenderCount .. (res and " placed" or " refused"))
+end
+
+-- ============================================================
+-- 18. Toys / dispensers (ClientCall("ToyEvent", toyName))
+-- ============================================================
+-- Cannons only launch the player somewhere; never used by the script (removed on request)
+local function isExcludedToy(name) return name:find("Cannon", 1, true) ~= nil end
+local function toyList()
+	local t = {}
+	for _, toy in ipairs(workspace.Toys:GetChildren()) do
+		if val(toy, "Cooldown") and toy:FindFirstChild("Platform") and not isExcludedToy(toy.Name) then table.insert(t, toy.Name) end
+	end
+	table.sort(t)
+	return t
+end
+-- Category of a toy for the stacked panels in Auto Collect
+local function toyCategory(name)
+	if name:find("Dispenser", 1, true) then return "Dispensers" end
+	if name:find("Booster", 1, true) then return "Field boosters" end
+	if name:find("Clock", 1, true) or name:find("Converter", 1, true) then return "Clock & converters" end
+	if name:find("Memory Match", 1, true) then return "Memory Match" end
+	if name:find("Amulet", 1, true) then return "Amulet generators" end
+	return "Other"
+end
+local function toyReadyIn(toy)
+	local cd = val(toy, "Cooldown") or 0
+	local st = stats()
+	local last = (st and st.ToyTimes and st.ToyTimes[toy.Name]) or 0
+	return last + cd - now()
+end
+local function nextReadyToy()
+	local wanted = {}
+	if Config.AutoDispensers then for n, on in pairs(Config.Dispensers) do if on then wanted[n] = true end end end
+	if Config.AutoQuest and Config.QuestGuidedFarm then for _, t in ipairs(openQuestTasks()) do if t.Type == "Use Toy" and t.Toy then wanted[t.Toy] = true end end end
+	for name in pairs(wanted) do
+		local toy = not isExcludedToy(name) and workspace.Toys:FindFirstChild(name)
+		if toy and toy:FindFirstChild("Platform") and (S.toyBackoff[name] or 0) < os.clock() and toyReadyIn(toy) <= 0 then return toy end
+	end
+	return nil
+end
+local function useToy(toy)
+	setActivity("Using " .. toy.Name)
+	local plat = toy.Platform
+	if not travelTo(plat.Position + Vector3.new(0, 4, 0)) then
+		if S.travelCancelled or (S.justReset and os.clock() - S.justReset < 20) then return end -- we reset on the way; not the target's fault
+		S.toyBackoff[toy.Name] = os.clock() + (Config.TravelMode == "Walk" and 3600 or 600) -- on-foot dead ends don't change
+		log("warn", "Can't reach " .. toy.Name .. " (gated zone?), retry in 10 min")
+		return
+	end
+	local st = stats()
+	local before = st and st.ToyTimes and st.ToyTimes[toy.Name]
+	fire("ToyEvent", toy.Name)
+	task.wait(1.5)
+	st = stats()
+	local after = st and st.ToyTimes and st.ToyTimes[toy.Name]
+	if after ~= before then
+		if (val(toy, "Cooldown") or 0) < 30 then S.toyBackoff[toy.Name] = os.clock() + 30 end
+		S.session.toys += 1
+		log("ok", "Used " .. toy.Name)
+		collectTokens(nil, plat.Position, 5)
+	else
+		S.toyBackoff[toy.Name] = os.clock() + 3600 -- requirement not met / refused (e.g. pass already at max)
+		log("info", toy.Name .. " not accepted (requirement or already at max?), retry in 60 min")
+	end
+end
+
+-- ============================================================
+-- 19. Mobs & bosses
+-- ============================================================
+local BOSSES = { ["King Beetle"] = true, ["Tunnel Bear"] = true, ["Stump Snail"] = true, ["Coconut Crab"] = true, ["Commando Chick"] = true }
+local MOB_TYPES = { "Ladybug", "Rhino Beetle", "Spider", "Mantis", "Scorpion", "Werewolf", "King Beetle", "Tunnel Bear", "Stump Snail", "Coconut Crab", "Commando Chick" }
+
+-- Monster model names look like "Ladybug (Lvl 2)" (verified)
+local function monsterBase(m) return (m.Name:match("^(.-)%s*%(") or m.Name) end
+local function monstersNear(mtype, pos, radius)
+	local out = {}
+	for _, m in ipairs(workspace.Monsters:GetChildren()) do
+		if monsterBase(m) == mtype then
+			local root = m.PrimaryPart or m:FindFirstChild("Torso") or m:FindFirstChildWhichIsA("BasePart")
+			if root and (root.Position - pos).Magnitude <= radius then table.insert(out, m) end
+		end
+	end
+	return out
+end
+-- Parse the spawner's own timer label, e.g. "Werewolf: 42:27" or "King Beetle: 1:02:03".
+-- Bare "1:00" labels without a name are stale placeholders on this build and are ignored.
+local function parseTimerLabel(sp)
+	-- most spawners use "Attachment", some (Coconut Crab, ...) "TimerAttachment"
+	local att = sp:FindFirstChild("Attachment") or sp:FindFirstChild("TimerAttachment")
+	local g = att and att:FindFirstChild("TimerGui")
+	local l = g and g:FindFirstChild("TimerLabel")
+	local text = l and l.Text or ""
+	local t = text:match(":%s*([%d:]+)%s*$")
+	if not t or not text:find("%a") then return nil end
+	local parts = {}
+	for n in t:gmatch("%d+") do table.insert(parts, tonumber(n)) end
+	local secs = 0
+	for _, n in ipairs(parts) do secs = secs * 60 + n end
+	return secs
+end
+-- Seconds until a spawner is ready. Order of trust:
+--   1) live timer label, 2) learned cooldown (from earlier labels), 3) the Cooldown value
+local function spawnerReadyIn(sp)
+	local cd = val(sp, "Cooldown")
+	if not cd then return nil end
+	local st = stats()
+	local last = st and st.MonsterTimes and st.MonsterTimes[sp.Name]
+	local label = parseTimerLabel(sp)
+	if label and last then
+		local learned = math.floor(now() - last + label)
+		if math.abs((Config.MobCooldowns[sp.Name] or 0) - learned) > 30 then
+			Config.MobCooldowns[sp.Name] = learned
+			saveConfig()
+		end
+		return label
+	end
+	if not last then return 0 end
+	-- the spawner's own Cooldown value is 300 for everything on this build; the real respawn time
+	-- is in MonsterTypes (e.g. Coconut Crab = 129600 s = 36 h, verified)
+	local real
+	if G.MonsterTypes then
+		local ok, d = pcall(G.MonsterTypes.Get, val(sp, "MonsterType"))
+		real = ok and type(d) == "table" and d.Stats and d.Stats.RespawnCooldown or nil
+	end
+	return last + (Config.MobCooldowns[sp.Name] or real or cd) - now()
+end
+local function wantedMobs()
+	local w = {}
+	if Config.AutoMobs then for n, on in pairs(Config.MobTypes) do if on then w[n] = true end end end
+	if Config.AutoQuest and Config.QuestGuidedFarm then
+		for _, t in ipairs(openQuestTasks()) do
+			if t.Type == "Defeat Monsters" then
+				if t.MonsterType then w[t.MonsterType] = true end
+				if type(t.MonsterTypes) == "table" then for _, n in ipairs(t.MonsterTypes) do w[n] = true end end
+			end
+		end
+	end
+	return w
+end
+local function nextReadySpawner()
+	local w = wantedMobs()
+	if next(w) == nil then return nil end
+	for _, sp in ipairs(workspace.MonsterSpawners:GetChildren()) do
+		local mt = val(sp, "MonsterType")
+		if mt and w[mt] and (S.spawnerBackoff[sp.Name] or 0) < os.clock() then
+			local r = spawnerReadyIn(sp)
+			if r and r <= 0 then return sp end
+		end
+	end
+	return nil
+end
+-- Kite: keep ~22 studs from the nearest monster (strafing sideways), jump to dodge.
+-- Falls back to circling the stand point when no monster is close.
+local KITE_DIST = 22
+-- bosses fought from a pad above their field (verified safe: Coconut Crab)
+local SAFE_PAD_BOSSES = { ["Coconut Crab"] = true }
+-- pad top above the field (measured on Coconut Crab: 42 and 38 no damage, 34 = killed from 49 studs away)
+local SAFE_PAD_HEIGHT = 38
+-- Token dive (experimental, from the safe pad): drop onto tokens on the field and straight back up,
+-- only when it is safe. Danger measured on this build: the crab marks WarningDisks 44 studs wide
+-- (radius 22) that explode 2.5 s later, the first one right under you, in bursts with ~10 s quiet
+-- gaps; standing near the crab gets you lunged (one hit kills).
+local padDive
+do
+	local DIVE_DISK_MARGIN = 6 -- studs kept outside a warning disk's edge
+	local DIVE_CRAB_DIST = 45  -- a token must be at least this far (flat distance) from the crab
+	local DIVE_MIN_HP = 70     -- % health needed to start a dive
+	local DIVE_MAX_TOKENS = 4  -- tokens per dive
+	local DIVE_DWELL = 0.2     -- seconds standing on each token
+	-- reason a ground spot is unsafe right now, or nil when it is safe
+	local function diveUnsafe(pos, crabs)
+		local parts = workspace:FindFirstChild("Particles")
+		for _, d in ipairs(parts and parts:GetChildren() or {}) do
+			if d.Name == "WarningDisk" and d:IsA("BasePart")
+				and ((d.Position - pos) * Vector3.new(1, 0, 1)).Magnitude < d.Size.X / 2 + DIVE_DISK_MARGIN then
+				return "warning disk"
+			end
+		end
+		for _, m in ipairs(crabs) do
+			local mr = m.PrimaryPart or m:FindFirstChild("HumanoidRootPart")
+			if mr and ((mr.Position - pos) * Vector3.new(1, 0, 1)).Magnitude < DIVE_CRAB_DIST then return "crab close" end
+		end
+		return nil
+	end
+	-- one dive: up to DIVE_MAX_TOKENS safe tokens under the pad, nearest first, then back to `stand`
+	function padDive(pad, stand, crabs)
+		local h, r = hum(), hrp()
+		if not (h and r) or h.MaxHealth <= 0 or h.Health / h.MaxHealth * 100 < DIVE_MIN_HP then return end
+		local coll = workspace:FindFirstChild("Collectibles")
+		if not coll then return end
+		local list = {}
+		for _, t in ipairs(coll:GetChildren()) do
+			if t:IsA("BasePart") and t.Transparency < 0.9 and not S.tokenTouched[t] then
+				local p = pad.CFrame:PointToObjectSpace(t.Position)
+				if math.abs(p.X) < pad.Size.X / 2 and math.abs(p.Z) < pad.Size.Z / 2 and p.Y < -10 and not diveUnsafe(t.Position, crabs) then
+					table.insert(list, t)
+				end
+			end
+		end
+		if #list == 0 then return end
+		table.sort(list, function(a, b) return (a.Position - r.Position).Magnitude < (b.Position - r.Position).Magnitude end)
+		local hp0, got = h.Health, 0
+		for i = 1, math.min(DIVE_MAX_TOKENS, #list) do
+			local t = list[i]
+			-- re-check right before each token: new disks appear every second during a burst
+			if not t.Parent or diveUnsafe(t.Position, crabs) or h.Health < hp0 then break end
+			r.CFrame = CFrame.new(t.Position + Vector3.new(0, 1.5, 0))
+			r.AssemblyLinearVelocity = Vector3.zero
+			S.tokenTouched[t] = os.clock()
+			task.wait(DIVE_DWELL)
+			got += 1
+		end
+		r.CFrame = CFrame.new(stand)
+		r.AssemblyLinearVelocity = Vector3.zero
+		S.diveStats = S.diveStats or { dives = 0, tokens = 0, hits = 0 }
+		S.diveStats.dives += 1
+		S.diveStats.tokens += got
+		if h.Health < hp0 then
+			S.diveStats.hits += 1
+			S.diveReadyAt = os.clock() + 20
+			log("warn", string.format("Token dive: took %d damage, no dives for 20 s", math.floor(hp0 - h.Health)))
+		else
+			S.diveReadyAt = os.clock() + 1.5
+		end
+	end
+end
+-- kite = distance to keep from the monster; zone = flower zone to stay inside (leaving a boss's
+-- territory despawns it, e.g. Coconut Crab)
+local function dodge(stand, t, list, kite, zone)
+	kite = kite or KITE_DIST
+	local h, root = hum(), hrp()
+	if not (h and root) then return end
+	h.Jump = true
+	local nearest, nd
+	for _, m in ipairs(list or {}) do
+		local mr = m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart")
+		if mr then
+			local d = (mr.Position - root.Position).Magnitude
+			if not nd or d < nd then nearest, nd = mr, d end
+		end
+	end
+	if nearest then
+		local away = (root.Position - nearest.Position) * Vector3.new(1, 0, 1)
+		if away.Magnitude < 0.1 then away = Vector3.new(1, 0, 0) end
+		local side = Vector3.new(-away.Z, 0, away.X).Unit * 6 -- sideways strafe keeps us moving
+		local goal = nearest.Position + away.Unit * kite + side
+		-- stay near the stand point so bees keep the monster targeted
+		if (goal - stand).Magnitude > 45 then goal = stand + (goal - stand).Unit * 45 end
+		-- and never leave the zone (6 studs margin)
+		if zone then
+			local p = zone.CFrame:PointToObjectSpace(goal)
+			p = Vector3.new(math.clamp(p.X, -zone.Size.X / 2 + 6, zone.Size.X / 2 - 6), 0, math.clamp(p.Z, -zone.Size.Z / 2 + 6, zone.Size.Z / 2 - 6))
+			goal = zone.CFrame:PointToWorldSpace(p)
+		end
+		h:MoveTo(Vector3.new(goal.X, stand.Y, goal.Z))
+	else
+		local a = t * 1.7
+		h:MoveTo(stand + Vector3.new(math.cos(a) * 9, 0, math.sin(a) * 9))
+	end
+end
+local function huntSpawner(sp)
+	local mt = val(sp, "MonsterType")
+	local isBoss = BOSSES[mt] == true
+	local terr = val(sp, "Territory")
+	local zone = terr and getField(terr.Name)
+	-- Territory is not always a field (Coconut Crab: "CoconutTerritory"); the spawner's Zone value is
+	if not zone then
+		local zn = val(sp, "Zone")
+		zone = type(zn) == "string" and getField(zn) or nil
+	end
+	local stand = zone and fieldPoint(zone, 0, 0) or (sp.Position + Vector3.new(0, 4, 0))
+	-- monster data: attack reach (kite outside it) and the game's own fight timeout
+	local md
+	if G.MonsterTypes then
+		local ok, d = pcall(G.MonsterTypes.Get, mt)
+		md = ok and type(d) == "table" and d or nil
+	end
+	local reach = md and md.Stats and md.Stats.AttackRadius
+	local kite = reach and math.max(KITE_DIST, reach + 15) or KITE_DIST
+	-- Safe pad (Coconut Crab): one hit kills you on the ground, but it cannot reach a pad ~40 studs
+	-- above its field while you stay inside its territory box. Verified: 60 s on the pad, no damage,
+	-- crab losing ~370 HP/s to the bees. The pad is a local, client-only part.
+	local pad
+	if SAFE_PAD_BOSSES[mt] and zone then
+		local top = (terr and terr:IsA("BasePart")) and (terr.Position.Y + terr.Size.Y / 2) or (zone.Position.Y + 47)
+		local away = (zone.Position - sp.Position) * Vector3.new(1, 0, 1) -- side of the field away from its den
+		local off = away.Magnitude > 1 and away.Unit * math.min(25, zone.Size.Z / 2 - 15) or Vector3.zero
+		-- pad = the whole field, fully invisible, its top SAFE_PAD_HEIGHT studs above the flowers
+		local h = math.min(SAFE_PAD_HEIGHT, top - 5 - zone.Position.Y)
+		pad = Instance.new("Part")
+		pad.Name = "BSSU_SafePad"
+		pad.Anchored, pad.CanCollide, pad.Transparency = true, true, 1
+		pad.CastShadow = false
+		pad.Size = Vector3.new(zone.Size.X, 1, zone.Size.Z)
+		pad.CFrame = zone.CFrame * CFrame.new(0, h - 0.5, 0)
+		pad.Parent = workspace
+		maid:Give(pad) -- removed on unload too
+		-- stand on the side of the field away from its den
+		stand = zone.Position + off + Vector3.new(0, h + 3.5, 0)
+	end
+	local function dropPad() if pad then pad:Destroy() pad = nil end end
+	setActivity("Hunting " .. mt .. " (" .. sp.Name .. ")")
+	local arrived = travelTo(stand)
+	if not arrived and Config.TravelMode == "Walk" and Config.MobTweenFallback and not S.travelCancelled then
+		-- no walking route (Coconut Field is cannon-only on foot): this one trip goes by Tween
+		log("info", "Walk has no route to " .. mt .. ", using Tween for this trip")
+		Config.TravelMode = "Tween" -- not saved; put back right after
+		local ok, res = pcall(travelTo, stand)
+		Config.TravelMode = "Walk"
+		noclip = false
+		arrived = ok and res
+	end
+	if not arrived then
+		dropPad()
+		if S.travelCancelled or (S.justReset and os.clock() - S.justReset < 20) then return end -- we reset on the way; not the target's fault
+		S.spawnerBackoff[sp.Name] = os.clock() + (Config.TravelMode == "Walk" and 3600 or 600) -- on-foot dead ends don't change
+		log("warn", "Can't reach " .. sp.Name .. " (gated zone?), retry in 10 min")
+		return
+	end
+	if pad then log("info", "Fighting " .. mt .. " from a safe pad above the field") end
+	-- bosses: walking away despawns them, so fight up to the game's own timeout if that is longer
+	local timeout = isBoss and math.max(Config.BossTimeout, math.min(md and md.Timeout or 0, 7200)) or Config.MobTimeout
+	local t0, seen, lastSeen = os.clock(), false, 0
+	while S.running and (Config.AutoMobs or Config.AutoQuest) and alive() and os.clock() - t0 < timeout and (S.interruptAt or 0) < t0 do
+		local list = monstersNear(mt, stand, 160)
+		if #list > 0 then
+			if not seen and isBoss and Config.WebhookBoss and not S.bossAnnounced[sp.Name] then
+				S.bossAnnounced[sp.Name] = true
+				webhook("👑 Boss spawned", mt .. " at " .. sp.Name, 15548997)
+			end
+			seen, lastSeen = true, os.clock()
+		end
+		if not seen and os.clock() - t0 > (isBoss and 25 or 10) then break end -- nothing spawned (bosses take longer)
+		if seen and #list == 0 and os.clock() - lastSeen > 2 then break end -- all dead
+		-- Retreat to the hive pad if health drops too low
+		local h = hum()
+		if h and h.MaxHealth > 0 and h.Health / h.MaxHealth * 100 < Config.MobRetreatHP then
+			log("warn", "Low HP fighting " .. mt .. ", retreating")
+			local hive = myHive()
+			dropPad()
+			if hive and val(hive, "SpawnPos") then travelTo(val(hive, "SpawnPos").Position + Vector3.new(0, 3, 0)) end
+			S.spawnerBackoff[sp.Name] = os.clock() + 90
+			return
+		end
+		if pad then
+			-- free to walk around the pad; put back on it only if knocked off / fallen below it
+			local r = hrp()
+			if r then
+				local p = pad.CFrame:PointToObjectSpace(r.Position)
+				local off = math.abs(p.X) > pad.Size.X / 2 or math.abs(p.Z) > pad.Size.Z / 2
+				if off or p.Y < 0 then
+					r.CFrame = CFrame.new(stand)
+					r.AssemblyLinearVelocity = Vector3.zero
+				end
+			end
+			-- experimental: grab tokens on the field below when it is safe
+			if Config.CrabTokenDive and os.clock() >= (S.diveReadyAt or 0) then padDive(pad, stand, list) end
+		elseif Config.MobDodge or isBoss then
+			-- bosses one-shot you: always dodge them
+			dodge(stand, os.clock() - t0, list, kite, zone)
+		end
+		task.wait(0.2)
+	end
+	-- leave the pad: loot lands on the field below
+	if pad then dropPad() stand = fieldPoint(zone, 0, 0) end
+	if seen and #monstersNear(mt, stand, 160) == 0 then
+		S.session.kills += 1
+		S.bossAnnounced[sp.Name] = nil
+		log("ok", "Defeated " .. mt .. " at " .. sp.Name)
+		if isBoss and Config.WebhookBoss then webhook("🏆 Boss defeated", mt .. " at " .. sp.Name, 5763719) end
+		collectTokens(zone, stand, 6)
+		S.spawnerBackoff[sp.Name] = os.clock() + 15
+	else
+		-- Timer data said ready but nothing spawned (or fight timed out): back off
+		S.spawnerBackoff[sp.Name] = os.clock() + (seen and 60 or math.max(120, val(sp, "Cooldown") or 300))
+		if not seen then log("info", "No " .. mt .. " at " .. sp.Name .. ", backing off") end
+	end
+end
+
+-- ============================================================
+-- 20. Farm cycle
+-- ============================================================
+local function farmCycle()
+	local fieldName, reason = chooseField()
+	local zone = getField(fieldName)
+	if not zone then log("err", "Field not found: " .. tostring(fieldName)) task.wait(2) return end
+	-- Every candidate field is currently unreachable: wait instead of retrying in a tight loop
+	if reason ~= "selected" and not fieldAllowed(fieldName) and S.currentField ~= fieldName then
+		S.swinging = false
+		setActivity("Waiting: " .. fieldName .. " unreachable from here")
+		task.wait(5)
+		return
+	end
+	if Config.AutoConvert and bagFull() then convert() return end
+	if S.currentField ~= fieldName or not inField(zone, hrp().Position, 3) then
+		S.swinging = false
+		setActivity("Travelling to " .. fieldName .. " [" .. reason .. "]")
+		if not travelTo(fieldPoint(zone, 0, 0)) then
+			if S.travelCancelled or (S.justReset and os.clock() - S.justReset < 20) then return end -- we reset on the way; not the target's fault
+			if reason == "selected" then
+				-- The user's own pick: never park it for long, try again shortly from wherever we are
+				log("warn", "Couldn't reach " .. fieldName .. " yet, retrying")
+				task.wait(3)
+				return
+			end
+			S.fieldBackoff[fieldName] = os.clock() + (Config.TravelMode == "Walk" and 3600 or 600) -- on-foot dead ends don't change
+			log("warn", "Can't reach " .. fieldName .. " (gated zone?), skipping for 10 min")
+			return
+		end
+		S.currentField = fieldName
+	end
+	if Config.PlaceSprinkler and S.sprinklerField ~= fieldName then
+		S.sprinklerField = fieldName
+		placeSprinklers(zone)
+	end
+	useItems()
+	setActivity("Farming " .. fieldName .. " [" .. reason .. "]")
+	if S.goField == fieldName then S.goField = nil end -- arrived at the picked field
+	S.swinging = true
+	noclip = Config.FarmNoclip and Config.TravelMode == "Tween" -- Tween passes through objects; Walk stays physical
+	local t0, p0 = os.clock(), pollen()
+	-- ~8s of pattern walking, then return so the brain can re-prioritise
+	while S.running and Config.AutoFarm and alive() and os.clock() - t0 < 8 do
+		if Config.AutoConvert and bagFull() then break end
+		if chooseField() ~= fieldName then break end -- field changed (setting, quest, sprout): go now
+		if Config.CollectTokensInField then collectTokens(zone, nil, 4) end
+		walkInField(nextPatternPoint(zone), 2.5)
+	end
+	noclip = false
+	local gained = pollen() - p0
+	if gained >= 0 then recordRate(fieldName, os.clock() - t0, gained) end
+end
+
+-- ============================================================
+-- 21. Brain: one activity at a time, by priority
+-- ============================================================
+local function brainStep()
+	if not alive() then S.swinging = false setActivity("Waiting for character") task.wait(1) return end
+	applyWalkSpeed()
+	if Config.AutoClaimHive and not myHive() then ensureHive() end
+	if Config.AutoFarm and Config.AutoConvert and bagFull() then convert() return end
+	if Config.AutoItems then useItems() end -- cheap; each item has its own cooldown
+	if Config.AutoBlender and os.clock() - S.lastBlender > 30 then
+		S.lastBlender = os.clock()
+		blenderTick()
+	end
+	if Config.AutoFarm and S.goField then farmCycle() return end -- user just picked a field
+	if Config.AutoDispensers or Config.AutoQuest then
+		local toy = nextReadyToy()
+		if toy then S.swinging = false useToy(toy) return end
+	end
+	if Config.AutoMobs or Config.AutoQuest then
+		local sp = nextReadySpawner()
+		if sp then S.swinging = false huntSpawner(sp) return end
+	end
+	if Config.AutoFarm then farmCycle() return end
+	if Config.AutoItems then useItems() end
+	S.swinging = false
+	setActivity("Idle")
+	task.wait(0.5)
+end
+maid:Give(task.spawn(function()
+	while S.running do
+		local ok, err = pcall(brainStep)
+		if not ok then log("err", "Brain: " .. tostring(err)) S.swinging = false noclip = false task.wait(2) end
+		task.wait(0.05)
+	end
+end))
+
+-- ============================================================
+-- Glitter + Field Dice combo (stack a field boost up to x4)
+-- Verified on this build by listening to ReplicatedStorage.Events.ServerBuffEvent:
+--  * Glitter: "<Field> Boost" on the field you stand in, 900 s, +1 stack. Item cooldown 905 s.
+--  * Field Dice: boosts a random field. Only ONE dice stack exists at a time: the next roll takes
+--    the previous dice stack away. Landing on a field that already has a boost adds +1 stack
+--    (max 4) and restarts its 900 s timer.
+--  So: Glitter starts the boost; each time it is about to end, use Glitter again if it is ready,
+--  otherwise roll Field Dice until it lands on that same field. Stacks climb to x4 and never lapse.
+-- ============================================================
+do
+	local COMBO_REFRESH_AT = 90 -- seconds left when the boost is refreshed (leaves time for ~60 rolls)
+	local COMBO_MAX_ROLLS = 60  -- dice per refresh attempt (about one field in 15 per roll)
+	local COMBO_ROLL_GAP = 1.3  -- seconds between rolls (the server answers in ~0.7 s)
+	S.fieldBoost = {}           -- ["Dandelion Field Boost"] = { start, dur, combo } (server clock)
+	-- keep S.fieldBoost in sync with the server's buff messages
+	local remote = RS:FindFirstChild("Events") and RS.Events:FindFirstChild("ServerBuffEvent")
+	if remote and remote:IsA("RemoteEvent") then
+		maid:Give(remote.OnClientEvent:Connect(function(kind, name, a3, a4, a5)
+			if type(name) ~= "string" or name:sub(-6) ~= " Boost" then return end
+			if not workspace.FlowerZones:FindFirstChild(name:sub(1, -7)) then return end -- field boosts only
+			local b = S.fieldBoost[name]
+			if kind == "Apply" then
+				S.fieldBoost[name] = { start = tonumber(a3), dur = tonumber(a4) or 900, combo = tonumber(a5) or 1 }
+				S.lastBoostApply = { name = name, at = os.clock() }
+			elseif kind == "Remove" then
+				S.fieldBoost[name] = nil
+			elseif kind == "ChangeCombo" and b then
+				b.combo = tonumber(a5) or tonumber(a3) or b.combo
+			elseif kind == "ChangeStartTime" and b then
+				b.start = tonumber(a3) or b.start
+			end
+		end))
+	end
+	-- seconds left + stack count of a field boost (0 if none known)
+	local function boostLeft(name)
+		local b = S.fieldBoost[name]
+		if not (b and b.start) then return 0, 0 end
+		return b.start + b.dur - now(), b.combo or 1
+	end
+	-- the flower zone the character stands in (top-down box test)
+	local function zoneAt(pos)
+		for _, z in ipairs(workspace.FlowerZones:GetChildren()) do
+			if z:IsA("BasePart") then
+				local p = z.CFrame:PointToObjectSpace(pos)
+				if math.abs(p.X) <= z.Size.X / 2 and math.abs(p.Z) <= z.Size.Z / 2 and math.abs(p.Y) < 40 then return z end
+			end
+		end
+	end
+	local function comboTick()
+		if not comboOn() or not alive() then S.comboView = nil return end
+		local st = stats()
+		if not (st and st.Eggs) then return end
+		-- only while Auto Farm is farming the field we are standing in
+		local farming = (S.activity or ""):match("^Farming (.-) %[")
+		local zone = zoneAt(hrp().Position)
+		if not (zone and farming == zone.Name) then
+			if farming then local l, c = boostLeft(farming .. " Boost") S.comboView = { field = farming, left = l, combo = c } end
+			return
+		end
+		local name = zone.Name .. " Boost"
+		local left, combo = boostLeft(name)
+		S.comboView = { field = zone.Name, left = left, combo = combo }
+		if left > COMBO_REFRESH_AT then return end
+		-- 1. Glitter when it is off cooldown (starts the boost / adds a stack)
+		local glitterCd = 905
+		for _, it in ipairs(getUsableItems()) do if it.key == "Glitter" then glitterCd = it.cooldown end end
+		local lastGlitter = (st.PlayerActiveTimes or {}).Glitter or 0
+		if now() - lastGlitter >= glitterCd and (st.Eggs.Glitter or 0) > Config.ItemKeep then
+			fire("PlayerActivesCommand", { Name = "Glitter" })
+			S.itemLast.Glitter = os.clock()
+			S.session.items += 1
+			log("info", "Combo: Glitter on " .. zone.Name)
+			task.wait(1.5)
+			return
+		end
+		if left <= 0 then return end -- no boost to keep alive: wait for Glitter to start one
+		-- 2. Glitter not ready: roll Field Dice until it lands on this field
+		for i = 1, COMBO_MAX_ROLLS do
+			if not (S.running and comboOn()) then return end
+			if (st.Eggs.FieldDice or 0) <= Config.ItemKeep then log("warn", "Combo: out of Field Dice") return end
+			local t0 = os.clock()
+			fire("PlayerActivesCommand", { Name = "Field Dice" })
+			S.itemLast.FieldDice = os.clock()
+			S.session.items += 1
+			task.wait(COMBO_ROLL_GAP)
+			local la = S.lastBoostApply
+			if la and la.at >= t0 and la.name == name then
+				local _, c = boostLeft(name)
+				log("ok", string.format("Combo: Field Dice hit %s after %d roll(s) -> x%d", zone.Name, i, c))
+				return
+			end
+		end
+		log("warn", "Combo: Field Dice missed " .. zone.Name .. " " .. COMBO_MAX_ROLLS .. " times")
+	end
+	maid:Give(task.spawn(function()
+		while S.running do
+			local ok, e = pcall(comboTick)
+			if not ok then log("err", "Combo: " .. tostring(e)) end
+			task.wait(1)
+		end
+	end))
+end
+
+-- Boost items on their own thread (remote only): checked every second, so a boost is
+-- renewed as soon as it runs out instead of whenever the brain is free.
+maid:Give(task.spawn(function()
+	while S.running do
+		if Config.AutoItems and Config.ItemWaitBuff then
+			local ok, e = pcall(useItems, true)
+			if not ok then S.itemsBusy = false log("err", "Items: " .. tostring(e)) end
+		end
+		task.wait(1)
+	end
+end))
+
+-- Quest driver on its own thread: remote calls only, never moves the character,
+-- so the farm loop keeps walking while quests are turned in / accepted.
+maid:Give(task.spawn(function()
+	while S.running do
+		if Config.AutoQuest then
+			local ok, e = pcall(questTick)
+			if not ok then log("err", "Quest: " .. tostring(e)) end
+		end
+		task.wait(8)
+	end
+end))
+
+-- ============================================================
+-- 22. Session statistics
+-- ============================================================
+do
+	local lastHoney, lastPollen = honey(), pollen()
+	maid:Give(lp.CoreStats.Honey.Changed:Connect(function(v)
+		local d = v - lastHoney
+		lastHoney = v
+		if d > 0 then S.session.honey += d S.binHoney += d end
+	end))
+	maid:Give(lp.CoreStats.Pollen.Changed:Connect(function(v)
+		local d = v - lastPollen
+		lastPollen = v
+		if d > 0 then S.session.pollen += d end
+	end))
+	-- One sparkline bin per minute, 30 kept
+	maid:Give(task.spawn(function()
+		while S.running do
+			task.wait(60)
+			table.insert(S.honeyBins, S.binHoney)
+			S.binHoney = 0
+			if #S.honeyBins > 30 then table.remove(S.honeyBins, 1) end
+		end
+	end))
+end
+-- User picked a field: lock to it, cancel whatever we're doing, go there now
+onChange("FarmField", function(name)
+	Config.FieldLock = true
+	saveConfig()
+	S.goField = name
+	S.currentField = nil
+	S.interruptAt = os.clock()
+	log("info", "Field selected: " .. tostring(name) .. " (going now)")
+end)
+-- Turning on Smart Farm hands field choice back to the script
+onChange("SmartFarm", function(on) if on then setConfig("FieldLock", false) end end)
+
+local function honeyPerHour()
+	local el = os.clock() - S.session.start
+	return el > 30 and S.session.honey / el * 3600 or 0
+end
+
+-- ============================================================
+-- 23. Anti-AFK (disable Idled kick connections; VirtualUser fallback)
+-- ============================================================
+local idledDisabled = {}
+local function applyAntiAFK(on)
+	if getconnections then
+		for _, c in ipairs(getconnections(lp.Idled)) do
+			pcall(function() if on then c:Disable() table.insert(idledDisabled, c) end end)
+		end
+		if not on then for _, c in ipairs(idledDisabled) do pcall(function() c:Enable() end) end idledDisabled = {} end
+	end
+end
+maid:Give(lp.Idled:Connect(function()
+	if Config.AntiAFK then
+		pcall(function() VirtualUser:CaptureController() VirtualUser:ClickButton2(Vector2.new()) end)
+	end
+end))
+applyAntiAFK(Config.AntiAFK)
+onChange("AntiAFK", applyAntiAFK)
+
+-- ============================================================
+-- 24. Performance mode
+-- ============================================================
+local function applyFps()
+	if setfpscap then pcall(setfpscap, Config.PerfFps > 0 and Config.PerfFps or 60) end
+end
+local function apply3D() pcall(function() RunService:Set3dRenderingEnabled(not Config.PerfNo3D) end) end
+local particleConn
+local function isFx(i) return i:IsA("ParticleEmitter") or i:IsA("Trail") or i:IsA("Beam") or i:IsA("Smoke") or i:IsA("Fire") or i:IsA("Sparkles") end
+local function applyParticles()
+	if Config.PerfNoParticles then
+		for _, i in ipairs(workspace:GetDescendants()) do
+			if isFx(i) and i.Enabled then i.Enabled = false S.perfDisabled[i] = true end
+		end
+		particleConn = particleConn or workspace.DescendantAdded:Connect(function(i)
+			if isFx(i) then task.defer(function() if i.Enabled then i.Enabled = false S.perfDisabled[i] = true end end) end
+		end)
+	else
+		if particleConn then particleConn:Disconnect() particleConn = nil end
+		for i in pairs(S.perfDisabled) do pcall(function() i.Enabled = true end) end
+		S.perfDisabled = {}
+	end
+end
+local origShadows = Lighting.GlobalShadows
+local function applyQuality()
+	pcall(function() Lighting.GlobalShadows = not Config.PerfLowQuality and origShadows or false end)
+	pcall(function() settings().Rendering.QualityLevel = Config.PerfLowQuality and Enum.QualityLevel.Level01 or Enum.QualityLevel.Automatic end)
+end
+onChange("PerfFps", applyFps)
+onChange("PerfNo3D", apply3D)
+onChange("PerfNoParticles", applyParticles)
+onChange("PerfLowQuality", applyQuality)
+if Config.PerfFps > 0 then applyFps() end
+if Config.PerfNo3D then apply3D() end
+if Config.PerfNoParticles then applyParticles() end
+if Config.PerfLowQuality then applyQuality() end
+
+-- ============================================================
+-- 25. Disconnect notice (webhook only; rejoin / server hop were removed on request)
+-- ============================================================
+maid:Give(GuiService.ErrorMessageChanged:Connect(function(msg)
+	if msg == nil or msg == "" then return end
+	if Config.WebhookDisconnect then webhook("⚠️ Disconnected", msg, 15158332) end
+end))
+
+-- ============================================================
+-- 26. Multi account: each client writes its status file; GUI reads all
+-- ============================================================
+local function writeAccountStatus()
+	if not (Config.MultiAccount and writefile) then return end
+	local data = {
+		name = lp.Name, userId = lp.UserId, jobId = game.JobId, players = #Players:GetPlayers(),
+		honey = honey(), pollen = pollen(), capacity = capacity(), honeyPerHour = honeyPerHour(),
+		activity = S.activity, quests = S.session.quests, kills = S.session.kills,
+		uptime = os.clock() - S.session.start, time = os.time(),
+	}
+	pcall(function() writefile(ACC_DIR .. "/" .. lp.UserId .. ".json", HttpService:JSONEncode(data)) end)
+end
+local function readAccounts()
+	local out = {}
+	if not (listfiles and readfile) then return out end
+	local ok, files = pcall(listfiles, ACC_DIR)
+	if not ok then return out end
+	for _, f in ipairs(files) do
+		if f:sub(-5) == ".json" then
+			local okR, d = pcall(function() return HttpService:JSONDecode(readfile(f)) end)
+			if okR and type(d) == "table" then table.insert(out, d) end
+		end
+	end
+	table.sort(out, function(a, b) return (a.name or "") < (b.name or "") end)
+	return out
+end
+maid:Give(task.spawn(function()
+	while S.running do writeAccountStatus() task.wait(15) end
+end))
+-- Periodic webhook report
+maid:Give(task.spawn(function()
+	local last = os.clock()
+	while S.running do
+		task.wait(10)
+		if Config.WebhookReportMin > 0 and os.clock() - last >= Config.WebhookReportMin * 60 then
+			last = os.clock()
+			webhook("📊 Farm report", string.format("Honey: **%s** (+%s, %s/h)\nQuests: %d • Kills: %d • Tokens: %d\nUptime: %s • Doing: %s",
+				fmtNum(honey()), fmtNum(S.session.honey), fmtNum(honeyPerHour()), S.session.quests, S.session.kills,
+				S.session.tokens, fmtTime(os.clock() - S.session.start), S.activity), 16759328)
+		end
+	end
+end))
+
+-- ============================================================
+-- 27. GUI
+-- ============================================================
+local Theme = {
+	Bg = Color3.fromRGB(20, 20, 26), Panel = Color3.fromRGB(29, 29, 37), Panel2 = Color3.fromRGB(42, 42, 54),
+	Accent = Color3.fromRGB(255, 186, 38), Text = Color3.fromRGB(236, 236, 242), Sub = Color3.fromRGB(150, 150, 168),
+	Good = Color3.fromRGB(87, 242, 135), Warn = Color3.fromRGB(254, 200, 60), Bad = Color3.fromRGB(237, 66, 69),
+}
+local FONT, FONT_B = Enum.Font.Gotham, Enum.Font.GothamBold
+
+-- ---------- Language (Settings -> Language). English text is the key; VI holds Vietnamese. ----------
+local VI = {
+	-- tabs
+	["tab:Auto Farm"] = "Tự động Farm", ["tab:Auto Quest"] = "Nhiệm vụ", ["tab:Auto Collect"] = "Thu thập", ["tab:Mobs & Boss"] = "Quái & Boss",
+	["tab:Items & Craft"] = "Vật phẩm & Chế tạo", ["tab:Smart Farm"] = "Farm thông minh", ["tab:Statistics"] = "Thống kê",
+	["tab:Webhook"] = "Webhook", ["tab:Accounts"] = "Tài khoản", ["tab:Performance"] = "Hiệu năng", ["tab:Settings"] = "Cài đặt", ["tab:Log"] = "Nhật ký",
+	-- Auto Farm
+	["Farming"] = "Farm", ["Auto Farm"] = "Tự động farm", ["Field"] = "Cánh đồng",
+	["Lock to selected field (quest/sprout/smart won't move you)"] = "Khoá cánh đồng đã chọn (nhiệm vụ / mầm cây / thông minh không đổi chỗ)",
+	["Pattern"] = "Kiểu farm", ["Swing tool"] = "Vung dụng cụ", ["Collect tokens in field"] = "Nhặt token trên cánh đồng",
+	["Token radius"] = "Bán kính nhặt token", ["Walk speed for tokens (0 = normal)"] = "Tốc độ đi khi nhặt token (0 = bình thường)",
+	["Convert & sprinkler"] = "Đổi mật & vòi tưới", ["Auto convert"] = "Tự đổi mật", ["Convert at bag %"] = "Đổi mật khi túi đầy %",
+	["Convert timeout"] = "Thời gian đổi mật tối đa", ["Place sprinkler on field change"] = "Đặt vòi tưới khi đổi cánh đồng",
+	["Sprinkler count"] = "Số vòi tưới", ["Auto claim hive"] = "Tự nhận tổ", ["Allowed fields (none selected = all)"] = "Cánh đồng được phép (không chọn = tất cả)",
+	["Fields"] = "Cánh đồng",
+	-- Auto Quest
+	["Quests"] = "Nhiệm vụ", ["Auto Quest"] = "Tự làm nhiệm vụ", ["Complete finished quests"] = "Tự trả nhiệm vụ đã xong",
+	["Accept story quests"] = "Nhận nhiệm vụ cốt truyện", ["Accept repeatable (pool) quests"] = "Nhận nhiệm vụ lặp lại",
+	["Quest-guided farming / mobs / items / toys"] = "Theo nhiệm vụ: tự chọn cánh đồng / quái / vật phẩm / máy",
+	["Include event NPCs not in this map"] = "Gồm cả NPC sự kiện không có trên bản đồ", ["Disabled NPCs"] = "NPC bị tắt", ["NPCs to skip"] = "Bỏ qua các NPC",
+	-- Auto Collect
+	["🎁  Dispensers & boosters"] = "🎁  Máy phát quà & tăng tốc",
+	["The script goes to a machine once its cooldown is over and uses it for you. Tick the machines you want in the panels below. The number in brackets is the machine's cooldown."] =
+		"Script tự chạy tới máy khi máy hết thời gian chờ và bấm dùng giúp bạn. Tích chọn những máy muốn dùng ở các mục bên dưới. Số trong ngoặc = thời gian chờ của máy.",
+	["Auto use dispensers"] = "Bật tự dùng máy phát quà",
+	["🍯  Dispensers"] = "🍯  Máy phát quà", ["🌼  Field boosters"] = "🌼  Tăng tốc cánh đồng", ["⏰  Clock & converters"] = "⏰  Đồng hồ & máy đổi mật",
+	["🧠  Memory Match (costs tickets)"] = "🧠  Memory Match (tốn vé)", ["📿  Amulet generators (cost materials)"] = "📿  Máy tạo bùa (tốn nguyên liệu)",
+	["📦  Other"] = "📦  Khác", ["Tick to use"] = "Tích để dùng", ["⏱️  Time left for selected machines"] = "⏱️  Thời gian còn lại của các máy đã chọn",
+	["🌱  Sprouts"] = "🌱  Mầm cây (Sprout)",
+	["When a sprout grows in a field, the script goes there to farm it for the rewards. Doesn't apply while \"Lock to selected field\" is on in Auto Farm."] =
+		"Khi có mầm cây mọc ở một cánh đồng, script tự sang đó farm để nhận phần thưởng. Không có tác dụng khi đang bật \"Khoá cánh đồng đã chọn\" ở tab Tự động Farm.",
+	["Farm fields with a sprout"] = "Tự farm cánh đồng có mầm cây",
+	["🎟️  Token pickup while farming"] = "🎟️  Nhặt token khi farm",
+	["By default every token in the field is picked up, ticked rare tokens first."] = "Mặc định script nhặt mọi token trên cánh đồng, token hiếm (đã tích ở mục dưới) được nhặt trước.",
+	["Only pick up ticked tokens (skip normal ones)"] = "Chỉ nhặt token đã tích (bỏ qua token thường)",
+	["Ability / boost tokens count as important"] = "Token kỹ năng / tăng tốc cũng tính là quan trọng",
+	["💎  Rare tokens to grab"] = "💎  Token hiếm cần nhặt",
+	["Tick the tokens you want first. Names come from the game itself."] = "Tích những token bạn muốn ưu tiên. Tên hiển thị lấy từ chính game.",
+	["Rare token list"] = "Danh sách token hiếm",
+	["hour"] = "giờ", ["hours"] = "giờ", ["min"] = "phút", ["sec"] = "giây",
+	["Ready"] = "Sẵn sàng", ["left"] = "còn", ["skipped for"] = "tạm bỏ qua", ["No machines selected"] = "Chưa chọn máy nào", ["skip"] = "bỏ qua",
+	-- Mobs
+	["Mobs & bosses"] = "Quái & boss", ["Auto Mob & Boss"] = "Tự săn quái & boss", ["Dodge (jump + circle)"] = "Né đòn (nhảy + chạy quanh)", ["Walk mode: Tween to mobs Walk can't reach"] = "Chế độ Walk: dùng Tween tới quái không đi bộ tới được", ["Coconut Crab: dive for tokens when safe (experimental)"] = "Cua dừa: lặn xuống nhặt token khi an toàn (thử nghiệm)",
+	["Mob fight timeout"] = "Thời gian đánh quái tối đa", ["Boss fight timeout"] = "Thời gian đánh boss tối đa", ["Retreat below HP"] = "Rút lui khi máu dưới", ["Hunt"] = "Săn",
+	-- Items
+	["Use again only when its boost runs out"] = "Chỉ dùng lại khi hiệu ứng đã hết giờ", ["boost off"] = "hết hiệu ứng",
+	["Glitter + Field Dice combo (field boost up to x4)"] = "Combo Glitter + Field Dice (tăng cánh đồng tới x4)",
+	["Tick both Glitter and Field Dice. While farming, Glitter boosts your field; when the boost is about to end, Glitter is used again if ready, otherwise Field Dice is rolled until it lands on the same field. Each hit adds a stack: x2, x3, x4 (+400%)."] =
+		"Tích cả Glitter và Field Dice. Khi đang farm, Glitter tăng cường cánh đồng của bạn; lúc hiệu ứng sắp hết thì dùng lại Glitter nếu đã hồi, không thì đổ Field Dice cho tới khi trúng đúng cánh đồng đó. Mỗi lần trúng cộng thêm 1 tầng: x2, x3, x4 (+400%).",
+	["Combo off: tick Glitter and Field Dice, and Auto use items"] = "Combo đang tắt: tích Glitter và Field Dice, và bật Tự dùng vật phẩm",
+	["Combo ready: waiting for Auto Farm in a field"] = "Combo sẵn sàng: chờ Tự động farm ở một cánh đồng",
+	["no boost yet (waiting for Glitter)"] = "chưa có tăng cường (đang chờ Glitter)",
+	["Boost items (extracts, Oil, Enzymes, Glue, Tropical Drink, Purple Potion, Super Smoothie...) are used again only when their timer ends. The 'every' timer below is for the other items."] =
+		"Vật phẩm có hiệu ứng (extract, Oil, Enzymes, Glue, Tropical Drink, Purple Potion, Super Smoothie...) chỉ được dùng lại khi hết giờ hiệu ứng. Thanh 'Dùng mỗi vật phẩm mỗi' bên dưới dành cho các vật phẩm còn lại.",
+	["Auto item"] = "Vật phẩm", ["Auto use items"] = "Tự dùng vật phẩm", ["Use each item every"] = "Dùng mỗi vật phẩm mỗi", ["Keep at least"] = "Giữ lại ít nhất",
+	["Items"] = "Vật phẩm", ["Blender"] = "Máy xay (Blender)", ["Auto craft"] = "Tự chế tạo", ["Recipe"] = "Công thức", ["Count per order"] = "Số lượng mỗi đơn",
+	["order in progress"] = "đang chế tạo", ["idle"] = "rảnh",
+	-- Auto craft & equip
+	["🎯  Auto craft & equip"] = "🎯  Tự chế tạo & trang bị", ["Auto craft & equip"] = "Tự chế tạo & trang bị",
+	["Pick an item. The script works out what you are missing, makes it in the Blender or buys it from the shops, then buys and equips the item."] =
+		"Chọn một món đồ. Script tự tính bạn còn thiếu gì, chế tạo bằng Blender hoặc mua ở shop, rồi mua và trang bị món đồ đó.",
+	["Item to get"] = "Món muốn lấy", ["Equip when owned"] = "Tự trang bị khi đã có", ["Wait until nothing is missing"] = "Chỉ chạy khi không còn thiếu gì",
+	["Buy Tickets with honey (very expensive)"] = "Mua Ticket bằng honey (rất đắt)", ["Pick an item above."] = "Hãy chọn một món ở trên.",
+	["Calculating…"] = "Đang tính…", ["Not sold in any shop"] = "Không có shop nào bán", ["No price for this item"] = "Không đọc được giá món này",
+	["ItemPackages module unavailable"] = "Không đọc được module ItemPackages", ["Owned and equipped"] = "Đã có và đang trang bị",
+	["Owned"] = "Đã có", ["not equipped yet"] = "chưa trang bị", ["Requirements not met"] = "Chưa đủ điều kiện mua", ["Honey"] = "Honey",
+	["To make / buy"] = "Cần chế tạo / mua", ["Blender time"] = "Thời gian Blender", ["Missing — farm or collect these"] = "Còn thiếu — cần farm hoặc nhặt thêm",
+	["Blender recipe locked"] = "chưa mở công thức Blender", ["Everything is ready to buy"] = "Đã đủ hết, sẵn sàng mua",
+	["Done"] = "Xong", ["Waiting for missing items"] = "Đang chờ đủ nguyên liệu còn thiếu", ["Waiting for honey"] = "Đang chờ đủ honey",
+	["Purchase refused"] = "Game từ chối mua",
+	["Buy missing ingredients from shops"] = "Tự mua nguyên liệu còn thiếu ở shop",
+	["🗺️  Craft route"] = "🗺️  Lộ trình chế tạo", ["Follow the route"] = "Chạy theo lộ trình",
+	["Press 📋 Choose items and tap the items in the order you want: the first tap becomes #1, the next #2, and so on. With 'Follow the route' and 'Auto craft & equip' on, the script makes #1, then #2... Items you already own are skipped. Use ▲ ▼ to change the order, ✕ to remove."] =
+		"Bấm 📋 Chọn món rồi chạm vào các món theo thứ tự bạn muốn: món chạm đầu tiên là số 1, tiếp theo là số 2, cứ thế. Bật 'Chạy theo lộ trình' và 'Tự chế tạo & trang bị' thì script làm số 1, xong tới số 2... Món đã có sẽ được bỏ qua. Dùng ▲ ▼ để đổi thứ tự, ✕ để xoá.",
+	["📋 Choose items"] = "📋 Chọn món",
+	["Tap an item to add it to the end of the route, tap it again to take it out. #1, #2... = its place in the route, ✅ = already owned (skipped)."] =
+		"Chạm vào món để thêm vào cuối lộ trình, chạm lại để bỏ ra. #1, #2... = vị trí trong lộ trình, ✅ = đã có (sẽ bỏ qua).",
+	["➕ Add selected item"] = "➕ Thêm món đang chọn", ["🗑 Clear route"] = "🗑 Xoá lộ trình",
+	["Pick an item in 'Item to get' first"] = "Hãy chọn món ở 'Món muốn lấy' trước", ["Already in the route"] = "Món này đã có trong lộ trình",
+	["Route is empty — add items in the Craft route list."] = "Lộ trình đang trống — hãy thêm món ở mục Lộ trình chế tạo.",
+	["Route finished — every item is owned"] = "Xong lộ trình — đã có đủ tất cả các món", ["Route finished"] = "Xong lộ trình",
+	["crafting now"] = "đang làm", ["waiting"] = "chờ tới lượt", ["not sold in any shop"] = "không shop nào bán",
+	-- Smart
+	["Smart farm"] = "Farm thông minh", ["Smart field selection"] = "Tự chọn cánh đồng tốt nhất", ["Explore each field for"] = "Thử mỗi cánh đồng trong",
+	["Re-explore after"] = "Đo lại sau", ["No samples yet. Turn on Auto Farm + Smart field selection."] = "Chưa có số liệu. Bật Tự động farm + Tự chọn cánh đồng tốt nhất.",
+	["sampled"] = "đã đo",
+	-- Route
+	-- Stats / webhook / accounts / performance
+	["Reset session"] = "Đặt lại phiên", ["Webhook URL"] = "Link Webhook", ["Ping text (e.g. <@id>)"] = "Tag người dùng (vd <@id>)",
+	["Quest completed"] = "Hoàn thành nhiệm vụ", ["Boss spawned / defeated"] = "Boss xuất hiện / bị hạ", ["Disconnect"] = "Mất kết nối",
+	["Report every (0 = off)"] = "Báo cáo mỗi (0 = tắt)", ["Send test"] = "Gửi thử",
+	["Share status with other accounts"] = "Chia sẻ trạng thái với tài khoản khác", ["Clear stale accounts (>10 min)"] = "Xoá tài khoản cũ (>10 phút)",
+	["No account files yet"] = "Chưa có tài khoản nào", ["ago"] = "trước", ["No active quests"] = "Không có nhiệm vụ",
+	["FPS cap (0 = 60 default)"] = "Giới hạn FPS (0 = mặc định 60)", ["Disable 3D rendering"] = "Tắt hiển thị 3D",
+	["Disable particles/trails"] = "Tắt hiệu ứng hạt", ["Low quality + no shadows"] = "Đồ hoạ thấp + tắt bóng",
+	-- Settings
+	["Language"] = "Ngôn ngữ", ["Movement (travel + farming)"] = "Di chuyển (đi lại + farm)", ["Move mode"] = "Kiểu di chuyển",
+	["Tween speed"] = "Tốc độ Tween", ["Walk speed (0 = game)"] = "Tốc độ đi bộ (0 = theo game)",
+	["Noclip while farming (Tween mode)"] = "Đi xuyên vật khi farm (chế độ Tween)", ["Walk: reset if boxed in with no way out"] = "Walk: reset nhân vật khi bị kẹt không lối ra",
+	["General"] = "Chung", ["Anti-AFK"] = "Chống AFK", ["Show/hide key"] = "Phím ẩn/hiện", ["Save config now"] = "Lưu cài đặt",
+	["Reload config from file"] = "Tải lại cài đặt từ file", ["Reset config to defaults"] = "Khôi phục cài đặt gốc", ["Unload script"] = "Tắt script",
+	-- Log
+	["Copy log to clipboard"] = "Sao chép nhật ký", ["Clear log"] = "Xoá nhật ký",
+	["🧪  Auto use items"] = "🧪  Tự dùng vật phẩm",
+	["⚡  Boosts & Dice"] = "⚡  Hiệu ứng & Xúc xắc", ["🧪  Vials"] = "🧪  Lọ (Vial)",
+	["🪴  Planters"] = "🪴  Chậu cây (Planter)", ["🎈  Balloons"] = "🎈  Bóng bay", ["💾  Robo Drives"] = "💾  Robo Drive",
+	["Tick all"] = "Chọn tất cả", ["Untick all"] = "Bỏ chọn tất cả",
+	["Ticked machines show their status next to the name: green Ready, orange time left, yellow paused. Unticked ones show their cooldown in grey."] =
+		"Máy đã tích hiện trạng thái cạnh tên: xanh = Sẵn sàng, cam = thời gian còn lại, vàng = tạm dừng. Máy chưa tích hiện thời gian chờ màu xám.",
+	["paused"] = "tạm dừng",
+}
+local function isVI() return Config.Language == "Tiếng Việt" end
+-- Translate a GUI string (English in, current language out)
+local function T(s) if isVI() then return VI[s] or s end return s end
+-- Status-bar activity text: translate the leading verb
+local STATUS_VI = {
+	{ "^Farming ", "Đang farm " }, { "^Travelling to ", "Đang đi tới " }, { "^Hunting ", "Đang săn " }, { "^Converting at ", "Đang đổi mật tại " },
+	{ "^Using ", "Đang dùng " }, { "^Waiting for character", "Đang chờ nhân vật" }, { "^Waiting: ", "Đang chờ: " }, { "^Idle$", "Rảnh" },
+	{ "^Checking Blender order", "Kiểm tra máy xay" }, { "^Ordering ", "Đặt chế tạo " }, { " unreachable from here", " không tới được từ đây" },
+	{ "%(planning route%)", "(đang tìm đường)" },
+}
+local function trStatus(text)
+	if not isVI() then return text end
+	for _, p in ipairs(STATUS_VI) do text = text:gsub(p[1], p[2]) end
+	return text
+end
+-- Statistics panel format, per language
+local STATS_FMT = {
+	en = "<b>Honey</b>  %s   <font color='#57f287'>+%s</font>\n<b>Honey/hour</b>  %s\n<b>Pollen collected</b>  %s\n<b>Bag</b>  %s / %s (%d%%)\n<b>Tokens</b>  %d   <b>Quests</b>  %d   <b>Kills</b>  %d\n<b>Converts</b>  %d   <b>Toys</b>  %d   <b>Items used</b>  %d\n<b>Uptime</b>  %s\n<b>Now</b>  %s",
+	vi = "<b>Mật</b>  %s   <font color='#57f287'>+%s</font>\n<b>Mật/giờ</b>  %s\n<b>Phấn đã thu</b>  %s\n<b>Túi</b>  %s / %s (%d%%)\n<b>Token</b>  %d   <b>Nhiệm vụ</b>  %d   <b>Hạ quái</b>  %d\n<b>Lần đổi mật</b>  %d   <b>Máy đã dùng</b>  %d   <b>Vật phẩm đã dùng</b>  %d\n<b>Thời gian chạy</b>  %s\n<b>Đang làm</b>  %s",
+}
+
+-- Instance builder: props table + children list
+local function new(class, props, children)
+	local i = Instance.new(class)
+	for k, v in pairs(props or {}) do i[k] = v end
+	for _, c in ipairs(children or {}) do c.Parent = i end
+	return i
+end
+local function corner(r) return new("UICorner", { CornerRadius = UDim.new(0, r or 6) }) end
+local function pad(n) return new("UIPadding", { PaddingTop = UDim.new(0, n), PaddingBottom = UDim.new(0, n), PaddingLeft = UDim.new(0, n), PaddingRight = UDim.new(0, n) }) end
+local function tw(obj, props, t) TweenService:Create(obj, TweenInfo.new(t or 0.15, Enum.EasingStyle.Quad), props):Play() end
+
+local gui = new("ScreenGui", { Name = "BSSU_" .. math.random(100000, 999999), ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = true })
+if not pcall(function() gui.Parent = (gethui and gethui()) or CoreGui end) or not gui.Parent then gui.Parent = lp:WaitForChild("PlayerGui") end
+maid:Give(gui)
+
+local FULL = UDim2.fromOffset(700, 460)
+local main = new("Frame", { Parent = gui, Size = FULL, Position = UDim2.new(0.5, -350, 0.5, -230), BackgroundColor3 = Theme.Bg, BorderSizePixel = 0, ClipsDescendants = true },
+	{ corner(10), new("UIStroke", { Color = Theme.Panel2, Thickness = 1 }) })
+
+-- Top bar: title, minimize, close; also the drag handle
+local top = new("Frame", { Parent = main, Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = Theme.Panel, BorderSizePixel = 0 })
+new("TextLabel", { Parent = top, BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0, 300, 1, 0),
+	Text = "🐝  BSS Ultimate", Font = FONT_B, TextSize = 16, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Left })
+new("TextLabel", { Parent = top, BackgroundTransparency = 1, Position = UDim2.fromOffset(150, 0), Size = UDim2.new(0, 200, 1, 0),
+	Text = "v" .. VERSION .. " • " .. lp.Name, Font = FONT, TextSize = 12, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left })
+local function topBtn(text, x)
+	return new("TextButton", { Parent = top, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, x, 0.5, 0), Size = UDim2.fromOffset(28, 24),
+		BackgroundColor3 = Theme.Panel2, Text = text, Font = FONT_B, TextSize = 14, TextColor3 = Theme.Text, AutoButtonColor = true }, { corner(6) })
+end
+local btnClose = topBtn("✕", -8)
+local btnMin = topBtn("—", -42)
+
+local body = new("Frame", { Parent = main, Position = UDim2.fromOffset(0, 38), Size = UDim2.new(1, 0, 1, -38 - 28), BackgroundTransparency = 1 })
+local side = new("ScrollingFrame", { Parent = body, Size = UDim2.new(0, 150, 1, 0), BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, ScrollBarThickness = 2,
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y },
+	{ new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }), pad(8) })
+local pages = new("Frame", { Parent = body, Position = UDim2.fromOffset(150, 0), Size = UDim2.new(1, -150, 1, 0), BackgroundTransparency = 1 })
+
+-- Status bar: activity + bag + honey/h
+local statusBar = new("Frame", { Parent = main, Position = UDim2.new(0, 0, 1, -28), Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = Theme.Panel, BorderSizePixel = 0 })
+local statusDot = new("Frame", { Parent = statusBar, Position = UDim2.fromOffset(12, 10), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = Theme.Sub, BorderSizePixel = 0 }, { corner(4) })
+local statusText = new("TextLabel", { Parent = statusBar, BackgroundTransparency = 1, Position = UDim2.fromOffset(28, 0), Size = UDim2.new(0.6, 0, 1, 0),
+	Text = "Idle", Font = FONT, TextSize = 12, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd })
+local statusRight = new("TextLabel", { Parent = statusBar, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 0), Size = UDim2.new(0.4, 0, 1, 0),
+	Text = "", Font = FONT, TextSize = 12, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Right })
+UI.SetStatus = function(text)
+	statusText.Text = trStatus(text)
+	statusDot.BackgroundColor3 = (text == "Idle") and Theme.Sub or Theme.Good
+end
+
+-- Dragging (mouse + touch)
+do
+	local dragging, dragStart, startPos
+	maid:Give(top.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging, dragStart, startPos = true, i.Position, main.Position
+		end
+	end))
+	maid:Give(UIS.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			local d = i.Position - dragStart
+			main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end))
+	maid:Give(UIS.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+	end))
+end
+
+-- Minimize / expand
+local minimized = false
+btnMin.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	body.Visible, statusBar.Visible = not minimized, not minimized
+	tw(main, { Size = minimized and UDim2.fromOffset(FULL.X.Offset, 38) or FULL }, 0.2)
+	btnMin.Text = minimized and "▢" or "—"
+end)
+
+-- Show/hide hotkey
+maid:Give(UIS.InputBegan:Connect(function(i, gp)
+	if gp then return end
+	local ok, key = pcall(function() return Enum.KeyCode[Config.UIKey] end)
+	if ok and key and i.KeyCode == key then gui.Enabled = not gui.Enabled end
+end))
+
+-- Toasts
+local toastHolder = new("Frame", { Parent = gui, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 14), Size = UDim2.fromOffset(290, 500), BackgroundTransparency = 1 },
+	{ new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }) })
+UI.Notify = function(text, kind)
+	local color = (kind == "err" and Theme.Bad) or (kind == "warn" and Theme.Warn) or (kind == "ok" and Theme.Good) or Theme.Accent
+	local f = new("Frame", { Parent = toastHolder, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, BackgroundTransparency = 0.05 },
+		{ corner(8), new("UIStroke", { Color = color, Thickness = 1 }), pad(10),
+		  new("TextLabel", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Text = text, TextWrapped = true,
+			Font = FONT, TextSize = 13, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left }) })
+	task.delay(4, function() if f.Parent then f:Destroy() end end)
+end
+
+-- ---------- Tab + control builders ----------
+local Tab = {}
+Tab.__index = Tab
+local tabs = {}
+local function selectTab(t)
+	for _, o in ipairs(tabs) do
+		o.page.Visible = (o == t)
+		tw(o.btn, { BackgroundTransparency = (o == t) and 0 or 1, TextColor3 = (o == t) and Theme.Accent or Theme.Sub })
+	end
+end
+local function newTab(name, icon)
+	local t = setmetatable({ order = 0 }, Tab)
+	t.btn = new("TextButton", { Parent = side, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Panel2, BackgroundTransparency = 1,
+		Text = "  " .. icon .. "  " .. (isVI() and VI["tab:" .. name] or name), Font = FONT, TextSize = 13, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left,
+		AutoButtonColor = false, LayoutOrder = #tabs + 1 }, { corner(6) })
+	t.page = new("ScrollingFrame", { Parent = pages, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+		ScrollBarImageColor3 = Theme.Accent, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false },
+		{ new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }), pad(10) })
+	t.btn.MouseButton1Click:Connect(function() selectTab(t) end)
+	table.insert(tabs, t)
+	return t
+end
+-- Generic row container
+function Tab:Row(h)
+	self.order += 1
+	return new("Frame", { Parent = self.page, Size = UDim2.new(1, -4, 0, h or 34), BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, LayoutOrder = self.order }, { corner(6) })
+end
+local function rowLabel(r, text, w)
+	return new("TextLabel", { Parent = r, BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -(w or 150), 0, 34),
+		Text = T(text), Font = FONT, TextSize = 13, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd })
+end
+-- Section header
+function Tab:Section(text)
+	self.order += 1
+	new("TextLabel", { Parent = self.page, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), LayoutOrder = self.order,
+		Text = string.upper(T(text)), Font = FONT_B, TextSize = 11, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Left })
+end
+UI.Refreshers = {} -- re-rendered every 3s by the slow panel loop (live status text)
+-- Checklist bound to Config[key] (a {[item]=true} map). items = { {key, label, rightTextFn?}, ... }
+-- Each item is a full-width row: tick box, name, optional right-side status. columns = 1 or 2.
+function Tab:CheckList(key, items, columns)
+	columns = columns or 1
+	self.order += 1
+	local box = new("Frame", { Parent = self.page, Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = self.order },
+		{ new("UIGridLayout", { CellSize = UDim2.new(1 / columns, -4, 0, 30), CellPadding = UDim2.fromOffset(4, 4), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	for i, it in ipairs(items) do
+		local k, text, rightFn = it[1], it[2], it[3]
+		local row = new("TextButton", { Parent = box, BackgroundColor3 = Theme.Panel, Text = "", AutoButtonColor = false, LayoutOrder = i }, { corner(6) })
+		local tick = new("Frame", { Parent = row, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(18, 18),
+			BackgroundColor3 = Theme.Panel2, BorderSizePixel = 0 }, { corner(4) })
+		local mark = new("TextLabel", { Parent = tick, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Text = "✓", Font = FONT_B, TextSize = 14, TextColor3 = Theme.Bg })
+		local lbl = new("TextLabel", { Parent = row, BackgroundTransparency = 1, Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -42, 1, 0),
+			Text = text, Font = FONT, TextSize = 13, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd })
+		local function render()
+			local on = Config[key][k] == true
+			tick.BackgroundColor3 = on and Theme.Accent or Theme.Panel2
+			mark.Visible = on
+			lbl.TextColor3 = on and Theme.Text or Theme.Sub
+			-- status after the name, in a smaller grey font
+			if rightFn then
+				local status, colour = rightFn(on)
+				lbl.Text = text .. "  ·  " .. (status or "")
+				if on and colour then lbl.TextColor3 = colour end
+			end
+		end
+		row.MouseButton1Click:Connect(function()
+			local m = Config[key]
+			m[k] = (not m[k]) or nil
+			setConfig(key, m)
+		end)
+		onChange(key, render)
+		table.insert(UI.Refreshers, render)
+		task.defer(function() pcall(render) end)
+	end
+end
+-- Two buttons side by side in one row
+function Tab:ButtonPair(t1, cb1, t2, cb2)
+	local r = self:Row()
+	local function mk(text, cb, x)
+		local b = new("TextButton", { Parent = r, Position = UDim2.new(x, 4, 0, 4), Size = UDim2.new(0.5, -8, 1, -8), BackgroundColor3 = Theme.Panel2,
+			Text = T(text), Font = FONT_B, TextSize = 12, TextColor3 = Theme.Accent, AutoButtonColor = true }, { corner(5) })
+		b.MouseButton1Click:Connect(function() pcall(cb) end)
+	end
+	mk(t1, cb1, 0)
+	mk(t2, cb2, 0.5)
+end
+-- Collapsible group ("stack" panel). Returns an object with the same control methods
+-- (Toggle, Slider, Multi, ...) whose rows go inside the group. Click the header to open/close.
+function Tab:Group(title, open)
+	self.order += 1
+	local holder = new("Frame", { Parent = self.page, Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = Theme.Bg, BorderSizePixel = 0, LayoutOrder = self.order },
+		{ corner(8), new("UIStroke", { Color = Theme.Panel2, Thickness = 1 }),
+		  new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }),
+		  new("UIPadding", { PaddingBottom = UDim.new(0, 6) }) })
+	local header = new("TextButton", { Parent = holder, Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = Theme.Panel2,
+		Text = "", AutoButtonColor = false, LayoutOrder = 0 }, { corner(8) })
+	local label = new("TextLabel", { Parent = header, BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0),
+		Text = "", Font = FONT_B, TextSize = 13, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Left })
+	local body = new("Frame", { Parent = holder, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 1 },
+		{ new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }),
+		  new("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 2) }) })
+	local group = setmetatable({ order = 0, page = body }, Tab)
+	local function render()
+		body.Visible = open
+		label.Text = (open and "▾   " or "▸   ") .. T(title)
+	end
+	header.MouseButton1Click:Connect(function() open = not open render() end)
+	render()
+	return group
+end
+-- On/off switch bound to Config[key]
+function Tab:Toggle(text, key, cb)
+	local r = self:Row()
+	rowLabel(r, text, 70)
+	local sw = new("TextButton", { Parent = r, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(42, 22),
+		BackgroundColor3 = Theme.Panel2, Text = "", AutoButtonColor = false }, { corner(11) })
+	local knob = new("Frame", { Parent = sw, Size = UDim2.fromOffset(18, 18), Position = UDim2.fromOffset(2, 2), BackgroundColor3 = Theme.Sub, BorderSizePixel = 0 }, { corner(9) })
+	local function render()
+		local on = Config[key] == true
+		tw(sw, { BackgroundColor3 = on and Theme.Accent or Theme.Panel2 })
+		tw(knob, { Position = on and UDim2.fromOffset(22, 2) or UDim2.fromOffset(2, 2), BackgroundColor3 = on and Color3.new(1, 1, 1) or Theme.Sub })
+	end
+	sw.MouseButton1Click:Connect(function()
+		setConfig(key, not Config[key])
+		log("info", text .. ": " .. (Config[key] and "ON" or "OFF"))
+		if cb then cb(Config[key]) end
+	end)
+	onChange(key, render)
+	render()
+end
+-- Numeric slider bound to Config[key]
+function Tab:Slider(text, key, min, max, step, suffix)
+	local r = self:Row(48)
+	rowLabel(r, text, 90)
+	local valLbl = new("TextLabel", { Parent = r, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 0), Size = UDim2.fromOffset(80, 34),
+		Text = "", Font = FONT_B, TextSize = 13, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Right })
+	local bar = new("TextButton", { Parent = r, Position = UDim2.new(0, 10, 0, 32), Size = UDim2.new(1, -20, 0, 6), BackgroundColor3 = Theme.Panel2, Text = "", AutoButtonColor = false }, { corner(3) })
+	local fill = new("Frame", { Parent = bar, Size = UDim2.fromScale(0, 1), BackgroundColor3 = Theme.Accent, BorderSizePixel = 0 }, { corner(3) })
+	local function render()
+		local v = Config[key]
+		fill.Size = UDim2.fromScale(math.clamp((v - min) / (max - min), 0, 1), 1)
+		valLbl.Text = tostring(v) .. (suffix or "")
+	end
+	local dragging = false
+	local function setFromX(x)
+		local a = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+		local v = math.clamp(math.floor((min + (max - min) * a) / step + 0.5) * step, min, max)
+		if step < 1 then v = tonumber(string.format("%.2f", v)) end
+		if v ~= Config[key] then setConfig(key, v) end
+	end
+	bar.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = true setFromX(i.Position.X) end
+	end)
+	maid:Give(UIS.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then setFromX(i.Position.X) end
+	end))
+	maid:Give(UIS.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+	end))
+	onChange(key, render)
+	render()
+end
+-- Single choice dropdown; `options` may be a function (re-read on open)
+-- options: strings, or {configValue, label} pairs; cellW = option button width (default 160)
+function Tab:Dropdown(text, key, options, cellW)
+	local r = self:Row()
+	r.AutomaticSize = Enum.AutomaticSize.Y
+	rowLabel(r, text, 200)
+	local btn = new("TextButton", { Parent = r, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 5), Size = UDim2.fromOffset(180, 24),
+		BackgroundColor3 = Theme.Panel2, Text = tostring(Config[key]) .. "  ▾", Font = FONT, TextSize = 12, TextColor3 = Theme.Text, TextTruncate = Enum.TextTruncate.AtEnd }, { corner(5) })
+	local list = new("Frame", { Parent = r, Position = UDim2.fromOffset(8, 36), Size = UDim2.new(1, -16, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Visible = false },
+		{ new("UIGridLayout", { CellSize = UDim2.fromOffset(cellW or 160, 24), CellPadding = UDim2.fromOffset(4, 4) }), new("UIPadding", { PaddingBottom = UDim.new(0, 8) }) })
+	local function rebuild()
+		for _, c in ipairs(list:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+		local opts = type(options) == "function" and options() or options
+		for _, opt in ipairs(opts) do
+			local o, label = opt, opt
+			if type(opt) == "table" then o, label = opt[1], opt[2] end -- {value, shown text}
+			local b = new("TextButton", { Parent = list, BackgroundColor3 = (o == Config[key]) and Theme.Accent or Theme.Panel2, Text = label, Font = FONT, TextSize = 12,
+				TextColor3 = (o == Config[key]) and Theme.Bg or Theme.Text, TextTruncate = Enum.TextTruncate.AtEnd }, { corner(5) })
+			b.MouseButton1Click:Connect(function() setConfig(key, o) list.Visible = false end)
+		end
+	end
+	btn.MouseButton1Click:Connect(function() if not list.Visible then rebuild() end list.Visible = not list.Visible end)
+	onChange(key, function(v) btn.Text = tostring(v) .. "  ▾" end)
+end
+-- Multi-select chips; Config[key] is a {[option]=true} map
+function Tab:Multi(text, key, options)
+	local r = self:Row()
+	r.AutomaticSize = Enum.AutomaticSize.Y
+	rowLabel(r, text, 20)
+	local grid = new("Frame", { Parent = r, Position = UDim2.fromOffset(8, 34), Size = UDim2.new(1, -16, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 },
+		{ new("UIGridLayout", { CellSize = UDim2.fromOffset(160, 24), CellPadding = UDim2.fromOffset(4, 4) }), new("UIPadding", { PaddingBottom = UDim.new(0, 8) }) })
+	local opts = type(options) == "function" and options() or options
+	for _, opt in ipairs(opts) do
+		local o, text = opt, opt
+		if type(opt) == "table" then o, text = opt[1], opt[2] end -- {configKey, label}
+		local b = new("TextButton", { Parent = grid, Text = text, Font = FONT, TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd, AutoButtonColor = false }, { corner(5) })
+		local function render()
+			local on = Config[key][o] == true
+			b.BackgroundColor3 = on and Theme.Accent or Theme.Panel2
+			b.TextColor3 = on and Theme.Bg or Theme.Text
+		end
+		b.MouseButton1Click:Connect(function()
+			local m = Config[key]
+			m[o] = (not m[o]) or nil
+			setConfig(key, m)
+		end)
+		onChange(key, render)
+		render()
+	end
+end
+-- Text input bound to Config[key] (numbers parsed if `numeric`)
+function Tab:Input(text, key, placeholder, numeric)
+	local r = self:Row()
+	rowLabel(r, text, 250)
+	local box = new("TextBox", { Parent = r, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(230, 24),
+		BackgroundColor3 = Theme.Panel2, Text = tostring(Config[key]), PlaceholderText = placeholder or "", Font = FONT, TextSize = 12,
+		TextColor3 = Theme.Text, PlaceholderColor3 = Theme.Sub, ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd }, { corner(5) })
+	box.FocusLost:Connect(function()
+		local v = box.Text
+		if numeric then v = tonumber(v) or Config[key] end
+		setConfig(key, v)
+		box.Text = tostring(Config[key])
+	end)
+end
+function Tab:Button(text, cb)
+	local r = self:Row()
+	local b = new("TextButton", { Parent = r, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = T(text), Font = FONT_B, TextSize = 13, TextColor3 = Theme.Accent })
+	b.MouseButton1Click:Connect(function() task.spawn(function() local ok, e = pcall(cb) if not ok then log("err", text .. ": " .. tostring(e)) end end) end)
+end
+-- Small grey explanation line (no background)
+function Tab:Note(text)
+	self.order += 1
+	new("TextLabel", { Parent = self.page, BackgroundTransparency = 1, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = self.order, Text = T(text), TextWrapped = true, Font = FONT, TextSize = 12, TextColor3 = Theme.Sub,
+		TextXAlignment = Enum.TextXAlignment.Left }, { new("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingTop = UDim.new(0, 2) }) })
+end
+-- Multi-line rich text label; returns a setter
+function Tab:Label(text)
+	local r = self:Row()
+	r.AutomaticSize = Enum.AutomaticSize.Y
+	local l = new("TextLabel", { Parent = r, BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		Text = text, RichText = true, TextWrapped = true, Font = FONT, TextSize = 13, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top }, { new("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }) })
+	return function(t) l.Text = t end
+end
+
+-- ---------- Tabs ----------
+local tFarm   = newTab("Auto Farm", "🌻")
+local tQuest  = newTab("Auto Quest", "📜")
+local tCollect= newTab("Auto Collect", "🎟️")
+local tMob    = newTab("Mobs & Boss", "⚔️")
+local tItem   = newTab("Items & Craft", "🧪")
+local tSmart  = newTab("Smart Farm", "🧠")
+local tStats  = newTab("Statistics", "📊")
+local tHook   = newTab("Webhook", "🔔")
+local tAcc    = newTab("Accounts", "👥")
+local tPerf   = newTab("Performance", "⚡")
+local tSet    = newTab("Settings", "⚙️")
+local tLog    = newTab("Log", "📝")
+
+-- Auto Farm
+tFarm:Section("Farming")
+tFarm:Toggle("Auto Farm", "AutoFarm")
+tFarm:Dropdown("Field", "FarmField", fieldNames)
+tFarm:Toggle("Lock to selected field (quest/sprout/smart won't move you)", "FieldLock")
+tFarm:Dropdown("Pattern", "FarmPattern", { "Zigzag", "Circle", "Random" })
+tFarm:Toggle("Swing tool", "SwingTool")
+
+tFarm:Toggle("Collect tokens in field", "CollectTokensInField")
+tFarm:Slider("Token radius", "TokenRadius", 20, 120, 5, " st")
+tFarm:Slider("Walk speed for tokens (0 = normal)", "TokenWalkSpeed", 0, 100, 1)
+tFarm:Section("Convert & sprinkler")
+tFarm:Toggle("Auto convert", "AutoConvert")
+tFarm:Slider("Convert at bag %", "ConvertAt", 50, 100, 1, "%")
+tFarm:Slider("Convert timeout", "ConvertTimeout", 60, 900, 30, " s")
+tFarm:Toggle("Place sprinkler on field change", "PlaceSprinkler")
+tFarm:Slider("Sprinkler count", "SprinklerCount", 1, 4, 1)
+tFarm:Toggle("Auto claim hive", "AutoClaimHive")
+tFarm:Section("Allowed fields (none selected = all)")
+tFarm:Multi("Fields", "FieldWhitelist", fieldNames)
+
+-- Auto Quest
+tQuest:Section("Quests")
+tQuest:Toggle("Auto Quest", "AutoQuest")
+tQuest:Toggle("Complete finished quests", "QuestComplete")
+tQuest:Toggle("Accept story quests", "QuestGive")
+tQuest:Toggle("Accept repeatable (pool) quests", "QuestPools")
+tQuest:Toggle("Quest-guided farming / mobs / items / toys", "QuestGuidedFarm")
+tQuest:Toggle("Include event NPCs not in this map", "QuestAbsentNPCs")
+tQuest:Section("Disabled NPCs")
+tQuest:Multi("NPCs to skip", "QuestNPCsOff", function()
+	local t, seen = {}, {}
+	local ok, all = pcall(function() return G.Quests:GetAllQuests() end)
+	if ok then for _, d in pairs(all) do if type(d) == "table" and d.NPC and not seen[d.NPC] and workspace.NPCs:FindFirstChild(d.NPC) then seen[d.NPC] = true table.insert(t, d.NPC) end end end
+	table.sort(t)
+	return t
+end)
+local setQuestInfo = tQuest:Label("…")
+
+-- Auto Collect (stacked, collapsible groups)
+-- Human-friendly duration: 79200 -> "22 hours", 900 -> "15 min"
+local function fmtDur(s)
+	s = tonumber(s) or 0
+	if s >= 3600 then
+		local h = s / 3600
+		return (s % 3600 == 0 and string.format("%d %s", h, T(h == 1 and "hour" or "hours"))) or string.format("%.1f %s", h, T("hours"))
+	end
+	if s >= 60 then return string.format("%d %s", s // 60, T("min")) end
+	return string.format("%d %s", s, T("sec"))
+end
+-- Right-side status for a machine row: cooldown when unticked, live state when ticked
+local function toyStatus(name)
+	return function(on)
+		local toy = workspace.Toys:FindFirstChild(name)
+		if not toy then return "" end
+		if not on then return fmtDur(val(toy, "Cooldown")) end
+		local b = (S.toyBackoff[name] or 0) - os.clock()
+		if b > 0 then return T("paused") .. " " .. fmtTime(b), Theme.Warn end
+		local r = toyReadyIn(toy)
+		if r <= 0 then return T("Ready"), Theme.Good end
+		return fmtTime(r), Theme.Accent
+	end
+end
+local setDispInfo = function() end -- (status now lives on each row)
+
+local gDisp = tCollect:Group("🎁  Dispensers & boosters", true)
+gDisp:Note("The script goes to a machine once its cooldown is over and uses it for you. Tick the machines you want in the panels below. The number in brackets is the machine's cooldown.")
+gDisp:Toggle("Auto use dispensers", "AutoDispensers")
+gDisp:Note("Ticked machines show their status next to the name: green Ready, orange time left, yellow paused. Unticked ones show their cooldown in grey.")
+local CAT_TITLE = {
+	["Dispensers"] = "🍯  Dispensers", ["Field boosters"] = "🌼  Field boosters", ["Clock & converters"] = "⏰  Clock & converters",
+	["Memory Match"] = "🧠  Memory Match (costs tickets)", ["Amulet generators"] = "📿  Amulet generators (cost materials)", ["Other"] = "📦  Other",
+}
+for _, cat in ipairs({ "Dispensers", "Field boosters", "Clock & converters", "Memory Match", "Amulet generators", "Other" }) do
+	local items = {}
+	for _, n in ipairs(toyList()) do
+		if toyCategory(n) == cat then table.insert(items, { n, (n:gsub(" Dispenser$", "")), toyStatus(n) }) end
+	end
+	if #items > 0 then
+		local g = gDisp:Group(T(CAT_TITLE[cat]) .. "  ·  " .. #items, cat == "Dispensers")
+		g:ButtonPair("Tick all", function()
+			local m = Config.Dispensers
+			for _, it in ipairs(items) do m[it[1]] = true end
+			setConfig("Dispensers", m)
+		end, "Untick all", function()
+			local m = Config.Dispensers
+			for _, it in ipairs(items) do m[it[1]] = nil end
+			setConfig("Dispensers", m)
+		end)
+		g:CheckList("Dispensers", items, 1)
+	end
+end
+
+local gSprout = tCollect:Group("🌱  Sprouts", false)
+gSprout:Note("When a sprout grows in a field, the script goes there to farm it for the rewards. Doesn't apply while \"Lock to selected field\" is on in Auto Farm.")
+gSprout:Toggle("Farm fields with a sprout", "CollectSprouts")
+
+local gTok = tCollect:Group("🎟️  Token pickup while farming", true)
+gTok:Note("By default every token in the field is picked up, ticked rare tokens first.")
+gTok:Toggle("Only pick up ticked tokens (skip normal ones)", "TokenOnly")
+gTok:Toggle("Ability / boost tokens count as important", "TokenAbility")
+
+local gRare = tCollect:Group("💎  Rare tokens to grab", false)
+gRare:Note("Tick the tokens you want first. Names come from the game itself.")
+local rareItems = {}
+do
+	-- only tokens that exist on this build, shown with the game's own display name
+	local have, types = {}, {}
+	for _, k in pairs(S.texMap) do have[k] = true end
+	pcall(function() types = G.EggTypes.GetTypes() end)
+	for _, k in ipairs(RARE_TOKENS) do
+		if have[k] then
+			local d = types[k]
+			table.insert(rareItems, { k, (type(d) == "table" and d.DisplayName) or k })
+		end
+	end
+end
+gRare:ButtonPair("Tick all", function()
+	local m = Config.TokenPick
+	for _, it in ipairs(rareItems) do m[it[1]] = true end
+	setConfig("TokenPick", m)
+end, "Untick all", function()
+	setConfig("TokenPick", {})
+end)
+gRare:CheckList("TokenPick", rareItems, 2)
+
+-- Mobs
+tMob:Section("Mobs & bosses")
+tMob:Toggle("Auto Mob & Boss", "AutoMobs")
+tMob:Toggle("Dodge (jump + circle)", "MobDodge")
+tMob:Toggle("Walk mode: Tween to mobs Walk can't reach", "MobTweenFallback")
+tMob:Toggle("Coconut Crab: dive for tokens when safe (experimental)", "CrabTokenDive")
+tMob:Slider("Mob fight timeout", "MobTimeout", 20, 180, 5, " s")
+tMob:Slider("Boss fight timeout", "BossTimeout", 60, 1800, 30, " s")
+tMob:Slider("Retreat below HP", "MobRetreatHP", 0, 90, 5, "%")
+tMob:Multi("Hunt", "MobTypes", MOB_TYPES)
+local setMobInfo = tMob:Label("…")
+
+-- Items
+-- Auto use items: one collapsible stack; item list A→Z with live count / boost timer per row
+local gItems = tItem:Group("🧪  Auto use items", true)
+gItems:Toggle("Auto use items", "AutoItems")
+gItems:Toggle("Use again only when its boost runs out", "ItemWaitBuff")
+gItems:Note("Boost items (extracts, Oil, Enzymes, Glue, Tropical Drink, Purple Potion, Super Smoothie...) are used again only when their timer ends. The 'every' timer below is for the other items.")
+gItems:Slider("Use each item every", "ItemEvery", 30, 3600, 30, " s")
+gItems:Slider("Keep at least", "ItemKeep", 0, 100, 1)
+gItems:Toggle("Glitter + Field Dice combo (field boost up to x4)", "FieldBoostCombo")
+gItems:Note("Tick both Glitter and Field Dice. While farming, Glitter boosts your field; when the boost is about to end, Glitter is used again if ready, otherwise Field Dice is rolled until it lands on the same field. Each hit adds a stack: x2, x3, x4 (+400%).")
+UI.setComboInfo = gItems:Label("…") -- filled by the slow refresh loop
+do
+	local list = {}
+	for _, it in ipairs(getUsableItems()) do
+		local item = it
+		-- row status: how many you have, and for boost items the time left (green) or "boost off"
+		table.insert(list, { item.key, item.display, function(on)
+			local st = stats()
+			local txt = "x" .. fmtNum(st and st.Eggs and st.Eggs[item.key] or 0)
+			if item.buff and st then
+				local left = buffLeft(item.display, item.buffDur, st)
+				if left > 0 then return txt .. "  ·  ⏳ " .. fmtTime(left), Theme.Good end
+				return txt .. "  ·  " .. T("boost off"), Theme.Warn
+			end
+			return txt
+		end })
+	end
+	-- alphabetical by the name shown (case-insensitive)
+	table.sort(list, function(a, b) return a[2]:lower() < b[2]:lower() end)
+	-- one collapsible stack per kind of item (closed by default), rows A→Z inside each
+	local function itemCat(row)
+		local name = row[2]
+		for _, it in ipairs(getUsableItems()) do if it.key == row[1] and it.buff then return "Boosts" end end
+		if name:find("Dice") or name == "Glitter" then return "Boosts" end -- dice + Glitter share the Boosts stack
+		if name:find("Vial") then return "Vials" end
+		if name:find("Planter") then return "Planters" end
+		if name:find("Balloon") then return "Balloons" end
+		if name:find("Drive") then return "Robo Drives" end
+		return "Other"
+	end
+	local ITEM_CAT_TITLE = {
+		Boosts = "⚡  Boosts & Dice", Vials = "🧪  Vials", Planters = "🪴  Planters",
+		Balloons = "🎈  Balloons", ["Robo Drives"] = "💾  Robo Drives", Other = "📦  Other",
+	}
+	for _, cat in ipairs({ "Boosts", "Vials", "Planters", "Balloons", "Robo Drives", "Other" }) do
+		local rows = {}
+		for _, row in ipairs(list) do if itemCat(row) == cat then table.insert(rows, row) end end
+		if #rows > 0 then
+			local g = gItems:Group(T(ITEM_CAT_TITLE[cat]) .. "  ·  " .. #rows, false)
+			g:CheckList("ItemsOn", rows, 2)
+		end
+	end
+end
+tItem:Section("Blender")
+tItem:Toggle("Auto craft", "AutoBlender")
+-- recipes A→Z
+tItem:Dropdown("Recipe", "BlenderRecipe", { "BlueExtract", "CausticWax", "Enzymes", "FieldDice", "Glitter", "Glue", "Gumdrops", "HardWax", "LoadedDice", "MoonCharm", "Oil", "PurplePotion", "RedExtract", "SmoothDice", "SoftWax", "StarJelly", "SuperSmoothie", "SwirledWax", "TropicalDrink", "Turpentine" })
+tItem:Slider("Count per order", "BlenderCount", 1, 50, 1)
+local setItemInfo = tItem:Label("…")
+
+-- Auto craft & equip (planner + executor live in section 17a)
+local gCraft = tItem:Group("🎯  Auto craft & equip", true)
+gCraft:Note("Pick an item. The script works out what you are missing, makes it in the Blender or buys it from the shops, then buys and equips the item.")
+-- cheapest first, honey price shown next to each name
+gCraft:Dropdown("Item to get", "CraftTarget", function()
+	pcall(sortTargets)
+	local opts = {}
+	for _, name in ipairs(Shop.targetList) do
+		table.insert(opts, { name, name .. "  ·  🍯 " .. fmtNum(Shop.price[name] or 0) })
+	end
+	return opts
+end, 235)
+gCraft:Toggle("Auto craft & equip", "AutoCraft")
+gCraft:Toggle("Equip when owned", "CraftEquip")
+gCraft:Toggle("Wait until nothing is missing", "CraftWaitAll")
+gCraft:Toggle("Buy missing ingredients from shops", "CraftShopBuy")
+gCraft:Toggle("Buy Tickets with honey (very expensive)", "CraftBuyTickets")
+local setCraftInfo = gCraft:Label("…")
+-- Plan as readable lines: price check, what will be made/bought, what must be farmed
+local function craftInfoText(P)
+	local cur = S.craftActive
+	if Config.CraftUseQueue then
+		if #Config.CraftQueue == 0 then return T("Route is empty — add items in the Craft route list.") end
+		if cur == "" then return "<font color='#57f287'>✅ " .. T("Route finished — every item is owned") .. "</font>" end
+	elseif Config.CraftTarget == "" then return T("Pick an item above.") end
+	if not P or P.target ~= cur then return T("Calculating…") end
+	if P.error then return "<font color='#ed4245'>" .. T(P.error) .. "</font>" end
+	local L = {}
+	local head = "<b>" .. P.target .. "</b>  <font color='#9696a8'>(" .. tostring(P.shop) .. ")</font>"
+	if Config.CraftUseQueue then
+		-- position in the route: "🗺️ 2/5"
+		local idx = 0
+		for i, n in ipairs(Config.CraftQueue) do if n == cur then idx = i end end
+		head = string.format("🗺️ %d/%d  ", idx, #Config.CraftQueue) .. head
+	end
+	if P.equipped then return head .. "\n<font color='#57f287'>✅ " .. T("Owned and equipped") .. "</font>" end
+	if P.owned then return head .. "\n<font color='#57f287'>✅ " .. T("Owned") .. "</font> — " .. T("not equipped yet") end
+	if P.locked then head ..= "\n<font color='#ed4245'>🔒 " .. T("Requirements not met") .. "</font>" end
+	table.insert(L, head)
+	local h = honey()
+	table.insert(L, string.format("%s 🍯 %s: <font color='%s'>%s / %s</font>", h >= P.honeyNeed and "✅" or "⬜", T("Honey"),
+		h >= P.honeyNeed and "#57f287" or "#fec83c", fmtNum(h), fmtNum(P.honeyNeed)))
+	for _, r in ipairs(P.top) do
+		local ok = r.have >= r.need
+		table.insert(L, string.format("%s %s: <font color='%s'>%s / %s</font>", ok and "✅" or "⬜", itemName(r.k),
+			ok and "#57f287" or "#fec83c", fmtNum(r.have), fmtNum(r.need)))
+	end
+	if P.blending then
+		table.insert(L, string.format("⚙️ %s: %s x%d — %s", T("Blender"), itemName(P.blending.recipe), P.blending.count,
+			P.blending.left > 0 and (T("left") .. " " .. fmtTime(P.blending.left)) or T("Ready")))
+	end
+	if #P.steps > 0 then
+		-- same item can appear more than once in the tree: show totals, in plan order
+		local order, tot = {}, {}
+		for _, s in ipairs(P.steps) do
+			local key = s.kind .. ":" .. s.item
+			if not tot[key] then tot[key] = 0 table.insert(order, { kind = s.kind, item = s.item, key = key }) end
+			tot[key] += (s.kind == "blend") and s.count or (s.amount * s.packs)
+		end
+		table.insert(L, "<b>" .. T("To make / buy") .. "</b>")
+		for _, o in ipairs(order) do
+			table.insert(L, string.format("   %s %s x%s", o.kind == "blend" and "🥤" or "🛒", itemName(o.item), fmtNum(tot[o.key])))
+		end
+		if P.blendSecs > 0 then table.insert(L, "   ⏱ " .. T("Blender time") .. " ~" .. fmtTime(P.blendSecs)) end
+	end
+	if #P.missingOrder > 0 then
+		table.insert(L, "<b><font color='#ed4245'>" .. T("Missing — farm or collect these") .. "</font></b>")
+		for _, k in ipairs(P.missingOrder) do
+			table.insert(L, string.format("   ❌ %s: %s%s", itemName(k), fmtNum(P.missing[k]),
+				P.lockedRecipe[k] and ("  <font color='#9696a8'>(" .. T("Blender recipe locked") .. ")</font>") or ""))
+		end
+	elseif #P.steps == 0 and not P.locked then
+		table.insert(L, "<font color='#57f287'>" .. T("Everything is ready to buy") .. "</font>")
+	end
+	if Config.AutoCraft and S.craftStatus then table.insert(L, "▶ " .. T(S.craftStatus)) end
+	return table.concat(L, "\n")
+end
+
+do -- Craft route GUI (block keeps its locals out of the main chunk)
+-- Craft route: numbered list, crafted one after another while "Follow the route" is on
+local gRoute = tItem:Group("🗺️  Craft route", true)
+gRoute:Note("Press 📋 Choose items and tap the items in the order you want: the first tap becomes #1, the next #2, and so on. With 'Follow the route' and 'Auto craft & equip' on, the script makes #1, then #2... Items you already own are skipped. Use ▲ ▼ to change the order, ✕ to remove.")
+gRoute:Toggle("Follow the route", "CraftUseQueue")
+local pickerOpen = false
+local renderPicker -- defined below; the buttons need it
+gRoute:ButtonPair("📋 Choose items", function()
+	pickerOpen = not pickerOpen
+	renderPicker()
+end, "🗑 Clear route", function()
+	setConfig("CraftQueue", {})
+end)
+-- Item picker: every shop item (cheapest first) as a tap-to-add tile
+gRoute.order += 1
+local picker = new("Frame", { Parent = gRoute.page, Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundTransparency = 1, LayoutOrder = gRoute.order, Visible = false },
+	{ new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }) })
+renderPicker = function()
+	picker.Visible = pickerOpen
+	for _, c in ipairs(picker:GetChildren()) do if not c:IsA("UIListLayout") then c:Destroy() end end
+	if not pickerOpen then return end
+	-- hint line
+	new("TextLabel", { Parent = picker, LayoutOrder = 0, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		Text = T("Tap an item to add it to the end of the route, tap it again to take it out. #1, #2... = its place in the route, ✅ = already owned (skipped)."),
+		TextWrapped = true, Font = FONT, TextSize = 12, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left },
+		{ new("UIPadding", { PaddingLeft = UDim.new(0, 6) }) })
+	-- two columns of tiles
+	local grid = new("Frame", { Parent = picker, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 },
+		{ new("UIGridLayout", { CellSize = UDim2.new(0.5, -4, 0, 30), CellPadding = UDim2.fromOffset(4, 4), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	pcall(sortTargets)
+	local pos = {} -- item -> its number in the route
+	for i, n in ipairs(Config.CraftQueue) do pos[n] = i end
+	for i, name in ipairs(Shop.targetList) do
+		local idx, owned = pos[name], S.craftOwnedMap[name]
+		local tile = new("TextButton", { Parent = grid, LayoutOrder = i, Text = "", AutoButtonColor = true,
+			BackgroundColor3 = idx and Theme.Accent or Theme.Panel }, { corner(6) })
+		new("TextLabel", { Parent = tile, BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 1, 0),
+			Text = (idx and ("#" .. idx .. "  ") or (owned and "✅ " or "")) .. name .. "  ·  🍯 " .. fmtNum(Shop.price[name] or 0),
+			Font = idx and FONT_B or FONT, TextSize = 12, TextColor3 = idx and Theme.Bg or (owned and Theme.Good or Theme.Text),
+			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd })
+		tile.MouseButton1Click:Connect(function()
+			local q = Config.CraftQueue
+			if pos[name] then
+				table.remove(q, pos[name])
+			else
+				table.insert(q, name)
+				log("info", "Craft route: added #" .. #q .. " " .. name)
+			end
+			setConfig("CraftQueue", q)
+		end)
+	end
+	-- close button
+	local done = new("TextButton", { Parent = picker, LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Panel2,
+		Text = "✔ " .. T("Done"), Font = FONT_B, TextSize = 13, TextColor3 = Theme.Accent }, { corner(6) })
+	done.MouseButton1Click:Connect(function() pickerOpen = false renderPicker() end)
+end
+onChange("CraftQueue", function() pcall(renderPicker) end)
+gRoute.order += 1
+local routeBox = new("Frame", { Parent = gRoute.page, Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundTransparency = 1, LayoutOrder = gRoute.order },
+	{ new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }) })
+-- move entry i up (-1) / down (+1), or remove it (0)
+local function routeEdit(i, delta)
+	local q = Config.CraftQueue
+	if delta == 0 then
+		table.remove(q, i)
+	else
+		local j = i + delta
+		if j < 1 or j > #q then return end
+		q[i], q[j] = q[j], q[i]
+	end
+	setConfig("CraftQueue", q)
+end
+-- one row per entry: "1.  Petal Wand  ·  🍯 1.50B  ·  ▶ crafting now"   [▲][▼][✕]
+local function renderRoute()
+	for _, c in ipairs(routeBox:GetChildren()) do if not c:IsA("UIListLayout") then c:Destroy() end end
+	local q = Config.CraftQueue
+	if #q == 0 then
+		new("TextLabel", { Parent = routeBox, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), Text = T("Route is empty — add items in the Craft route list."),
+			Font = FONT, TextSize = 12, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left }, { new("UIPadding", { PaddingLeft = UDim.new(0, 6) }) })
+		return
+	end
+	for i, name in ipairs(q) do
+		local row = new("Frame", { Parent = routeBox, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, LayoutOrder = i }, { corner(6) })
+		local active = Config.CraftUseQueue and name == S.craftActive
+		local status, colour
+		if not Shop.targets[name] then status, colour = T("not sold in any shop"), Theme.Bad
+		elseif S.craftOwnedMap[name] then status, colour = "✅ " .. T("Owned"), Theme.Good
+		elseif active then status, colour = "▶ " .. T("crafting now"), Theme.Accent
+		else status, colour = "⏳ " .. T("waiting"), Theme.Sub end
+		new("TextLabel", { Parent = row, BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -116, 1, 0),
+			Text = string.format("%d.  %s  ·  🍯 %s  ·  %s", i, name, fmtNum(Shop.price[name] or 0), status),
+			Font = active and FONT_B or FONT, TextSize = 13, TextColor3 = colour,
+			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd })
+		for b, spec in ipairs({ { "▲", -1 }, { "▼", 1 }, { "✕", 0 } }) do
+			local btn = new("TextButton", { Parent = row, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6 - (3 - b) * 32, 0.5, 0),
+				Size = UDim2.fromOffset(28, 22), BackgroundColor3 = Theme.Panel2, Text = spec[1], Font = FONT_B, TextSize = 12,
+				TextColor3 = spec[2] == 0 and Theme.Bad or Theme.Accent }, { corner(5) })
+			btn.MouseButton1Click:Connect(function() routeEdit(i, spec[2]) end)
+		end
+	end
+end
+onChange("CraftQueue", function() pcall(renderRoute) end)
+onChange("CraftUseQueue", function() pcall(renderRoute) end)
+table.insert(UI.Refreshers, renderRoute) -- status column refreshes every 3s
+task.defer(function() pcall(renderRoute) end)
+end
+
+-- Smart
+tSmart:Section("Smart farm")
+tSmart:Toggle("Smart field selection", "SmartFarm")
+tSmart:Slider("Explore each field for", "SmartExploreSec", 30, 600, 10, " s")
+tSmart:Slider("Re-explore after", "SmartReexploreMin", 10, 240, 5, " min")
+local setSmartInfo = tSmart:Label("…")
+
+-- Stats
+local setStats = tStats:Label("…")
+local spark = tStats:Row(70)
+local sparkBars = {}
+for i = 1, 30 do
+	sparkBars[i] = new("Frame", { Parent = spark, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new((i - 1) / 30, 10, 1, -8), Size = UDim2.new(1 / 30, -3, 0, 2), BackgroundColor3 = Theme.Accent, BorderSizePixel = 0 })
+end
+tStats:Button("Reset session", function()
+	S.session = { start = os.clock(), honey = 0, pollen = 0, tokens = 0, quests = 0, kills = 0, converts = 0, toys = 0, items = 0 }
+	S.honeyBins = {}
+end)
+
+-- Webhook
+tHook:Section("Discord")
+tHook:Input("Webhook URL", "WebhookURL", "https://discord.com/api/webhooks/...")
+tHook:Input("Ping text (e.g. <@id>)", "WebhookPing", "")
+tHook:Toggle("Quest completed", "WebhookQuests")
+tHook:Toggle("Boss spawned / defeated", "WebhookBoss")
+tHook:Toggle("Disconnect", "WebhookDisconnect")
+tHook:Slider("Report every (0 = off)", "WebhookReportMin", 0, 240, 5, " min")
+tHook:Button("Send test", function() webhook("🐝 Test", "Webhook works for " .. lp.Name, 16759328) end)
+
+-- Accounts
+tAcc:Toggle("Share status with other accounts", "MultiAccount")
+local setAccInfo = tAcc:Label("…")
+tAcc:Button("Clear stale accounts (>10 min)", function()
+	if not (listfiles and delfile) then return end
+	for _, f in ipairs(listfiles(ACC_DIR)) do
+		local ok, d = pcall(function() return HttpService:JSONDecode(readfile(f)) end)
+		if ok and type(d) == "table" and os.time() - (d.time or 0) > 600 then pcall(delfile, f) end
+	end
+end)
+
+-- Performance
+tPerf:Slider("FPS cap (0 = 60 default)", "PerfFps", 0, 240, 5)
+tPerf:Toggle("Disable 3D rendering", "PerfNo3D")
+tPerf:Toggle("Disable particles/trails", "PerfNoParticles")
+tPerf:Toggle("Low quality + no shadows", "PerfLowQuality")
+
+-- Settings
+tSet:Section("Language")
+tSet:Dropdown("Language", "Language", { "English", "Tiếng Việt" })
+onChange("Language", function()
+	-- rebuild the whole GUI in the new language (the script unloads its old copy itself)
+	pcall(function() writefile(CONFIG_PATH, HttpService:JSONEncode(Config)) end) -- new language must be on disk first
+	task.delay(0.4, function()
+		local ok, code = pcall(readfile, SCRIPT_PATH)
+		if ok and code then local f = loadstring(code) if f then f() end end
+	end)
+end)
+tSet:Section("Movement (travel + farming)")
+tSet:Dropdown("Move mode", "TravelMode", { "Tween", "Walk" })
+tSet:Slider("Tween speed", "TravelSpeed", 30, 200, 5, " st/s")
+tSet:Slider("Walk speed (0 = game)", "WalkSpeed", 0, 100, 1)
+tSet:Toggle("Noclip while farming (Tween mode)", "FarmNoclip")
+tSet:Toggle("Walk: reset if boxed in with no way out", "WalkStuckReset")
+tSet:Section("General")
+tSet:Toggle("Anti-AFK", "AntiAFK")
+tSet:Dropdown("Show/hide key", "UIKey", { "RightControl", "RightShift", "LeftAlt", "Insert", "End", "F4" })
+tSet:Button("Save config now", function() if writefile then writefile(CONFIG_PATH, HttpService:JSONEncode(Config)) log("ok", "Config saved") end end)
+tSet:Button("Reload config from file", function()
+	loadConfig()
+	for k, fns in pairs(listeners) do for _, fn in ipairs(fns) do pcall(fn, Config[k]) end end
+	log("ok", "Config reloaded")
+end)
+tSet:Button("Reset config to defaults", function()
+	for k, v in pairs(Defaults) do setConfig(k, deepCopy(v)) end
+	log("ok", "Config reset")
+end)
+tSet:Button("Unload script", function() genv.BSSU.Unload() end)
+tSet:Label("Files: <font color='#ffba26'>" .. ROOT .. "/</font> (script.lua, config.json, accounts/)")
+
+-- Log page
+do
+	local logBox = new("Frame", { Parent = tLog.page, Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 100 },
+		{ new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	tLog:Button("Copy log to clipboard", function() if setclipboard then setclipboard(table.concat(S.log, "\n")) log("ok", "Log copied") end end)
+	tLog:Button("Clear log", function() for _, c in ipairs(logBox:GetChildren()) do if c:IsA("TextLabel") then c:Destroy() end end end)
+	local n = 0
+	UI.AppendLog = function(line, kind)
+		n += 1
+		local color = (kind == "err" and Theme.Bad) or (kind == "warn" and Theme.Warn) or (kind == "ok" and Theme.Good) or Theme.Sub
+		new("TextLabel", { Parent = logBox, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Text = line, TextWrapped = true,
+			Font = Enum.Font.Code, TextSize = 12, TextColor3 = color, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = -n })
+		local labels = {}
+		for _, c in ipairs(logBox:GetChildren()) do if c:IsA("TextLabel") then table.insert(labels, c) end end
+		if #labels > 200 then table.sort(labels, function(a, b) return a.LayoutOrder < b.LayoutOrder end) labels[#labels]:Destroy() end
+	end
+	for _, l in ipairs(S.log) do UI.AppendLog(l, "info") end
+end
+
+selectTab(tFarm)
+
+-- ---------- Live info refresh (1s) ----------
+maid:Give(task.spawn(function()
+	while S.running do
+		pcall(function()
+			local bagPct = capacity() > 0 and math.floor(pollen() / capacity() * 100) or 0
+			statusRight.Text = string.format("🎒 %d%%  •  🍯 %s/h", bagPct, fmtNum(honeyPerHour()))
+			-- Stats
+			local s = S.session
+			setStats(string.format(
+				(isVI() and STATS_FMT.vi or STATS_FMT.en),
+				fmtNum(honey()), fmtNum(s.honey), fmtNum(honeyPerHour()), fmtNum(s.pollen), fmtNum(pollen()), fmtNum(capacity()), bagPct,
+				s.tokens, s.quests, s.kills, s.converts, s.toys, s.items, fmtTime(os.clock() - s.start), S.activity))
+			local mx = 1
+			for _, v in ipairs(S.honeyBins) do mx = math.max(mx, v) end
+			for i = 1, 30 do
+				local v = S.honeyBins[#S.honeyBins - 30 + i] or 0
+				sparkBars[i].Size = UDim2.new(1 / 30, -3, 0, math.max(2, v / mx * 54))
+			end
+		end)
+		task.wait(1)
+	end
+end))
+-- Slower panels (3s): quests, mobs, toys, smart, accounts, items, server
+maid:Give(task.spawn(function()
+	while S.running do
+		pcall(function()
+			for _, f in ipairs(UI.Refreshers) do pcall(f) end
+			local st = stats()
+			-- Quests
+			local lines = {}
+			if st and st.Quests and G.Quests then
+				for _, a in ipairs(st.Quests.Active or {}) do
+					local def = G.Quests:Get(a.Name)
+					local p = {}
+					for _, v in ipairs(questProgress(a.Name, st)) do table.insert(p, math.floor(math.min(1, v[1] or 0) * 100) .. "%") end
+					table.insert(lines, string.format("<b>%s</b> <font color='#9696a8'>(%s)</font>  %s", a.Name, tostring(def and def.NPC), table.concat(p, " / ")))
+				end
+			end
+			setQuestInfo(#lines > 0 and table.concat(lines, "\n") or T("No active quests"))
+			-- Mobs
+			lines = {}
+			for _, sp in ipairs(workspace.MonsterSpawners:GetChildren()) do
+				local mt = val(sp, "MonsterType")
+				if mt then
+					local r = spawnerReadyIn(sp)
+					local b = (S.spawnerBackoff[sp.Name] or 0) - os.clock()
+					local state = (r == nil and "?") or (r <= 0 and "<font color='#57f287'>" .. T("Ready") .. "</font>") or fmtTime(r)
+					if b > 0 then state ..= " <font color='#fec83c'>(" .. T("skip") .. " " .. fmtTime(b) .. ")</font>" end
+					table.insert(lines, string.format("%s — %s: %s", mt, sp.Name, state))
+				end
+			end
+			setMobInfo(table.concat(lines, "\n"))
+			-- Toys
+			lines = {}
+			for name, on in pairs(Config.Dispensers) do
+				local toy = on and workspace.Toys:FindFirstChild(name)
+				if toy then
+					local r = toyReadyIn(toy)
+					local b = (S.toyBackoff[name] or 0) - os.clock()
+					local state = (r <= 0 and "<font color='#57f287'>✅ " .. T("Ready") .. "</font>") or ("⏳ " .. T("left") .. " " .. fmtTime(r))
+					if b > 0 then state ..= " <font color='#fec83c'>(" .. T("skipped for") .. " " .. fmtTime(b) .. ")</font>" end
+					table.insert(lines, name .. ":  " .. state)
+				end
+			end
+			table.sort(lines)
+			setDispInfo(#lines > 0 and table.concat(lines, "\n") or T("No machines selected"))
+			-- Smart
+			lines = {}
+			local rows = {}
+			for name, fs in pairs(S.fieldStats) do table.insert(rows, { name = name, rate = fieldRate(name), secs = fs.secs }) end
+			table.sort(rows, function(a, b) return a.rate > b.rate end)
+			for _, r in ipairs(rows) do table.insert(lines, string.format("%s: <b>%s</b>/min  <font color='#9696a8'>(%ds " .. T("sampled") .. ")</font>", r.name, fmtNum(r.rate * 60), r.secs)) end
+			setSmartInfo(#lines > 0 and table.concat(lines, "\n") or T("No samples yet. Turn on Auto Farm + Smart field selection."))
+			-- Items
+			lines = {}
+			if st and st.Eggs then
+				-- item counts / boost timers now live on the rows of the Auto use items list
+				table.insert(lines, T("Blender") .. ": " .. T(st.BlenderState ~= nil and "order in progress" or "idle"))
+			end
+			setItemInfo(table.concat(lines, "\n"))
+			setCraftInfo(craftInfoText(S.craftPlan))
+			-- Glitter + Field Dice combo status
+			if UI.setComboInfo then
+				local cv = S.comboView
+				if not comboOn() then
+					UI.setComboInfo("<font color='#9696a8'>✨ " .. T("Combo off: tick Glitter and Field Dice, and Auto use items") .. "</font>")
+				elseif not cv then
+					UI.setComboInfo("✨ " .. T("Combo ready: waiting for Auto Farm in a field"))
+				elseif cv.left > 0 then
+					UI.setComboInfo(string.format("✨ %s  <b><font color='#57f287'>x%d</font></b>  ·  ⏳ %s", cv.field, cv.combo, fmtTime(cv.left)))
+				else
+					UI.setComboInfo("✨ " .. cv.field .. "  ·  " .. T("no boost yet (waiting for Glitter)"))
+				end
+			end
+			-- Accounts
+			lines = {}
+			for _, d in ipairs(readAccounts()) do
+				local age = os.time() - (d.time or 0)
+				local col = age < 60 and "#57f287" or "#ed4245"
+				table.insert(lines, string.format("<font color='%s'>●</font> <b>%s</b>  🍯 %s (%s/h)  🎒 %s/%s  — %s  <font color='#9696a8'>%ds " .. T("ago") .. "</font>",
+					col, tostring(d.name), fmtNum(d.honey), fmtNum(d.honeyPerHour), fmtNum(d.pollen), fmtNum(d.capacity), tostring(d.activity), age))
+			end
+			setAccInfo(#lines > 0 and table.concat(lines, "\n") or T("No account files yet"))
+		end)
+		task.wait(3)
+	end
+end))
+
+-- ============================================================
+-- 28. Unload
+-- ============================================================
+genv.BSSU = {
+	Version = VERSION, S = S, Config = Config, Set = setConfig,
+	Travel = function(p) return travelTo(p) end, -- used by self-tests
+	Unload = function()
+		S.running = false
+		S.swinging = false
+		noclip = false
+		restoreCollisions()
+		if origWalkSpeed and hum() then hum().WalkSpeed = origWalkSpeed end
+		applyAntiAFK(false)
+		if Config.PerfNoParticles then Config.PerfNoParticles = false applyParticles() end
+		pcall(function() RunService:Set3dRenderingEnabled(true) end)
+		if particleConn then particleConn:Disconnect() end
+		maid:Clean()
+		genv.BSSU = nil
+	end,
+}
+
+log("ok", "BSS Ultimate " .. VERSION .. " loaded")
+if not G.Events then log("err", "Events module missing — remotes disabled") end
+if not G.Quests then log("warn", "Quests module missing — Auto Quest disabled") end
