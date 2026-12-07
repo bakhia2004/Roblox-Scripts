@@ -86,11 +86,14 @@ local maid = Maid.new()
 -- ============================================================
 local Defaults = {
 	-- Auto Farm
-	AutoFarm = false, FarmField = "Sunflower Field", FieldLock = true, FieldWhitelist = {}, FarmPattern = "Zigzag",
-	AutoConvert = true, ConvertAt = 95, ConvertTimeout = 300, PlaceSprinkler = true, SprinklerCount = 1,
+	AutoFarm = false, FarmField = "Sunflower Field", FieldLock = true, FarmPattern = "Zigzag",
+	AutoConvert = true, ConvertAt = 95, PlaceSprinkler = true,
+	ConvertBalloon = false,  -- after the bag, also stay until the hive balloon is converted (Balloon Blessing)
+	BalloonBlessingAt = 0,   -- go convert as soon as the hive balloon shows "Blessing x" >= this (0 = off)
 	SwingTool = true, CollectTokensInField = true, TokenRadius = 60, AutoClaimHive = true,
 	-- Movement
-	TravelMode = "Tween", TravelSpeed = 90, TokenWalkSpeed = 0, FarmNoclip = true, WalkStuckReset = true, CruiseHeight = 35, WalkSpeed = 0,
+	TravelMode = "Tween", TravelSpeed = 90, TokenWalkSpeed = 0, FarmNoclip = true, WalkStuckReset = true, CruiseHeight = 35, WalkSpeed = 0, JumpLimit = 0, TravelJump = 20,
+	UseCannon = false, CannonMinDist = 300, -- Walk mode: Red Cannon + glider for trips longer than this (studs)
 	-- Auto Quest
 	AutoQuest = false, QuestComplete = true, QuestGive = true, QuestPools = true, QuestGuidedFarm = true, QuestNPCsOff = {}, QuestAbsentNPCs = false,
 	-- Auto Collect
@@ -102,6 +105,7 @@ local Defaults = {
 		["Blue Field Booster"] = true, ["Red Field Booster"] = true, ["Field Booster"] = true,
 	},
 	CollectSprouts = true,
+	SproutLinger = 15, -- seconds to keep farming a sprout's field after the sprout is gone (its tokens)
 	-- Tokens: checked rare tokens are grabbed first; "Only checked" skips everything else
 	TokenOnly = false, TokenAbility = true,
 	TokenPick = {
@@ -118,7 +122,8 @@ local Defaults = {
 	-- Auto Item
 	AutoItems = false, ItemsOn = {}, ItemEvery = 600, ItemKeep = 0,
 	ItemWaitBuff = true, -- items that give a timed boost are used again only when that boost has run out
-	FieldBoostCombo = true, -- Glitter + Field Dice both ticked: alternate them to stack the field boost to x4
+	FieldBoostCombo = false, -- Glitter + Field Dice combo: alternate them to stack a field boost to x4
+	ComboField = "(Farm field)", -- field for the combo ("(Farm field)" = whatever Auto Farm farms)
 	AutoBlender = false, BlenderRecipe = "RedExtract", BlenderCount = 1,
 	-- Auto craft & equip (target = a shop item name, "" = none)
 	AutoCraft = false, CraftTarget = "", CraftEquip = true, CraftWaitAll = false, CraftBuyTickets = false,
@@ -374,8 +379,7 @@ local function flyLeg(target, speed, cancel)
 		local delta = target - root.Position
 		local d = delta.Magnitude
 		local rot = root.CFrame - root.CFrame.Position
-		if d < 1.5 then
-			root.CFrame = CFrame.new(target) * rot
+		if d < 1.5 then -- close enough: stop here (no last-step snap onto the point)
 			root.AssemblyLinearVelocity = Vector3.zero
 			return true
 		end
@@ -444,10 +448,34 @@ navRay.CollisionGroup = "Players" -- same collision rules as the character (flow
 local function navFilter()
 	navRay.FilterDescendantsInstances = { lp.Character, workspace:FindFirstChild("Bees"), workspace.Collectibles,
 		workspace:FindFirstChild("Particles"), workspace.Monsters, workspace:FindFirstChild("Gadgets") }
+	-- Highest ledge the planner may route up onto (NAV.JUMP), refreshed every plan since JumpPower
+	-- can change: the character's real jump height minus a 4-stud margin, clamped to 6..18
+	-- (with "Jump height when travelling" 20: 16, enough for the two 14.8-stud jumps to Clover).
+	-- Measured: JumpPower 77 jumps 77^2 / (2*196.2) = 15.1 studs here, so ~11. With the old fixed 6
+	-- the planner could not use the steps up Cricket Hill to Clover Field (7.9, 6.9, 4.3 and 10.4
+	-- studs) and walked a ~1080-stud loop through the mountain instead of ~200 studs.
+	local h = hum()
+	if h then
+		local g = workspace.Gravity > 0 and workspace.Gravity or 196.2
+		local height = h.UseJumpPower and (h.JumpPower ^ 2) / (2 * g) or h.JumpHeight
+		NAV.JUMP = math.clamp(height - 4, 6, 18)
+	end
 end
--- Top solid surface under (x,z), searching downward from fromY
+-- Top solid surface under (x,z), searching downward from fromY.
+-- A ray that starts inside a part never hits that part, so a start point inside a ramp / wall
+-- used to "see" the ground under it: the planner then routed along the side of the ramp up to
+-- the 15 Bee Gate (Pine Tree / Cactus / Pumpkin) and the walk got stuck there every time.
+-- So first check from 120 studs higher: a surface above fromY with nothing between it and
+-- fromY (a ray going up from fromY hits nothing) means fromY is inside that solid, and its top
+-- is the real ground here (too high to step onto, so the segment is rejected).
 local function groundBelow(x, z, fromY)
-	local hit = workspace:Raycast(Vector3.new(x, fromY, z), Vector3.new(0, -(NAV.DROP + 12), 0), navRay)
+	local origin = Vector3.new(x, fromY, z)
+	local above = workspace:Raycast(origin + Vector3.new(0, 120, 0), Vector3.new(0, -120, 0), navRay)
+	if above and above.Position.Y > fromY + 0.05 then
+		local up = workspace:Raycast(origin, Vector3.new(0, above.Position.Y - fromY, 0), navRay)
+		if not up then return above.Position end
+	end
+	local hit = workspace:Raycast(origin, Vector3.new(0, -(NAV.DROP + 12), 0), navRay)
 	return hit and hit.Position or nil
 end
 -- Can a Humanoid walk from ground point a to ground point b?  -> ok, needsJump, endGround
@@ -461,7 +489,14 @@ local function segWalkable(a, b)
 		if not g then return false end
 		local dy = g.Y - prev.Y
 		if dy > NAV.JUMP or dy < -NAV.DROP then return false end
-		if dy > NAV.CLIMB then jump = true end
+		if dy > NAV.CLIMB then
+			jump = true
+			-- a climb next to a spot where the follower already got stuck climbing: not usable
+			-- (e.g. the steep rock at the Clover Field wall, which only works from some angles)
+			for _, bad in ipairs(S.navBad or {}) do
+				if os.clock() < bad.untilT and ((prev - bad.pos) * Vector3.new(1, 0, 1)).Magnitude < 10 then return false end
+			end
+		end
 		-- Body clearance: a level ray 3 studs above the higher of the two samples. (A ray along
 		-- the slope clipped ramps and wedges and made every hill look like a wall - measured.)
 		-- Obstacles between the samples at three heights above the higher sample.
@@ -592,6 +627,9 @@ local function navFollow(route, cancel)
 			if os.clock() - bestT > (node.jump and 0.35 or 1.2) then h.Jump = true end
 			if os.clock() - bestT > 3 then
 				S.navDebug = string.format("follow stuck on node %d/%d at %s", i, #route, tostring(r.Position))
+				-- remember the spot for 10 min so the re-plan climbs somewhere else
+				S.navBad = S.navBad or {}
+				table.insert(S.navBad, { pos = r.Position, untilT = os.clock() + 600 })
 				return false
 			end
 			RunService.Heartbeat:Wait()
@@ -614,18 +652,40 @@ local function travelTo(target, cancel)
 		return userCancel ~= nil and userCancel() or false
 	end
 	local start = root.Position
-	-- Very far targets (sky zones ~25k studs up): place the character directly.
-	-- Fixed distance now that the Route tab (which had the slider) is gone.
-	local FAR_HOP_DIST = 1500
-	if (target - start).Magnitude > FAR_HOP_DIST then
-		root.CFrame = CFrame.new(target) * (root.CFrame - root.CFrame.Position)
-		root.AssemblyLinearVelocity = Vector3.zero
-		task.wait(0.5)
-		return (hrp() ~= nil) and (hrp().Position - target).Magnitude < 25
-	end
+	-- set the travel jump height now (its own check runs every 0.2 s), before the route plan below
+	-- reads the jump height
+	if S.applyJumpLimit then pcall(S.applyJumpLimit) end
+	-- No teleporting, ever (on request): even very far targets are reached by walking / tweening.
 	if Config.TravelMode == "Walk" then
 		noclip = false
 		S.navEnclosed = false
+		-- far trip: Red Cannon + glider first when it is worth it (lands in the field, then the
+		-- walk below does the last steps)
+		if S.cannonTravel and not S.cannonTrip and not S.cloverApproach then
+			local okC = S.cannonTravel(target)
+			if cancel and cancel() then return false end
+			local r0 = hrp()
+			if okC and r0 and (r0.Position - target).Magnitude < 8 then return true end
+		end
+		-- Clover Field from anywhere: first walk to the foot of Cricket Hill on the Dandelion side,
+		-- then the route below goes straight east with two jumps (ground 1.0 -> hill 15.8 -> Clover
+		-- 30.5; needs "Jump height when travelling" ~20). Measured from Dandelion: 4.4 s. The entry
+		-- point is ground level just west of the hill (it starts at x 60.5), on the line z 194.
+		local clover = workspace.FlowerZones:FindFirstChild("Clover Field")
+		if clover and not S.cloverApproach then
+			local function inClover(p)
+				local o = clover.CFrame:PointToObjectSpace(p)
+				return math.abs(o.X) <= clover.Size.X / 2 + 4 and math.abs(o.Z) <= clover.Size.Z / 2 + 4 and math.abs(o.Y) < 30
+			end
+			local entry = Vector3.new(50, 4, 194)
+			local r0 = hrp()
+			if r0 and inClover(target) and not inClover(r0.Position) and ((r0.Position - entry) * Vector3.new(1, 0, 1)).Magnitude > 8 then
+				S.cloverApproach = true -- the trip to the entry must not detour to the entry again
+				local okEntry = travelTo(entry, cancel)
+				S.cloverApproach = false
+				if not okEntry and S.travelCancelled then return false end -- a new field was picked
+			end
+		end
 		local h = hum()
 		-- Stage 1: plan with the raycast A*, walk it, re-plan from where we are if a leg gets stuck
 		for attempt = 1, 3 do
@@ -643,8 +703,6 @@ local function travelTo(target, cancel)
 			end
 		end
 		local r = hrp()
-		if r and (r.Position - target).Magnitude < 8 then return true end
-		-- No tween in Walk mode.		local r = hrp()
 		if r and (r.Position - target).Magnitude < 8 then return true end
 		-- No tween in Walk mode. Keep walking straight at the target (physical, no noclip),
 		-- jumping and side-stepping whenever progress stops for 1s.
@@ -730,6 +788,7 @@ local function applyWalkSpeed()
 			speedHook = h:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
 				local want = Config.WalkSpeed
 				if S.chasingTokens and Config.TokenWalkSpeed > 0 then want = Config.TokenWalkSpeed end
+				if S.slowWalk then want = S.slowWalk end -- placing sprinklers: slow and precise
 				if S.running and want > 0 and h.WalkSpeed ~= want then h.WalkSpeed = want end
 			end)
 			maid:Give(speedHook)
@@ -737,6 +796,294 @@ local function applyWalkSpeed()
 	else
 		if speedHook then speedHook:Disconnect() speedHook, speedHookHum = nil, nil end
 		if origWalkSpeed then h.WalkSpeed = origWalkSpeed origWalkSpeed = nil end
+	end
+end
+
+-- Jump height control (Settings > Movement), two cases, nothing changed otherwise:
+--  * placing sprinklers (S.placingSprinklers): jump capped at Config.JumpLimit studs (0 = no cap).
+--    Measured: at a ~19.7-stud jump the apex placements were often refused, at 8 studs 4/4 first try.
+--  * travelling to a place ("Travelling to ..."): jump raised to at least Config.TravelJump studs
+--    (0 = no change), so the walk planner can take high steps. From the Dandelion side Clover Field
+--    is two jumps up (ground 1.0 -> Cricket Hill 15.8 -> Clover 30.5, steps of 14.8 and 14.7 studs),
+--    which the game's own ~15.4-stud jump barely misses.
+-- The humanoid's own JumpPower / JumpHeight come back right after (farming, unload, setting 0).
+-- Kept inside a do-block and exported through S: the main chunk is at Luau's 200-local limit.
+do
+	local origHum, origPower, origHeight -- humanoid we changed and its values before that
+	local function gravity() return workspace.Gravity > 0 and workspace.Gravity or 196.2 end
+	-- jump height in studs from JumpPower (JumpPower mode: v^2 / 2g) or JumpHeight
+	local function heightFrom(usePower, power, height)
+		if usePower then return (power ^ 2) / (2 * gravity()) end
+		return height
+	end
+	local function restore()
+		if origHum and origHum.Parent then
+			origHum.JumpPower = origPower
+			origHum.JumpHeight = origHeight
+		end
+		origHum, origPower, origHeight = nil, nil, nil
+	end
+	function S.applyJumpLimit()
+		local h = hum()
+		if not h or not S.running then restore() return end
+		-- which jump height we want right now (nil = the game's own)
+		local limit, travel = Config.JumpLimit or 0, Config.TravelJump or 0
+		local mode, target
+		if S.placingSprinklers == true and limit > 0 then
+			mode, target = "cap", limit
+		elseif travel > 0 and tostring(S.activity or ""):find("^Travelling") then
+			mode, target = "raise", travel
+		end
+		if not mode then restore() return end
+		if origHum ~= h then
+			restore()
+			origHum, origPower, origHeight = h, h.JumpPower, h.JumpHeight
+		end
+		-- the game's own height decides: cap only lowers it, raise only lifts it
+		local own = heightFrom(h.UseJumpPower, origPower, origHeight)
+		local want = (mode == "cap") and math.min(own, target) or math.max(own, target)
+		if math.abs(heightFrom(h.UseJumpPower, h.JumpPower, h.JumpHeight) - want) > 0.05 then
+			if h.UseJumpPower then h.JumpPower = math.sqrt(2 * gravity() * want) else h.JumpHeight = want end
+		end
+	end
+	S.restoreJump = restore
+	-- checked 5x a second (the game can rewrite JumpPower; activity changes switch the mode)
+	maid:Give(task.spawn(function()
+		while S.running do
+			pcall(S.applyJumpLimit)
+			task.wait(0.2)
+		end
+		pcall(restore)
+	end))
+end
+
+-- Red Cannon + glider for far trips on foot (Settings: "Use Red Cannon for far trips").
+-- Verified on this build:
+--  * workspace.Toys["Red Cannon"]: the game's own button runs require(ClientEffect)() (it puts the
+--    character in the barrel and sets its velocity to Unit * Force, Force 515, Unit from
+--    Model.Barrel.Backplate Mount -> ShootAt) and then Events.ClientCall("ToyEvent", name).
+--    Cooldown value 5 s; Requirements: Discover 25 bees. Measured launch: v (215, 291, -363),
+--    top of the arc 1.6 s later at about (12, 250, -82).
+--  * The parachute / glider opens on the 2nd jump press while falling (PlayerScripts.Controls
+--    onJumpRequest, hooked to UserInputService.JumpRequest): a BodyVelocity "SteeringVelocity" then
+--    moves the character along its LookVector at Parachutes[equipped].Speed (Glider 70,
+--    Parachute 30) and Float (-24 / -14) studs/s up. So we steer by turning the character.
+-- Used only when the trip is long (Config.CannonMinDist) and the cannon is much closer than the
+-- target, and only if a clear glide line from the top of the arc to the field exists.
+-- Kept inside a do-block and exported through S (the main chunk is at Luau's 200-local limit).
+do
+	local CANNON = "Red Cannon"
+	local GLIDE_CLEAR_R = 4   -- radius of the sphere swept along the glide line (margin for the turns)
+	local ARRIVE_MARGIN = 4   -- must reach the field at least this high above its ground
+	local LAUNCH_WAIT = 1.5   -- no launch within this time = the cannon refused (requirement / cooldown)
+	local glideRay = RaycastParams.new()
+	glideRay.FilterType = Enum.RaycastFilterType.Exclude
+	glideRay.RespectCanCollide = true
+	glideRay.CollisionGroup = "Players"
+	-- predicted top of the cannon's arc (from the barrel's own attachments and Force)
+	local function cannonApex(toy)
+		local ok, res = pcall(function()
+			local bp = toy.Model.Barrel.Backplate
+			local mount = bp.Mount.WorldPosition
+			local v = (bp.ShootAt.WorldPosition - mount).Unit * toy.Force.Value
+			local g = workspace.Gravity
+			local t = v.Y / g
+			return mount + Vector3.new(v.X * t, v.Y * v.Y / (2 * g), v.Z * t)
+		end)
+		return ok and res or nil
+	end
+	-- is the straight glide line a -> b clear of anchored, collidable parts?
+	local function segClear(a, b)
+		local dir = b - a
+		local hit = workspace:Spherecast(a, GLIDE_CLEAR_R, dir, glideRay)
+		while hit do
+			if hit.Instance.Anchored then return false end
+			-- unanchored (other players, bees, props): ignore it and look on from there
+			local rest = b - hit.Position
+			if rest.Magnitude < 1 then return true end
+			hit = workspace:Spherecast(hit.Position + rest.Unit * 0.5, GLIDE_CLEAR_R, rest, glideRay)
+		end
+		return true
+	end
+	-- glide plan from the apex to above the field: list of horizontal waypoints (last = field
+	-- centre) whose descending line is clear and reaches the field high enough; nil if none
+	local function planGlide(apex, zone, speed, sink)
+		local goal = zone.Position
+		local function pathOk(points)
+			local p, y = apex, apex.Y
+			for _, w in ipairs(points) do
+				local d = ((w - p) * Vector3.new(1, 0, 1)).Magnitude
+				local y2 = y - sink * d / speed
+				local q = Vector3.new(w.X, y2, w.Z)
+				if not segClear(p, q) then return false end
+				p, y = q, y2
+			end
+			return y >= goal.Y + ARRIVE_MARGIN
+		end
+		local direct = { Vector3.new(goal.X, 0, goal.Z) }
+		if pathOk(direct) then return direct end
+		-- around an obstacle: one waypoint to the left / right of the straight line
+		local flat = Vector3.new(goal.X - apex.X, 0, goal.Z - apex.Z)
+		local side = Vector3.new(-flat.Unit.Z, 0, flat.Unit.X)
+		for _, f in ipairs({ 0.25, 0.4, 0.55, 0.7 }) do
+			for _, off in ipairs({ 50, -50, 90, -90, 140, -140 }) do
+				local w = Vector3.new(apex.X, 0, apex.Z) + flat * f + side * off
+				local pts = { w, Vector3.new(goal.X, 0, goal.Z) }
+				if pathOk(pts) then return pts end
+			end
+		end
+		return nil
+	end
+	-- open the parachute / glider: the game's own jump handler, pressed twice while falling
+	local function openGlider(r)
+		local okC, conns = pcall(getconnections, UIS.JumpRequest)
+		for _ = 1, 4 do
+			if r:FindFirstChild("SteeringVelocity") then return true end
+			if okC and type(conns) == "table" and #conns > 0 then
+				for _, c in ipairs(conns) do pcall(function() c:Fire() end) end
+			else
+				local okV, vim = pcall(game.GetService, game, "VirtualInputManager")
+				if okV and vim then
+					pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Space, false, game) end)
+					task.wait(0.03)
+					pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
+				end
+			end
+			task.wait(0.2)
+		end
+		return r:FindFirstChild("SteeringVelocity") ~= nil
+	end
+	-- close it again: the same jump handler, once more while it is open (the game's "Close")
+	local function closeGlider(r)
+		local okC, conns = pcall(getconnections, UIS.JumpRequest)
+		for _ = 1, 4 do
+			if not r:FindFirstChild("SteeringVelocity") then return true end
+			if okC and type(conns) == "table" and #conns > 0 then
+				for _, c in ipairs(conns) do pcall(function() c:Fire() end) end
+			else
+				local okV, vim = pcall(game.GetService, game, "VirtualInputManager")
+				if okV and vim then
+					pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Space, false, game) end)
+					task.wait(0.03)
+					pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.Space, false, game) end)
+				end
+			end
+			task.wait(0.2) -- the game ignores presses closer than 0.15 s
+		end
+		return not r:FindFirstChild("SteeringVelocity")
+	end
+	-- Try a cannon trip to target. true = landed in / near the target's field (the walk then does
+	-- the last steps); false = not used or did not get there (the normal walk takes over).
+	function S.cannonTravel(target)
+		if not (Config.UseCannon and Config.TravelMode == "Walk") or S.cannonTrip then return false end
+		if os.clock() < (S.cannonOffUntil or 0) then return false end
+		local r, h = hrp(), hum()
+		local toy = workspace:FindFirstChild("Toys") and workspace.Toys:FindFirstChild(CANNON)
+		local st = stats()
+		local chute = st and st.EquippedParachute
+		if not (r and h and toy and chute and chute ~= "None") then return false end
+		local okP, Para = pcall(require, RS:FindFirstChild("Parachutes"))
+		local speed = okP and Para.GetStat(chute, "Speed")
+		local sink = okP and Para.GetStat(chute, "Float")
+		if not (speed and sink and sink < 0) then return false end
+		sink = -sink
+		-- only for far trips, and only if the cannon is much closer than the target
+		-- the field the target lies in (top-down box test on workspace.FlowerZones)
+		local zone
+		for _, z in ipairs(workspace.FlowerZones:GetChildren()) do
+			if z:IsA("BasePart") then
+				local q = z.CFrame:PointToObjectSpace(target)
+				if math.abs(q.X) <= z.Size.X / 2 and math.abs(q.Z) <= z.Size.Z / 2 and math.abs(q.Y) < 40 then zone = z break end
+			end
+		end
+		if not zone then return false end
+		local flat = Vector3.new(1, 0, 1)
+		local dTarget = ((target - r.Position) * flat).Magnitude
+		local pad = toy.Platform.Position + Vector3.new(0, 4, 0)
+		local dCannon = ((pad - r.Position) * flat).Magnitude
+		if dTarget < Config.CannonMinDist or dCannon > dTarget * 0.6 then return false end
+		local apex = cannonApex(toy)
+		if not apex then return false end
+		glideRay.FilterDescendantsInstances = { lp.Character, workspace:FindFirstChild("Bees"), workspace.Collectibles,
+			workspace:FindFirstChild("Particles"), workspace.Monsters, workspace:FindFirstChild("Gadgets"),
+			workspace:FindFirstChild("Balloons") }
+		local plan = planGlide(apex, zone, speed, sink)
+		if not plan then return false end
+		S.cannonTrip = true
+		local ok, landed = pcall(function()
+			-- 1. walk to the cannon
+			if not travelTo(pad) then return false end
+			-- cooldown (5 s) from the last use
+			local last = (stats().ToyTimes or {})[CANNON] or 0
+			local cd = (val(toy, "Cooldown") or 5) + 0.5
+			while now() - last < cd and S.running do task.wait(0.2) end
+			-- 2. fire: the game's own client effect + the server call (what its button does)
+			setActivity("Red Cannon to " .. zone.Name)
+			task.spawn(function() pcall(function() require(toy.ClientEffect)() end) end)
+			fire("ToyEvent", CANNON)
+			local t0 = os.clock()
+			repeat task.wait() until (hrp() and hrp().AssemblyLinearVelocity.Magnitude > 150) or os.clock() - t0 > LAUNCH_WAIT
+			r = hrp()
+			if not r or r.AssemblyLinearVelocity.Magnitude <= 150 then
+				S.cannonOffUntil = os.clock() + 600 -- refused (bee requirement?): walk for 10 min
+				log("warn", "Red Cannon did not launch, walking instead (retry in 10 min)")
+				return false
+			end
+			-- 3. top of the arc, then open the glider
+			repeat task.wait() until not hrp() or hrp().AssemblyLinearVelocity.Y <= 0 or os.clock() - t0 > 4
+			r = hrp()
+			if not r or not openGlider(r) then
+				log("warn", "Red Cannon: " .. chute .. " did not open")
+				return false
+			end
+			-- plan again from where the glider really opened (measured: it opens a little below and
+			-- past the predicted top; a line planned from the prediction then clipped the floating
+			-- Mondo gift-box platform near the mountain)
+			plan = planGlide(r.Position, zone, speed, sink) or plan
+			-- 4. steer: face the next waypoint (the glider flies where we look). Over the field: close
+			-- the glider (jump once more) so we drop into it instead of circling. We still move on
+			-- at the glider's speed while falling, so close it that far before the field centre:
+			-- fall time sqrt(2 * height / gravity) * speed; then walk toward the centre in the air.
+			h.AutoRotate = false
+			local wp, t1 = 1, os.clock()
+			while S.running and os.clock() - t1 < 40 do
+				r, h = hrp(), hum()
+				if not (r and h) then break end
+				if h.FloorMaterial ~= Enum.Material.Air then break end -- landed (the game closes it)
+				local p = r.Position
+				local aim = plan[wp]
+				local to = (aim - p) * flat
+				if wp < #plan and to.Magnitude < 20 then wp += 1 aim = plan[wp] to = (aim - p) * flat end
+				local dir = to.Magnitude > 0.1 and to.Unit or r.CFrame.LookVector * flat
+				if wp == #plan then
+					local height = math.max(0, p.Y - (zone.Position.Y + 3))
+					local drift = speed * math.sqrt(2 * height / workspace.Gravity)
+					if to.Magnitude <= drift + 6 then
+						closeGlider(r)
+						h.AutoRotate = true
+						local t2 = os.clock()
+						while os.clock() - t2 < 8 do
+							r, h = hrp(), hum()
+							if not (r and h) or h.FloorMaterial ~= Enum.Material.Air then break end
+							h:MoveTo(Vector3.new(zone.Position.X, r.Position.Y, zone.Position.Z))
+							task.wait(0.05)
+						end
+						break
+					end
+				end
+				r.CFrame = CFrame.lookAt(p, p + dir) -- turn only (the glider does the moving)
+				task.wait(0.1)
+			end
+			if hum() then hum().AutoRotate = true end
+			r = hrp()
+			local near = r and ((r.Position - zone.Position) * flat).Magnitude < math.max(zone.Size.X, zone.Size.Z) / 2 + 20
+			if near then S.session.cannon = (S.session.cannon or 0) + 1 log("ok", "Red Cannon: landed in " .. zone.Name) end
+			return near
+		end)
+		S.cannonTrip = false
+		if hum() then hum().AutoRotate = true end
+		if not ok then log("err", "Red Cannon: " .. tostring(landed)) return false end
+		return landed == true
 	end
 end
 
@@ -757,11 +1104,9 @@ local function fieldNames()
 	for _, z in ipairs(t) do table.insert(names, z.Name) end
 	return names
 end
--- Field whitelist: empty = every field allowed
+-- A field is usable unless it is on a short "unreachable" backoff (the whitelist was removed on request)
 local function fieldAllowed(name)
-	if (S.fieldBackoff[name] or 0) > os.clock() then return false end
-	if next(Config.FieldWhitelist) == nil then return true end
-	return Config.FieldWhitelist[name] == true
+	return (S.fieldBackoff[name] or 0) <= os.clock()
 end
 -- Point inside a field; fx/fz in [-1,1] relative to the field's half size
 local function fieldPoint(zone, fx, fz)
@@ -921,20 +1266,30 @@ local function collectTokens(zone, center, maxTime)
 end
 
 -- ============================================================
--- 12. Tool swinging thread (verified: ClientCall("ToolCollect") raises pollen)
+-- 12. Auto Dig thread: swings the tool exactly like holding the mouse down
+--     LocalCollect.Run() is the game's own click handler (verified): it plays the swing
+--     animation (asset 522635514), sends ClientCall("ToolCollect") and runs the collector's
+--     extra effects, with its own cooldown shared with real clicks.
 -- ============================================================
 maid:Give(task.spawn(function()
 	while S.running do
 		local cd = 0.5
-		if S.swinging and Config.SwingTool and alive() then
+		-- Auto Dig swings whenever it is on, with or without Auto Farm (like holding the mouse down)
+		if Config.SwingTool and alive() then
 			local lc = G.LocalCollect
 			local ctype = lc and lc.GetCollectorType and lc.GetCollectorType()
 			if ctype ~= "None" then
-				fire("ToolCollect")
-				cd = (lc and lc.GetCollectorCooldown and lc.GetCollectorCooldown()) or 0.5
+				if lc.Run then
+					pcall(lc.Run) -- swing animation + collect, like a real click
+				else
+					fire("ToolCollect") -- fallback: collect only (no animation)
+				end
+				-- wait until the game's swing cooldown is over (same timer real clicks use)
+				cd = (lc.GetCooldownNow and lc.GetCooldownNow()) or 0
+				if cd <= 0 then cd = (lc.GetCollectorCooldown and lc.GetCollectorCooldown()) or 0.5 end
 			end
 		end
-		task.wait(math.max(0.1, cd))
+		task.wait(math.max(0.05, cd))
 	end
 end))
 
@@ -962,7 +1317,52 @@ end
 -- Go to the hive pad and convert until the bag is empty.
 -- Verified: Phase goes Idle -> ProducingHoney after ToggleHoneyMaking, and
 -- toggling while ProducingHoney STOPS it, so we only toggle from Idle.
-local function convert()
+-- Your hive balloon: workspace.Balloons.HiveBalloons has one HiveBalloonInstance per player
+-- (verified). Its BalloonRoot sits ~15 studs from its owner's hive pad (neighbour hives are 37
+-- studs apart), so ours = the root nearest our pad that is not nearer to another hive's pad.
+-- Returns the instance, the Blessing it would give ("🎈 Blessing x45" label) and its pollen.
+do
+	function S.myBalloon()
+		local hive = myHive()
+		local sp = hive and val(hive, "SpawnPos")
+		local folder = workspace:FindFirstChild("Balloons") and workspace.Balloons:FindFirstChild("HiveBalloons")
+		if not (sp and folder) then return nil end
+		local pad = sp.Position
+		local pads = {}
+		for _, h in ipairs(workspace.Honeycombs:GetChildren()) do
+			local o = val(h, "SpawnPos")
+			if o and h ~= hive then table.insert(pads, o.Position) end
+		end
+		local best, bestD
+		for _, b in ipairs(folder:GetChildren()) do
+			local root = b:FindFirstChild("BalloonRoot")
+			if root then
+				local d = ((root.Position - pad) * Vector3.new(1, 0, 1)).Magnitude
+				local ours = true
+				for _, o in ipairs(pads) do
+					if ((root.Position - o) * Vector3.new(1, 0, 1)).Magnitude < d then ours = false break end
+				end
+				if ours and (not bestD or d < bestD) then best, bestD = b, d end
+			end
+		end
+		if not best then return nil end
+		local bless, amount = 0, 0
+		for _, t in ipairs(best:GetDescendants()) do
+			if t:IsA("TextLabel") then
+				local x = t.Text:match("Blessing x(%d+)")
+				if x then bless = tonumber(x) or 0
+				else
+					local digits = t.Text:gsub(",", "")
+					amount = tonumber(digits) or amount
+				end
+			end
+		end
+		return best, bless, amount
+	end
+end
+
+-- withBalloon: also convert the hive balloon after the bag (else Config.ConvertBalloon decides)
+local function convert(withBalloon)
 	local hive = myHive() or (Config.AutoClaimHive and ensureHive())
 	if not hive then log("warn", "No hive claimed, can't convert") task.wait(3) return false end
 	local spawn = val(hive, "SpawnPos") or (lp:FindFirstChild("SpawnPos") and lp.SpawnPos.Value)
@@ -972,18 +1372,46 @@ local function convert()
 	setActivity("Converting at " .. hive.Name)
 	if not travelTo(pad) then return false end
 	local phase = hive:FindFirstChild("Phase")
-	local t0, lastToggle = os.clock(), 0
-	while S.running and os.clock() - t0 < Config.ConvertTimeout do
-		if pollen() <= 0 then break end
+	-- Leave exactly CONVERT_AFTER_EMPTY seconds after the bag first reaches 0, so the bees can
+	-- turn the loads they still carry into honey (leaving at once cancels that).
+	local CONVERT_AFTER_EMPTY = 5
+	-- no time limit (on request): stay until the bag is converted; only leaving the game / the
+	-- script, dying or a due Glitter (combo) ends it early
+	local lastToggle = 0
+	local emptyAt
+	while S.running do
+		if pollen() <= 0 then
+			emptyAt = emptyAt or os.clock()
+			if os.clock() - emptyAt >= CONVERT_AFTER_EMPTY then break end
+			setActivity("Converting at " .. hive.Name .. ": bees finishing")
+		end
 		if not alive() then return false end
+		if S.comboGlitterDue then return false end -- Glitter is due: that comes first, convert after
 		if (hrp().Position - pad).Magnitude > 12 then travelTo(pad) end
-		if phase and phase.Value == "Idle" and os.clock() - lastToggle > 3 then
+		-- start honey making only when it is off and there is pollen (toggling while on stops it)
+		if phase and phase.Value == "Idle" and pollen() > 0 and os.clock() - lastToggle > 3 then
 			fire("PlayerHiveCommand", "ToggleHoneyMaking")
 			lastToggle = os.clock()
 		end
-		task.wait(0.5)
+		task.wait(0.25)
 	end
-	task.wait(2) -- bees still carrying the last batch
+	-- Hive balloon: the bees convert it right after the bag (Balloon Blessing when it is done).
+	-- Stay until our HiveBalloonInstance is gone (no time limit, on request); restart honey making
+	-- if it went idle.
+	if (withBalloon or Config.ConvertBalloon) and S.myBalloon() then
+		while S.running and alive() do
+			if S.comboGlitterDue then return false end -- Glitter first, the balloon waits
+			local b, bless = S.myBalloon()
+			if not b then log("ok", "Hive balloon converted") break end
+			setActivity(string.format("Converting hive balloon at %s (Blessing x%d)", hive.Name, bless))
+			if (hrp().Position - pad).Magnitude > 12 then travelTo(pad) end
+			if phase and phase.Value == "Idle" and os.clock() - lastToggle > 3 then
+				fire("PlayerHiveCommand", "ToggleHoneyMaking")
+				lastToggle = os.clock()
+			end
+			task.wait(0.25)
+		end
+	end
 	S.session.converts += 1
 	S.sprinklerField = nil
 	return true
@@ -1185,17 +1613,37 @@ local function questField()
 	return nil
 end
 
--- Field priority: sprout > quest > smart > selected
+-- Field priority: sprout > (lock) > quest > smart > selected
+-- A sprout is short-lived, so it wins even over "Lock to selected field"; once it is gone the
+-- lock sends you straight back to your field.
 local function chooseField()
-	if Config.FieldLock and getField(Config.FarmField) then return Config.FarmField, "selected" end
 	if Config.CollectSprouts then
 		local sprouts = workspace:FindFirstChild("Sprouts")
 		for _, s in ipairs(sprouts and sprouts:GetChildren() or {}) do
 			local pos = s:IsA("Model") and s:GetPivot().Position or (s:IsA("BasePart") and s.Position)
 			local z = pos and fieldAt(pos)
-			if z and fieldAllowed(z.Name) then return z.Name, "sprout" end
+			if z and fieldAllowed(z.Name) then
+				S.sproutField, S.sproutLingerUntil = z.Name, nil
+				return z.Name, "sprout"
+			end
 		end
 	end
+	-- sprout just finished: stay SproutLinger seconds on its field for the tokens it drops
+	-- (only if we actually got there before it finished)
+	if S.sproutField then
+		if not S.sproutLingerUntil then
+			S.sproutLingerUntil = (S.currentField == S.sproutField and Config.SproutLinger > 0) and (os.clock() + Config.SproutLinger) or 0
+		end
+		if os.clock() < S.sproutLingerUntil and getField(S.sproutField) then return S.sproutField, "sprout loot" end
+		S.sproutField, S.sproutLingerUntil = nil, nil
+	end
+	-- Glitter + Field Dice combo on a picked field: farm that field (Glitter only works where you
+	-- stand, and the boost only pays there)
+	if Config.FieldBoostCombo and Config.ComboField ~= "" and Config.ComboField ~= "(Farm field)" and getField(Config.ComboField)
+		and fieldAllowed(Config.ComboField) then -- unreachable for now: don't retry it in a loop
+		return Config.ComboField, "combo"
+	end
+	if Config.FieldLock and getField(Config.FarmField) then return Config.FarmField, "selected" end
 	if Config.AutoQuest and Config.QuestGuidedFarm then
 		local q = questField()
 		if q then return q, "quest" end
@@ -1262,9 +1710,10 @@ local function useItem(it)
 	log("info", "Used " .. it.display)
 end
 
--- Glitter + Field Dice combo is active (both ticked): those two are then used only by the combo thread
+-- Glitter + Field Dice combo is on (its own toggle; no longer tied to "Auto use items" or the
+-- Glitter / Field Dice ticks): those two items are then used only by the combo thread
 local function comboOn()
-	return Config.AutoItems and Config.FieldBoostCombo and Config.ItemsOn.Glitter == true and Config.ItemsOn.FieldDice == true
+	return Config.FieldBoostCombo == true
 end
 
 -- Use enabled items + items an open "Use Items" quest asks for.
@@ -1301,18 +1750,201 @@ local function useItems(boostOnly)
 end
 
 -- Sprinkler (PlayerActives entry "Sprinkler Builder" exists on this build)
-local function placeSprinklers(zone)
-	local st = stats()
-	if not st or st.EquippedSprinkler == nil or st.EquippedSprinkler == "None" then return end
-	for i = 1, Config.SprinklerCount do
-		if Config.SprinklerCount > 1 then
-			local a = (i / Config.SprinklerCount) * math.pi * 2
-			walkInField(fieldPoint(zone, math.cos(a) * 0.4, math.sin(a) * 0.4), 4)
+-- Only placeSprinklers / sprinklersMissing leave this block (keeps the main chunk under Luau's 200-local limit)
+local placeSprinklers, sprinklersMissing
+do
+-- How many sprinklers the equipped set places, from the game's own data (Sprinklers.GetStat "Count"):
+-- Basic Sprinkler 1, Silver Soakers 2, Golden Gushers 3, Diamond Drenchers 4, The Supreme Saturator 1
+local function sprinklerCount(kind)
+	local mod = RS:FindFirstChild("Sprinklers")
+	local ok, n = pcall(function() return require(mod).GetStat(kind, "Count") end)
+	return (ok and type(n) == "number" and n >= 1) and math.floor(n) or 1
+end
+-- Placed sprinklers are models in workspace.Gadgets named after the set (verified). Count the
+-- ones of this set standing inside the field.
+local function sprinklersInField(zone, kind)
+	local n = 0
+	local gadgets = workspace:FindFirstChild("Gadgets")
+	for _, m in ipairs(gadgets and gadgets:GetChildren() or {}) do
+		if m.Name == kind then
+			local ok, p = pcall(function() return m:GetPivot().Position end)
+			if ok and inField(zone, p, 4) then n += 1 end
 		end
-		fire("PlayerActivesCommand", { Name = "Sprinkler Builder" })
-		task.wait(1.2)
 	end
-	log("info", "Placed sprinkler(s) in " .. zone.Name)
+	return n
+end
+-- The game refuses your own sprinkler within 8 flowers (~32 studs) of another one when it is placed
+-- from the ground ("Không thể đặt vòi phun nước này gần nhau."). Placed at the top of a jump (just
+-- before falling) it is accepted; tested on this build: vy 3.0 and -1.0 placed, vy -4.8 refused.
+-- All 5 sprinkler sets in the game (Sprinklers module): Basic Sprinkler 1, Silver Soakers 2,
+-- Golden Gushers 3, Diamond Drenchers 4, The Supreme Saturator 1 (Count). The count is read live
+-- from Sprinklers.GetStat, so the layout below only needs shapes for 1 to 4.
+-- Sprinklers (sets of 2+) sit around the field centre, CLUSTER_GAP studs between neighbours
+-- (flowers are 4 studs apart, so 12 studs = 3 flowers, on request), so their watering circles
+-- still overlap in the middle.
+local CLUSTER_GAP = 12
+-- offsets in units of CLUSTER_GAP, along the field's own X/Z axes
+local LAYOUTS = {
+	[1] = { { 0, 0 } },
+	[2] = { { -0.5, 0 }, { 0.5, 0 } },
+	[3] = { { -0.5, -0.29 }, { 0.5, -0.29 }, { 0, 0.58 } }, -- equilateral triangle, side 1
+	[4] = { { -0.5, -0.5 }, { 0.5, -0.5 }, { -0.5, 0.5 }, { 0.5, 0.5 } }, -- square, side 1
+}
+local function sprinklerSpots(zone, count)
+	local centre = fieldPoint(zone, 0, 0)
+	local pts = {}
+	for _, l in ipairs(LAYOUTS[count] or LAYOUTS[1]) do
+		-- rotate the offset with the field so the shape follows the field's orientation
+		table.insert(pts, centre + zone.CFrame:VectorToWorldSpace(Vector3.new(l[1] * CLUSTER_GAP, 0, l[2] * CLUSTER_GAP)))
+	end
+	return pts
+end
+-- one of the set already stands within `radius` studs (flat distance) of pos?
+local function sprinklerNear(kind, pos, radius)
+	local gadgets = workspace:FindFirstChild("Gadgets")
+	for _, m in ipairs(gadgets and gadgets:GetChildren() or {}) do
+		if m.Name == kind then
+			local ok, p = pcall(function() return m:GetPivot().Position end)
+			if ok and ((p - pos) * Vector3.new(1, 0, 1)).Magnitude < radius then return true end
+		end
+	end
+	return false
+end
+-- wait (max 1.5 s) until we stand on the ground inside the field
+local function waitLanded(zone)
+	local h = hum()
+	local t0 = os.clock()
+	repeat task.wait() until not h or not hrp() or (h.FloorMaterial ~= Enum.Material.Air and inField(zone, hrp().Position, 0)) or os.clock() - t0 > 1.5
+end
+-- Jump and fire Sprinkler Builder near the top of the jump: after rising (vy > 9), the first frame
+-- where the vertical speed drops under 6 studs/s, just before the apex (measured: vy<10 and vy<3
+-- placed 5/5 each, vy<20 4/5, falling at vy -4.8 refused).
+local function placeAtApex()
+	local h, r = hum(), hrp()
+	if not h or not r then return false end
+	h:ChangeState(Enum.HumanoidStateType.Jumping)
+	h.Jump = true
+	local rose = false
+	local t0 = os.clock()
+	while S.running and os.clock() - t0 < 1.5 do
+		task.wait() -- resumes every frame
+		local vy = r.AssemblyLinearVelocity.Y
+		if vy > 9 then rose = true end
+		if rose and vy < 6 then
+			fire("PlayerActivesCommand", { Name = "Sprinkler Builder" })
+			return true
+		end
+	end
+	return false -- never left the ground (blocked jump): nothing fired
+end
+-- A placed sprinkler snaps to the flower grid (4 studs), so it stands at most ~2.9 studs from where
+-- we stood (+ up to 0.75 walking error): within SPOT_RADIUS counts as "on the spot". Cluster
+-- spots are CLUSTER_GAP (12) studs apart, so a neighbour can't be mistaken for it.
+local SPOT_RADIUS = 4
+-- how many cluster spots have one of the set standing on them; each sprinkler fills one spot only
+local function spotsFilled(spots, kind)
+	local list = {}
+	local gadgets = workspace:FindFirstChild("Gadgets")
+	for _, m in ipairs(gadgets and gadgets:GetChildren() or {}) do
+		if m.Name == kind then
+			local ok, p = pcall(function() return m:GetPivot().Position end)
+			if ok then table.insert(list, p) end
+		end
+	end
+	local used, n = {}, 0
+	for _, spot in ipairs(spots) do
+		for i, p in ipairs(list) do
+			if not used[i] and ((p - spot) * Vector3.new(1, 0, 1)).Magnitude < SPOT_RADIUS then
+				used[i] = true
+				n = n + 1
+				break
+			end
+		end
+	end
+	return n
+end
+-- Does this field still need sprinklers? (a cluster spot without one of the equipped set; old
+-- sprinklers standing elsewhere in the field do not count, they get replaced by the cluster)
+function sprinklersMissing(zone)
+	local st = stats()
+	local kind = st and st.EquippedSprinkler
+	if not kind or kind == "None" then return false end
+	local spots = sprinklerSpots(zone, sprinklerCount(kind))
+	return spotsFilled(spots, kind) < #spots
+end
+-- Stand right on a cluster spot, on foot only (never teleport). Walking there at a high WalkSpeed
+-- overshoots it by ~11 studs (measured at WalkSpeed 100) and the game drops the sprinkler where you
+-- stand, so the last part is walked at 16 studs/s until we are within 0.75 studs. The slow speed
+-- (S.slowWalk, kept by the WalkSpeed hook) stays on for the whole placement; placeSprinklers gives
+-- the normal speed back.
+local function goToSpot(spot)
+	if not S.running then return end
+	walkInField(spot, 2.5) -- capped: at high WalkSpeed it can circle the spot until the timeout
+	local h = hum()
+	if not h or not hrp() then return end
+	if not S.slowWalk then S.slowWalkOrig = h.WalkSpeed end -- game value, for when WalkSpeed is 0
+	S.slowWalk = 16
+	h.WalkSpeed = 16
+	local t0 = os.clock()
+	while S.running and alive() and os.clock() - t0 < 3 do
+		local r = hrp()
+		if ((r.Position - spot) * Vector3.new(1, 0, 1)).Magnitude < 0.75 then break end
+		h:MoveTo(Vector3.new(spot.X, r.Position.Y, spot.Z))
+		task.wait(0.1)
+	end
+	if hrp() then h:MoveTo(hrp().Position) end -- stop here
+	-- stand still before jumping so the jump goes straight up
+	t0 = os.clock()
+	repeat task.wait() until not hrp() or (hrp().AssemblyLinearVelocity * Vector3.new(1, 0, 1)).Magnitude < 1 or os.clock() - t0 > 0.6
+	task.wait(0.2)
+end
+function placeSprinklers(zone)
+	-- jump capped at Config.JumpLimit from the very first jump of the placement
+	S.placingSprinklers = true
+	if S.applyJumpLimit then pcall(S.applyJumpLimit) end
+	-- the work runs in its own function (pcall) so the walk speed and the jump are always given
+	-- back afterwards, also when placing stopped early or failed
+	local ok, err = pcall(function()
+		local st = stats()
+		if not st or st.EquippedSprinkler == nil or st.EquippedSprinkler == "None" then return end
+		local kind = st.EquippedSprinkler
+		local count = sprinklerCount(kind)
+		local spots = sprinklerSpots(zone, count)
+		-- Each empty spot: stand on it, place, and check it appeared; up to 3 tries per spot (the
+		-- jump placement is sometimes refused by the server, a retry on the same spot then works).
+		-- The game keeps only `count` of the set, so each new one removes your oldest one.
+		for _, spot in ipairs(spots) do
+			for _ = 1, 3 do
+				-- stop at once if the script was unloaded / reloaded (an old copy must not keep moving us)
+				if not S.running or not alive() then return end
+				if sprinklerNear(kind, spot, SPOT_RADIUS) then break end -- this spot has one now
+				goToSpot(spot)
+				waitLanded(zone)
+				-- Every one is placed at the top of a jump, the 1st too: measured, after a sprinkler was
+				-- placed from the ground the jump placements next to it were refused for ~10-14 s,
+				-- while back-to-back jump placements all went through. No jump possible: from the ground.
+				if not placeAtApex() then fire("PlayerActivesCommand", { Name = "Sprinkler Builder" }) end
+				-- wait for it to appear (Sprinkler Builder cooldown is 1 s, so never retry sooner)
+				local t0 = os.clock()
+				repeat task.wait(0.1) until sprinklerNear(kind, spot, SPOT_RADIUS) or os.clock() - t0 > 1.2
+			end
+		end
+		local have = spotsFilled(spots, kind)
+		log(have >= #spots and "info" or "warn", string.format("Placed %s in %s (%d/%d standing)", kind, zone.Name, have, #spots))
+	end)
+	-- give the normal walk speed back
+	S.slowWalk = nil
+	local h = hum()
+	if h then
+		if Config.WalkSpeed > 0 then h.WalkSpeed = Config.WalkSpeed
+		elseif S.slowWalkOrig then h.WalkSpeed = S.slowWalkOrig end
+	end
+	S.slowWalkOrig = nil
+	-- and the normal jump, right away
+	S.placingSprinklers = false
+	if S.applyJumpLimit then pcall(S.applyJumpLimit) end
+	if not ok then error(err, 0) end
+end
 end
 
 -- ============================================================
@@ -2026,14 +2658,13 @@ do
 			local t = list[i]
 			-- re-check right before each token: new disks appear every second during a burst
 			if not t.Parent or diveUnsafe(t.Position, crabs) or h.Health < hp0 then break end
-			r.CFrame = CFrame.new(t.Position + Vector3.new(0, 1.5, 0))
-			r.AssemblyLinearVelocity = Vector3.zero
+			-- fly down to it (smooth movement, no teleport)
+			if not tweenLeg(t.Position + Vector3.new(0, 1.5, 0), Config.TravelSpeed) then break end
 			S.tokenTouched[t] = os.clock()
 			task.wait(DIVE_DWELL)
 			got += 1
 		end
-		r.CFrame = CFrame.new(stand)
-		r.AssemblyLinearVelocity = Vector3.zero
+		tweenLeg(stand, Config.TravelSpeed) -- back up onto the pad (smooth movement, no teleport)
 		S.diveStats = S.diveStats or { dives = 0, tokens = 0, hits = 0 }
 		S.diveStats.dives += 1
 		S.diveStats.tokens += got
@@ -2171,8 +2802,7 @@ local function huntSpawner(sp)
 				local p = pad.CFrame:PointToObjectSpace(r.Position)
 				local off = math.abs(p.X) > pad.Size.X / 2 or math.abs(p.Z) > pad.Size.Z / 2
 				if off or p.Y < 0 then
-					r.CFrame = CFrame.new(stand)
-					r.AssemblyLinearVelocity = Vector3.zero
+					tweenLeg(stand, Config.TravelSpeed) -- back onto the pad (smooth movement, no teleport)
 				end
 			end
 			-- experimental: grab tokens on the field below when it is safe
@@ -2231,8 +2861,11 @@ local function farmCycle()
 		end
 		S.currentField = fieldName
 	end
-	if Config.PlaceSprinkler and S.sprinklerField ~= fieldName then
+	-- first thing on any field: make sure our sprinklers are standing in it (new field, or they
+	-- vanished / were never placed)
+	if Config.PlaceSprinkler and (S.sprinklerField ~= fieldName or sprinklersMissing(zone)) then
 		S.sprinklerField = fieldName
+		setActivity("Placing sprinklers in " .. fieldName)
 		placeSprinklers(zone)
 	end
 	useItems()
@@ -2245,6 +2878,7 @@ local function farmCycle()
 	while S.running and Config.AutoFarm and alive() and os.clock() - t0 < 8 do
 		if Config.AutoConvert and bagFull() then break end
 		if chooseField() ~= fieldName then break end -- field changed (setting, quest, sprout): go now
+		if S.comboGlitterDue then break end -- Glitter is due on the combo field: the brain goes there
 		if Config.CollectTokensInField then collectTokens(zone, nil, 4) end
 		walkInField(nextPatternPoint(zone), 2.5)
 	end
@@ -2259,8 +2893,32 @@ end
 local function brainStep()
 	if not alive() then S.swinging = false setActivity("Waiting for character") task.wait(1) return end
 	applyWalkSpeed()
+	-- Glitter + Field Dice combo: Glitter is due -> drop everything, go to the combo field, use it
+	-- (Glitter only boosts the field you stand in), then carry on with whatever comes next
+	if S.comboGlitterDue then
+		local zone = getField(S.comboGlitterDue)
+		if zone and not inField(zone, hrp().Position, 0) then
+			S.swinging = false
+			setActivity("Travelling to " .. zone.Name .. " [glitter]")
+			if not travelTo(fieldPoint(zone, 0, 0)) then task.wait(3) return end -- try again shortly
+		end
+		if zone and inField(zone, hrp().Position, 0) and S.comboGlitterNow then S.comboGlitterNow() end
+		task.wait(0.2)
+		return
+	end
 	if Config.AutoClaimHive and not myHive() then ensureHive() end
 	if Config.AutoFarm and Config.AutoConvert and bagFull() then convert() return end
+	-- hive balloon worth Blessing x >= the setting: go convert it now (bag + balloon); after a
+	-- try that did not finish, wait a minute before the next one
+	if Config.AutoFarm and Config.BalloonBlessingAt > 0 and os.clock() - (S.balloonTryAt or -1e9) > 60 then
+		local b, bless = S.myBalloon()
+		if b and bless >= Config.BalloonBlessingAt then
+			S.balloonTryAt = os.clock()
+			log("info", "Hive balloon at Blessing x" .. bless .. ": going to convert it")
+			convert(true)
+			return
+		end
+	end
 	if Config.AutoItems then useItems() end -- cheap; each item has its own cooldown
 	if Config.AutoBlender and os.clock() - S.lastBlender > 30 then
 		S.lastBlender = os.clock()
@@ -2300,10 +2958,16 @@ end))
 --  otherwise roll Field Dice until it lands on that same field. Stacks climb to x4 and never lapse.
 -- ============================================================
 do
-	local COMBO_REFRESH_AT = 90 -- seconds left when the boost is refreshed (leaves time for ~60 rolls)
-	local COMBO_MAX_ROLLS = 60  -- dice per refresh attempt (about one field in 15 per roll)
+	local GLITTER_AT = 90       -- Glitter's turn: used when the boost has this many seconds left
+	local DICE_AT = 180         -- Field Dice's turn: rolling starts at this many seconds left
+	local COMBO_MAX_ROLLS = 300 -- safety cap per turn (~6.5 min; about one field in 15 per roll)
 	local COMBO_ROLL_GAP = 1.3  -- seconds between rolls (the server answers in ~0.7 s)
-	S.fieldBoost = {}           -- ["Dandelion Field Boost"] = { start, dur, combo } (server clock)
+	-- ["Dandelion Field Boost"] = { start, dur, combo } (server clock), from the server's buff
+	-- messages. Kept in getgenv so a script reload does not forget a running boost.
+	getgenv().BSSU_fieldBoost = getgenv().BSSU_fieldBoost or {}
+	getgenv().BSSU_fieldBoostSeen = getgenv().BSSU_fieldBoostSeen or {}
+	S.fieldBoost = getgenv().BSSU_fieldBoost
+	local seen = getgenv().BSSU_fieldBoostSeen -- names we got at least one message for
 	-- keep S.fieldBoost in sync with the server's buff messages
 	local remote = RS:FindFirstChild("Events") and RS.Events:FindFirstChild("ServerBuffEvent")
 	if remote and remote:IsA("RemoteEvent") then
@@ -2311,9 +2975,9 @@ do
 			if type(name) ~= "string" or name:sub(-6) ~= " Boost" then return end
 			if not workspace.FlowerZones:FindFirstChild(name:sub(1, -7)) then return end -- field boosts only
 			local b = S.fieldBoost[name]
+			seen[name] = true
 			if kind == "Apply" then
 				S.fieldBoost[name] = { start = tonumber(a3), dur = tonumber(a4) or 900, combo = tonumber(a5) or 1 }
-				S.lastBoostApply = { name = name, at = os.clock() }
 			elseif kind == "Remove" then
 				S.fieldBoost[name] = nil
 			elseif kind == "ChangeCombo" and b then
@@ -2321,13 +2985,39 @@ do
 			elseif kind == "ChangeStartTime" and b then
 				b.start = tonumber(a3) or b.start
 			end
+			-- any new / refreshed boost on a field: what the Field Dice loop waits for
+			if kind ~= "Remove" then S.lastBoostApply = { name = name, at = os.clock() } end
 		end))
 	end
 	-- seconds left + stack count of a field boost (0 if none known)
-	local function boostLeft(name)
+	-- start time (server clock) + stack count + duration of a field boost.
+	-- First choice: the server's buff messages (S.fieldBoost, live and kept across reloads).
+	-- Only for a field we never got a message for (fresh game session): the stat cache's buff data
+	-- (ReplicatedStorage.Buffs GetStartTime / CountStacks). Measured: that cache can lag minutes
+	-- behind (it still showed the 18:10 Glitter x1 when the game showed a newer x2), which made
+	-- the combo think the boost was over and show "Next: Glitter" right after a Glitter.
+	local function boostInfo(name)
 		local b = S.fieldBoost[name]
-		if not (b and b.start) then return 0, 0 end
-		return b.start + b.dur - now(), b.combo or 1
+		if b and b.start then return b.start, b.combo or 1, b.dur or 900 end
+		if seen[name] then return nil, 0, 900 end -- removed / expired per the messages
+		local st = stats()
+		local okM, Buffs = pcall(require, RS:FindFirstChild("Buffs"))
+		if st and okM and type(Buffs) == "table" then
+			local ok, start = pcall(Buffs.GetStartTime, st, name)
+			if ok and start then
+				local okD, d = pcall(Buffs.Get, name)
+				local dur = (okD and type(d) == "table" and tonumber(d.Dur)) or 900
+				local okC, c = pcall(Buffs.CountStacks, st, name)
+				return start, (okC and tonumber(c)) or 1, dur
+			end
+		end
+		return nil, 0, 900
+	end
+	-- seconds left + stack count of a field boost (0, 0 if none)
+	local function boostLeft(name)
+		local start, combo, dur = boostInfo(name)
+		if not start then return 0, 0 end
+		return math.max(0, start + dur - now()), combo
 	end
 	-- the flower zone the character stands in (top-down box test)
 	local function zoneAt(pos)
@@ -2338,38 +3028,72 @@ do
 			end
 		end
 	end
+	-- the field the combo works on: the one picked in "Combo field", else the field being farmed
+	local function comboTarget()
+		local f = Config.ComboField
+		if f and f ~= "" and f ~= "(Farm field)" and workspace.FlowerZones:FindFirstChild(f) then return f end
+		return (S.activity or ""):match("^Farming (.-) %[")
+	end
+	-- use Glitter on the combo field now (we stand in it); never twice within 10 s
+	function S.comboGlitterNow()
+		local target = S.comboGlitterDue
+		if not target or os.clock() - (S.itemLast.Glitter or -1e9) < 10 then return end
+		fire("PlayerActivesCommand", { Name = "Glitter" })
+		S.itemLast.Glitter = os.clock()
+		S.session.items += 1
+		S.comboGlitterDue = nil
+		log("info", "Combo: Glitter on " .. target)
+		task.wait(1.5)
+	end
 	local function comboTick()
-		if not comboOn() or not alive() then S.comboView = nil return end
+		if not comboOn() or not alive() then S.comboView = nil S.comboGlitterDue = nil return end
 		local st = stats()
 		if not (st and st.Eggs) then return end
-		-- only while Auto Farm is farming the field we are standing in
-		local farming = (S.activity or ""):match("^Farming (.-) %[")
-		local zone = zoneAt(hrp().Position)
-		if not (zone and farming == zone.Name) then
-			if farming then local l, c = boostLeft(farming .. " Boost") S.comboView = { field = farming, left = l, combo = c } end
-			return
-		end
-		local name = zone.Name .. " Boost"
+		-- the field being farmed can be unknown for a moment (converting, mobs): keep the last one
+		local target = comboTarget() or S.comboLastTarget
+		if not target then S.comboView = nil S.comboGlitterDue = nil return end
+		S.comboLastTarget = target
+		local name = target .. " Boost"
 		local left, combo = boostLeft(name)
-		S.comboView = { field = zone.Name, left = left, combo = combo }
-		if left > COMBO_REFRESH_AT then return end
-		-- 1. Glitter when it is off cooldown (starts the boost / adds a stack)
 		local glitterCd = 905
 		for _, it in ipairs(getUsableItems()) do if it.key == "Glitter" then glitterCd = it.cooldown end end
 		local lastGlitter = (st.PlayerActiveTimes or {}).Glitter or 0
-		if now() - lastGlitter >= glitterCd and (st.Eggs.Glitter or 0) > Config.ItemKeep then
-			fire("PlayerActivesCommand", { Name = "Glitter" })
-			S.itemLast.Glitter = os.clock()
-			S.session.items += 1
-			log("info", "Combo: Glitter on " .. zone.Name)
-			task.wait(1.5)
+		local glitterIn = math.max(0, lastGlitter + glitterCd - now()) -- seconds until Glitter is off cooldown
+		-- Whose turn is it (shown in the Items tab as "Next"):
+		--  * Glitter, if it will be off cooldown by the time the boost has GLITTER_AT (90) s left:
+		--    used at 90 s left (or right away when the field has no boost);
+		--  * otherwise Field Dice: rolling starts at DICE_AT (180) s left (right away with no boost)
+		--    and goes on until the dice lands on this field.
+		local glitterTurn = glitterIn <= math.max(0, left - GLITTER_AT)
+		local nextItem = glitterTurn and "Glitter" or "Field Dice"
+		local nextIn = math.max(0, left - (glitterTurn and GLITTER_AT or DICE_AT))
+		S.comboView = { field = target, left = left, combo = combo, nextItem = nextItem, nextIn = nextIn }
+		if nextIn > 0 then S.comboGlitterDue = nil return end -- not time yet
+		-- 1. Glitter's turn (starts the boost / adds a stack). Glitter only boosts the field you
+		-- stand in: S.comboGlitterDue makes the brain drop everything and walk there first.
+		if glitterTurn then
+			local due = glitterIn <= 0 and (st.Eggs.Glitter or 0) > Config.ItemKeep
+			if due and not S.comboGlitterDue then
+				S.interruptAt = os.clock() -- cancel the trip / fight in progress
+				log("info", "Combo: Glitter due, going to " .. target)
+			end
+			S.comboGlitterDue = due and target or nil
+			local zone = zoneAt(hrp().Position)
+			if due and zone and zone.Name == target then S.comboGlitterNow() end
 			return
 		end
-		if left <= 0 then return end -- no boost to keep alive: wait for Glitter to start one
-		-- 2. Glitter not ready: roll Field Dice until it lands on this field
+		S.comboGlitterDue = nil
+		-- 2. Field Dice's turn, from wherever we are (the dice picks a field, standing there does not
+		-- matter): roll until it lands on this field (hit = the server sends a new / refreshed
+		-- boost for this field after the roll). If Glitter comes off cooldown meanwhile and the
+		-- boost is down to 90 s, stop rolling: the next tick hands over to Glitter.
 		for i = 1, COMBO_MAX_ROLLS do
 			if not (S.running and comboOn()) then return end
-			if (st.Eggs.FieldDice or 0) <= Config.ItemKeep then log("warn", "Combo: out of Field Dice") return end
+			local stNow = stats() or st
+			if ((stNow.Eggs or {}).FieldDice or 0) <= Config.ItemKeep then log("warn", "Combo: out of Field Dice") return end
+			local l2 = boostLeft(name)
+			local lg = ((stNow.PlayerActiveTimes or {}).Glitter or 0) + glitterCd - now()
+			if lg <= 0 and l2 <= GLITTER_AT and ((stNow.Eggs or {}).Glitter or 0) > Config.ItemKeep then return end
 			local t0 = os.clock()
 			fire("PlayerActivesCommand", { Name = "Field Dice" })
 			S.itemLast.FieldDice = os.clock()
@@ -2378,11 +3102,11 @@ do
 			local la = S.lastBoostApply
 			if la and la.at >= t0 and la.name == name then
 				local _, c = boostLeft(name)
-				log("ok", string.format("Combo: Field Dice hit %s after %d roll(s) -> x%d", zone.Name, i, c))
+				log("ok", string.format("Combo: Field Dice hit %s after %d roll(s) -> x%d", target, i, c))
 				return
 			end
 		end
-		log("warn", "Combo: Field Dice missed " .. zone.Name .. " " .. COMBO_MAX_ROLLS .. " times")
+		log("warn", "Combo: Field Dice missed " .. target .. " " .. COMBO_MAX_ROLLS .. " times")
 	end
 	maid:Give(task.spawn(function()
 		while S.running do
@@ -2571,11 +3295,18 @@ end))
 -- ============================================================
 -- 27. GUI
 -- ============================================================
+-- Blue-violet "liquid glass" theme
 local Theme = {
-	Bg = Color3.fromRGB(20, 20, 26), Panel = Color3.fromRGB(29, 29, 37), Panel2 = Color3.fromRGB(42, 42, 54),
-	Accent = Color3.fromRGB(255, 186, 38), Text = Color3.fromRGB(236, 236, 242), Sub = Color3.fromRGB(150, 150, 168),
+	Bg = Color3.fromRGB(15, 13, 34), Panel = Color3.fromRGB(28, 24, 60), Panel2 = Color3.fromRGB(48, 42, 100),
+	Accent = Color3.fromRGB(150, 128, 255),  -- violet (main accent)
+	Accent2 = Color3.fromRGB(80, 168, 255),  -- blue (second end of the accent gradient)
+	Glow = Color3.fromRGB(190, 200, 255),    -- glass highlight / ripple colour
+	Text = Color3.fromRGB(238, 236, 255), Sub = Color3.fromRGB(158, 152, 204),
 	Good = Color3.fromRGB(87, 242, 135), Warn = Color3.fromRGB(254, 200, 60), Bad = Color3.fromRGB(237, 66, 69),
+	GlassT = 0.18,                           -- background transparency of rows / panels (the "glass")
 }
+-- blue -> violet colour gradient used on accents, the window rim and the title
+local function accentSeq() return ColorSequence.new({ ColorSequenceKeypoint.new(0, Theme.Accent2), ColorSequenceKeypoint.new(1, Theme.Accent) }) end
 local FONT, FONT_B = Enum.Font.Gotham, Enum.Font.GothamBold
 
 -- ---------- Language (Settings -> Language). English text is the key; VI holds Vietnamese. ----------
@@ -2586,12 +3317,15 @@ local VI = {
 	["tab:Webhook"] = "Webhook", ["tab:Accounts"] = "Tài khoản", ["tab:Performance"] = "Hiệu năng", ["tab:Settings"] = "Cài đặt", ["tab:Log"] = "Nhật ký",
 	-- Auto Farm
 	["Farming"] = "Farm", ["Auto Farm"] = "Tự động farm", ["Field"] = "Cánh đồng",
-	["Lock to selected field (quest/sprout/smart won't move you)"] = "Khoá cánh đồng đã chọn (nhiệm vụ / mầm cây / thông minh không đổi chỗ)",
-	["Pattern"] = "Kiểu farm", ["Swing tool"] = "Vung dụng cụ", ["Collect tokens in field"] = "Nhặt token trên cánh đồng",
+	["Lock to selected field (quest/smart won't move you; sprouts still do)"] = "Khoá cánh đồng đã chọn (nhiệm vụ / thông minh không đổi chỗ; mầm cây vẫn đi)",
+	["Pattern"] = "Kiểu farm", ["Auto Dig"] = "Tự đào (Auto Dig)", ["Collect tokens in field"] = "Nhặt token trên cánh đồng",
 	["Token radius"] = "Bán kính nhặt token", ["Walk speed for tokens (0 = normal)"] = "Tốc độ đi khi nhặt token (0 = bình thường)",
 	["Convert & sprinkler"] = "Đổi mật & vòi tưới", ["Auto convert"] = "Tự đổi mật", ["Convert at bag %"] = "Đổi mật khi túi đầy %",
-	["Convert timeout"] = "Thời gian đổi mật tối đa", ["Place sprinkler on field change"] = "Đặt vòi tưới khi đổi cánh đồng",
-	["Sprinkler count"] = "Số vòi tưới", ["Auto claim hive"] = "Tự nhận tổ", ["Allowed fields (none selected = all)"] = "Cánh đồng được phép (không chọn = tất cả)",
+	["Also convert hive balloon when converting"] = "Đổi luôn bóng bay ở tổ khi về đổi mật",
+	["Go convert balloon at Blessing x (0 = off)"] = "Về đổi bóng bay khi Blessing đạt x (0 = tắt)",
+	["Hive balloon: the bees convert it right after your bag, and when it is done you get Balloon Blessing (the number over the balloon). First switch: every convert also waits for the balloon. Slider: as soon as the balloon shows Blessing x that high, go home and convert it."] =
+		"Bóng bay ở tổ: ong đổi nó ngay sau balo, đổi xong thì được Balloon Blessing (con số trên bóng bay). Công tắc: mỗi lần về đổi mật đều chờ đổi luôn bóng bay. Thanh trượt: khi bóng bay hiện Blessing đạt mức đó thì về tổ đổi ngay.", ["Auto Sprinkler"] = "Tự đặt vòi tưới (Auto Sprinkler)", ["Places your equipped sprinkler set when you start farming a field, as many as that set has (Basic 1, Silver 2, Golden 3, Diamond 4, Supreme Saturator 1)."] = "Tự đặt bộ vòi tưới đang trang bị khi bắt đầu farm một cánh đồng, đúng số lượng của bộ đó (Basic 1, Silver 2, Golden 3, Diamond 4, Supreme Saturator 1).",
+	["Auto claim hive"] = "Tự nhận tổ",
 	["Fields"] = "Cánh đồng",
 	-- Auto Quest
 	["Quests"] = "Nhiệm vụ", ["Auto Quest"] = "Tự làm nhiệm vụ", ["Complete finished quests"] = "Tự trả nhiệm vụ đã xong",
@@ -2607,9 +3341,9 @@ local VI = {
 	["🧠  Memory Match (costs tickets)"] = "🧠  Memory Match (tốn vé)", ["📿  Amulet generators (cost materials)"] = "📿  Máy tạo bùa (tốn nguyên liệu)",
 	["📦  Other"] = "📦  Khác", ["Tick to use"] = "Tích để dùng", ["⏱️  Time left for selected machines"] = "⏱️  Thời gian còn lại của các máy đã chọn",
 	["🌱  Sprouts"] = "🌱  Mầm cây (Sprout)",
-	["When a sprout grows in a field, the script goes there to farm it for the rewards. Doesn't apply while \"Lock to selected field\" is on in Auto Farm."] =
-		"Khi có mầm cây mọc ở một cánh đồng, script tự sang đó farm để nhận phần thưởng. Không có tác dụng khi đang bật \"Khoá cánh đồng đã chọn\" ở tab Tự động Farm.",
-	["Farm fields with a sprout"] = "Tự farm cánh đồng có mầm cây",
+	["When a sprout grows in a field, the script goes there to farm it for the rewards, even with \"Lock to selected field\" on, then goes back to your field."] =
+		"Khi có mầm cây mọc ở một cánh đồng, script tự sang đó farm để nhận phần thưởng, kể cả khi đang bật \"Khoá cánh đồng đã chọn\", xong thì quay về cánh đồng của bạn.",
+	["Farm fields with a sprout"] = "Tự farm cánh đồng có mầm cây", ["Stay after the sprout is done (tokens)"] = "Ở lại sau khi mầm xong (nhặt token)",
 	["🎟️  Token pickup while farming"] = "🎟️  Nhặt token khi farm",
 	["By default every token in the field is picked up, ticked rare tokens first."] = "Mặc định script nhặt mọi token trên cánh đồng, token hiếm (đã tích ở mục dưới) được nhặt trước.",
 	["Only pick up ticked tokens (skip normal ones)"] = "Chỉ nhặt token đã tích (bỏ qua token thường)",
@@ -2625,11 +3359,13 @@ local VI = {
 	-- Items
 	["Use again only when its boost runs out"] = "Chỉ dùng lại khi hiệu ứng đã hết giờ", ["boost off"] = "hết hiệu ứng",
 	["Glitter + Field Dice combo (field boost up to x4)"] = "Combo Glitter + Field Dice (tăng cánh đồng tới x4)",
-	["Tick both Glitter and Field Dice. While farming, Glitter boosts your field; when the boost is about to end, Glitter is used again if ready, otherwise Field Dice is rolled until it lands on the same field. Each hit adds a stack: x2, x3, x4 (+400%)."] =
-		"Tích cả Glitter và Field Dice. Khi đang farm, Glitter tăng cường cánh đồng của bạn; lúc hiệu ứng sắp hết thì dùng lại Glitter nếu đã hồi, không thì đổ Field Dice cho tới khi trúng đúng cánh đồng đó. Mỗi lần trúng cộng thêm 1 tầng: x2, x3, x4 (+400%).",
-	["Combo off: tick Glitter and Field Dice, and Auto use items"] = "Combo đang tắt: tích Glitter và Field Dice, và bật Tự dùng vật phẩm",
+	["Combo field"] = "Cánh đồng combo",
+	["Pick a field (or keep '(Farm field)'): Auto Farm farms it, Glitter boosts it; when the boost is about to end, Glitter is used again if ready, otherwise Field Dice is rolled until it lands on that field. Each hit adds a stack: x2, x3, x4 (+400%). Works on its own toggle, no need to tick Glitter / Field Dice in the list."] =
+		"Chọn cánh đồng (hoặc để '(Farm field)' = cánh đồng đang farm): Tự động farm sẽ farm ở đó, Glitter tăng cường nó; lúc hiệu ứng sắp hết thì dùng lại Glitter nếu đã hồi, không thì đổ Field Dice cho tới khi trúng đúng cánh đồng đó. Mỗi lần trúng cộng thêm 1 tầng: x2, x3, x4 (+400%). Chạy bằng công tắc riêng, không cần tích Glitter / Field Dice trong danh sách.",
+	["Combo off: turn on the combo toggle"] = "Combo đang tắt: bật công tắc combo",
 	["Combo ready: waiting for Auto Farm in a field"] = "Combo sẵn sàng: chờ Tự động farm ở một cánh đồng",
 	["no boost yet (waiting for Glitter)"] = "chưa có tăng cường (đang chờ Glitter)",
+	["Next:"] = "Tiếp theo:", ["in"] = "sau", ["now"] = "ngay bây giờ",
 	["Boost items (extracts, Oil, Enzymes, Glue, Tropical Drink, Purple Potion, Super Smoothie...) are used again only when their timer ends. The 'every' timer below is for the other items."] =
 		"Vật phẩm có hiệu ứng (extract, Oil, Enzymes, Glue, Tropical Drink, Purple Potion, Super Smoothie...) chỉ được dùng lại khi hết giờ hiệu ứng. Thanh 'Dùng mỗi vật phẩm mỗi' bên dưới dành cho các vật phẩm còn lại.",
 	["Auto item"] = "Vật phẩm", ["Auto use items"] = "Tự dùng vật phẩm", ["Use each item every"] = "Dùng mỗi vật phẩm mỗi", ["Keep at least"] = "Giữ lại ít nhất",
@@ -2676,6 +3412,10 @@ local VI = {
 	-- Settings
 	["Language"] = "Ngôn ngữ", ["Movement (travel + farming)"] = "Di chuyển (đi lại + farm)", ["Move mode"] = "Kiểu di chuyển",
 	["Tween speed"] = "Tốc độ Tween", ["Walk speed (0 = game)"] = "Tốc độ đi bộ (0 = theo game)",
+	["Use Red Cannon + glider for far trips (Walk)"] = "Dùng Red Cannon + dù lượn cho đường xa (Walk)",
+	["Red Cannon: only for trips longer than"] = "Red Cannon: chỉ dùng cho quãng đường dài hơn",
+	["Jump height when placing sprinklers (0 = game)"] = "Giới hạn độ cao nhảy khi đặt vòi (0 = theo game)",
+	["Jump height when travelling (0 = game)"] = "Độ cao nhảy khi di chuyển (0 = theo game)",
 	["Noclip while farming (Tween mode)"] = "Đi xuyên vật khi farm (chế độ Tween)", ["Walk: reset if boxed in with no way out"] = "Walk: reset nhân vật khi bị kẹt không lối ra",
 	["General"] = "Chung", ["Anti-AFK"] = "Chống AFK", ["Show/hide key"] = "Phím ẩn/hiện", ["Save config now"] = "Lưu cài đặt",
 	["Reload config from file"] = "Tải lại cài đặt từ file", ["Reset config to defaults"] = "Khôi phục cài đặt gốc", ["Unload script"] = "Tắt script",
@@ -2694,10 +3434,10 @@ local function isVI() return Config.Language == "Tiếng Việt" end
 local function T(s) if isVI() then return VI[s] or s end return s end
 -- Status-bar activity text: translate the leading verb
 local STATUS_VI = {
-	{ "^Farming ", "Đang farm " }, { "^Travelling to ", "Đang đi tới " }, { "^Hunting ", "Đang săn " }, { "^Converting at ", "Đang đổi mật tại " },
-	{ "^Using ", "Đang dùng " }, { "^Waiting for character", "Đang chờ nhân vật" }, { "^Waiting: ", "Đang chờ: " }, { "^Idle$", "Rảnh" },
+	{ "^Farming ", "Đang farm " }, { "^Travelling to ", "Đang đi tới " }, { "^Hunting ", "Đang săn " }, { "^Converting at ", "Đang đổi mật tại " }, { "^Converting hive balloon at ", "Đang đổi bóng bay ở tổ " }, { "^Red Cannon to ", "Bắn Red Cannon tới " },
+	{ "^Using ", "Đang dùng " }, { "^Placing sprinklers in ", "Đang đặt vòi tưới ở " }, { "^Waiting for character", "Đang chờ nhân vật" }, { "^Waiting: ", "Đang chờ: " }, { "^Idle$", "Rảnh" },
 	{ "^Checking Blender order", "Kiểm tra máy xay" }, { "^Ordering ", "Đặt chế tạo " }, { " unreachable from here", " không tới được từ đây" },
-	{ "%(planning route%)", "(đang tìm đường)" },
+	{ "%(planning route%)", "(đang tìm đường)" }, { ": bees finishing", ": ong đang làm mật nốt" },
 }
 local function trStatus(text)
 	if not isVI() then return text end
@@ -2721,18 +3461,96 @@ local function corner(r) return new("UICorner", { CornerRadius = UDim.new(0, r o
 local function pad(n) return new("UIPadding", { PaddingTop = UDim.new(0, n), PaddingBottom = UDim.new(0, n), PaddingLeft = UDim.new(0, n), PaddingRight = UDim.new(0, n) }) end
 local function tw(obj, props, t) TweenService:Create(obj, TweenInfo.new(t or 0.15, Enum.EasingStyle.Quad), props):Play() end
 
+-- ---------- Liquid glass buttons ----------
+-- Every TextButton in the window gets (automatically, see gui.DescendantAdded below):
+--  * a soft white sheen that fades in on hover and slides with the cursor across the button
+--  * a light rim (UIStroke) that brightens on hover
+--  * on press: squeeze to 95% and spring back (Back easing) + a liquid ripple from the click point
+-- Buttons with the attribute NoGlass (slider tracks) are skipped.
+local glass
+do
+	local SHEEN_HOVER = 0.80   -- sheen transparency while hovered (1 = invisible)
+	local RIM_IDLE, RIM_HOVER = 0.9, 0.55
+	local PRESS_SCALE = 0.95
+	local springInfo = TweenInfo.new(0.38, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+	local pressInfo = TweenInfo.new(0.07, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	-- expanding, fading circle from the click point
+	local function ripple(b, x, y)
+		local r = new("Frame", { Name = "GlassRipple", Parent = b, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(x - b.AbsolutePosition.X, y - b.AbsolutePosition.Y), Size = UDim2.fromOffset(0, 0),
+			BackgroundColor3 = Theme.Glow, BackgroundTransparency = 0.55, BorderSizePixel = 0, ZIndex = b.ZIndex + 2, Active = false },
+			{ new("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+		local d = math.max(b.AbsoluteSize.X, b.AbsoluteSize.Y) * 2.4
+		TweenService:Create(r, TweenInfo.new(0.55, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+			{ Size = UDim2.fromOffset(d, d), BackgroundTransparency = 1 }):Play()
+		task.delay(0.6, function() r:Destroy() end)
+	end
+	function glass(b)
+		if not b:IsA("TextButton") or b:GetAttribute("Glass") or b:GetAttribute("NoGlass") then return end
+		b:SetAttribute("Glass", true)
+		b.AutoButtonColor = false
+		b.ClipsDescendants = true
+		-- sheen: white band through a transparency gradient; its Offset follows the cursor
+		local grad = new("UIGradient", { Rotation = 18, Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.35, 0.7), NumberSequenceKeypoint.new(0.5, 0.35),
+			NumberSequenceKeypoint.new(0.65, 0.7), NumberSequenceKeypoint.new(1, 1) }) })
+		local sheen = new("Frame", { Name = "GlassSheen", Parent = b, Size = UDim2.fromScale(1, 1), BackgroundColor3 = Theme.Glow,
+			BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = b.ZIndex + 1, Active = false }, { grad })
+		local c = b:FindFirstChildOfClass("UICorner")
+		if c then c:Clone().Parent = sheen end
+		-- rim light (re-use an existing stroke if the control already has one)
+		local rim = b:FindFirstChildOfClass("UIStroke")
+		local rimIdle = rim and rim.Transparency or RIM_IDLE
+		if not rim then
+			rim = new("UIStroke", { Parent = b, Color = Theme.Glow, Transparency = RIM_IDLE, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+		end
+		local scale = b:FindFirstChildOfClass("UIScale") or new("UIScale", { Parent = b })
+		b.MouseEnter:Connect(function()
+			tw(sheen, { BackgroundTransparency = SHEEN_HOVER }, 0.18)
+			tw(rim, { Transparency = math.min(rimIdle, RIM_HOVER) }, 0.18)
+		end)
+		b.MouseLeave:Connect(function()
+			tw(sheen, { BackgroundTransparency = 1 }, 0.25)
+			tw(rim, { Transparency = rimIdle }, 0.25)
+			TweenService:Create(scale, springInfo, { Scale = 1 }):Play()
+		end)
+		b.MouseMoved:Connect(function(x)
+			local rel = (x - b.AbsolutePosition.X) / math.max(1, b.AbsoluteSize.X)
+			grad.Offset = Vector2.new(rel - 0.5, 0)
+		end)
+		b.MouseButton1Down:Connect(function(x, y)
+			TweenService:Create(scale, pressInfo, { Scale = PRESS_SCALE }):Play()
+			ripple(b, x, y)
+		end)
+		b.MouseButton1Up:Connect(function() TweenService:Create(scale, springInfo, { Scale = 1 }):Play() end)
+	end
+end
+
 local gui = new("ScreenGui", { Name = "BSSU_" .. math.random(100000, 999999), ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = true })
 if not pcall(function() gui.Parent = (gethui and gethui()) or CoreGui end) or not gui.Parent then gui.Parent = lp:WaitForChild("PlayerGui") end
 maid:Give(gui)
+-- every button added to the window (now or later: dropdown options, pickers...) becomes liquid glass
+maid:Give(gui.DescendantAdded:Connect(function(d)
+	if d:IsA("TextButton") then task.defer(function() if d.Parent then pcall(glass, d) end end) end
+end))
 
 local FULL = UDim2.fromOffset(700, 460)
-local main = new("Frame", { Parent = gui, Size = FULL, Position = UDim2.new(0.5, -350, 0.5, -230), BackgroundColor3 = Theme.Bg, BorderSizePixel = 0, ClipsDescendants = true },
-	{ corner(10), new("UIStroke", { Color = Theme.Panel2, Thickness = 1 }) })
+-- window: dark violet -> navy glass with a slowly turning blue/violet rim
+local main = new("Frame", { Parent = gui, Size = FULL, Position = UDim2.new(0.5, -350, 0.5, -230), BackgroundColor3 = Color3.new(1, 1, 1),
+	BackgroundTransparency = 0.04, BorderSizePixel = 0, ClipsDescendants = true },
+	{ corner(14),
+	  new("UIGradient", { Rotation = 135, Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(26, 18, 60)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(10, 20, 50)) }) }) })
+local mainRim = new("UIStroke", { Parent = main, Color = Color3.new(1, 1, 1), Thickness = 1.6, Transparency = 0.15 },
+	{ new("UIGradient", { Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Theme.Accent2), ColorSequenceKeypoint.new(0.5, Theme.Accent),
+		ColorSequenceKeypoint.new(1, Theme.Accent2) }) }) })
 
 -- Top bar: title, minimize, close; also the drag handle
-local top = new("Frame", { Parent = main, Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = Theme.Panel, BorderSizePixel = 0 })
+local top = new("Frame", { Parent = main, Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.82, BorderSizePixel = 0 },
+	{ new("UIGradient", { Color = accentSeq() }) })
 new("TextLabel", { Parent = top, BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0, 300, 1, 0),
-	Text = "🐝  BSS Ultimate", Font = FONT_B, TextSize = 16, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Left })
+	Text = "🐝  BSS Ultimate", Font = FONT_B, TextSize = 16, TextColor3 = Color3.new(1, 1, 1), TextXAlignment = Enum.TextXAlignment.Left },
+	{ new("UIGradient", { Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(150, 210, 255)), ColorSequenceKeypoint.new(1, Theme.Accent) }) }) })
 new("TextLabel", { Parent = top, BackgroundTransparency = 1, Position = UDim2.fromOffset(150, 0), Size = UDim2.new(0, 200, 1, 0),
 	Text = "v" .. VERSION .. " • " .. lp.Name, Font = FONT, TextSize = 12, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left })
 local function topBtn(text, x)
@@ -2743,13 +3561,14 @@ local btnClose = topBtn("✕", -8)
 local btnMin = topBtn("—", -42)
 
 local body = new("Frame", { Parent = main, Position = UDim2.fromOffset(0, 38), Size = UDim2.new(1, 0, 1, -38 - 28), BackgroundTransparency = 1 })
-local side = new("ScrollingFrame", { Parent = body, Size = UDim2.new(0, 150, 1, 0), BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, ScrollBarThickness = 2,
+local side = new("ScrollingFrame", { Parent = body, Size = UDim2.new(0, 150, 1, 0), BackgroundColor3 = Theme.Panel, BackgroundTransparency = 0.45, BorderSizePixel = 0, ScrollBarThickness = 2,
+	ScrollBarImageColor3 = Theme.Accent,
 	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y },
 	{ new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }), pad(8) })
 local pages = new("Frame", { Parent = body, Position = UDim2.fromOffset(150, 0), Size = UDim2.new(1, -150, 1, 0), BackgroundTransparency = 1 })
 
 -- Status bar: activity + bag + honey/h
-local statusBar = new("Frame", { Parent = main, Position = UDim2.new(0, 0, 1, -28), Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = Theme.Panel, BorderSizePixel = 0 })
+local statusBar = new("Frame", { Parent = main, Position = UDim2.new(0, 0, 1, -28), Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = Theme.Panel, BackgroundTransparency = 0.45, BorderSizePixel = 0 })
 local statusDot = new("Frame", { Parent = statusBar, Position = UDim2.fromOffset(12, 10), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = Theme.Sub, BorderSizePixel = 0 }, { corner(4) })
 local statusText = new("TextLabel", { Parent = statusBar, BackgroundTransparency = 1, Position = UDim2.fromOffset(28, 0), Size = UDim2.new(0.6, 0, 1, 0),
 	Text = "Idle", Font = FONT, TextSize = 12, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd })
@@ -2787,6 +3606,15 @@ btnMin.MouseButton1Click:Connect(function()
 	tw(main, { Size = minimized and UDim2.fromOffset(FULL.X.Offset, 38) or FULL }, 0.2)
 	btnMin.Text = minimized and "▢" or "—"
 end)
+
+-- Window rim: slowly turning blue/violet gradient (the cursor glow was removed on request)
+do
+	local RIM_SPEED = 40 -- rim gradient degrees per second
+	local rimGrad = mainRim:FindFirstChildOfClass("UIGradient")
+	maid:Give(RunService.RenderStepped:Connect(function(dt)
+		if gui.Enabled and rimGrad then rimGrad.Rotation = (rimGrad.Rotation + dt * RIM_SPEED) % 360 end
+	end))
+end
 
 -- Show/hide hotkey
 maid:Give(UIS.InputBegan:Connect(function(i, gp)
@@ -2832,7 +3660,9 @@ end
 -- Generic row container
 function Tab:Row(h)
 	self.order += 1
-	return new("Frame", { Parent = self.page, Size = UDim2.new(1, -4, 0, h or 34), BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, LayoutOrder = self.order }, { corner(6) })
+	return new("Frame", { Parent = self.page, Size = UDim2.new(1, -4, 0, h or 34), BackgroundColor3 = Theme.Panel, BackgroundTransparency = Theme.GlassT,
+		BorderSizePixel = 0, LayoutOrder = self.order },
+		{ corner(8), new("UIStroke", { Color = Theme.Glow, Transparency = 0.9, Thickness = 1 }) })
 end
 local function rowLabel(r, text, w)
 	return new("TextLabel", { Parent = r, BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -(w or 150), 0, 34),
@@ -2898,8 +3728,8 @@ end
 function Tab:Group(title, open)
 	self.order += 1
 	local holder = new("Frame", { Parent = self.page, Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = Theme.Bg, BorderSizePixel = 0, LayoutOrder = self.order },
-		{ corner(8), new("UIStroke", { Color = Theme.Panel2, Thickness = 1 }),
+		BackgroundColor3 = Theme.Bg, BackgroundTransparency = 0.35, BorderSizePixel = 0, LayoutOrder = self.order },
+		{ corner(10), new("UIStroke", { Color = Theme.Accent, Transparency = 0.6, Thickness = 1 }),
 		  new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }),
 		  new("UIPadding", { PaddingBottom = UDim.new(0, 6) }) })
 	local header = new("TextButton", { Parent = holder, Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = Theme.Panel2,
@@ -2924,10 +3754,12 @@ function Tab:Toggle(text, key, cb)
 	rowLabel(r, text, 70)
 	local sw = new("TextButton", { Parent = r, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(42, 22),
 		BackgroundColor3 = Theme.Panel2, Text = "", AutoButtonColor = false }, { corner(11) })
-	local knob = new("Frame", { Parent = sw, Size = UDim2.fromOffset(18, 18), Position = UDim2.fromOffset(2, 2), BackgroundColor3 = Theme.Sub, BorderSizePixel = 0 }, { corner(9) })
+	local knob = new("Frame", { Parent = sw, Size = UDim2.fromOffset(18, 18), Position = UDim2.fromOffset(2, 2), BackgroundColor3 = Theme.Sub, BorderSizePixel = 0, ZIndex = 3 }, { corner(9) })
+	local swGrad = new("UIGradient", { Parent = sw, Color = accentSeq(), Enabled = false }) -- blue -> violet when on
 	local function render()
 		local on = Config[key] == true
-		tw(sw, { BackgroundColor3 = on and Theme.Accent or Theme.Panel2 })
+		swGrad.Enabled = on
+		tw(sw, { BackgroundColor3 = on and Color3.new(1, 1, 1) or Theme.Panel2 })
 		tw(knob, { Position = on and UDim2.fromOffset(22, 2) or UDim2.fromOffset(2, 2), BackgroundColor3 = on and Color3.new(1, 1, 1) or Theme.Sub })
 	end
 	sw.MouseButton1Click:Connect(function()
@@ -2945,7 +3777,9 @@ function Tab:Slider(text, key, min, max, step, suffix)
 	local valLbl = new("TextLabel", { Parent = r, BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 0), Size = UDim2.fromOffset(80, 34),
 		Text = "", Font = FONT_B, TextSize = 13, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Right })
 	local bar = new("TextButton", { Parent = r, Position = UDim2.new(0, 10, 0, 32), Size = UDim2.new(1, -20, 0, 6), BackgroundColor3 = Theme.Panel2, Text = "", AutoButtonColor = false }, { corner(3) })
-	local fill = new("Frame", { Parent = bar, Size = UDim2.fromScale(0, 1), BackgroundColor3 = Theme.Accent, BorderSizePixel = 0 }, { corner(3) })
+	bar:SetAttribute("NoGlass", true) -- a drag track, not a button: no squeeze / ripple
+	local fill = new("Frame", { Parent = bar, Size = UDim2.fromScale(0, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 },
+		{ corner(3), new("UIGradient", { Color = accentSeq() }) })
 	local function render()
 		local v = Config[key]
 		fill.Size = UDim2.fromScale(math.clamp((v - min) / (max - min), 0, 1), 1)
@@ -3074,9 +3908,9 @@ local tLog    = newTab("Log", "📝")
 tFarm:Section("Farming")
 tFarm:Toggle("Auto Farm", "AutoFarm")
 tFarm:Dropdown("Field", "FarmField", fieldNames)
-tFarm:Toggle("Lock to selected field (quest/sprout/smart won't move you)", "FieldLock")
+tFarm:Toggle("Lock to selected field (quest/smart won't move you; sprouts still do)", "FieldLock")
 tFarm:Dropdown("Pattern", "FarmPattern", { "Zigzag", "Circle", "Random" })
-tFarm:Toggle("Swing tool", "SwingTool")
+tFarm:Toggle("Auto Dig", "SwingTool")
 
 tFarm:Toggle("Collect tokens in field", "CollectTokensInField")
 tFarm:Slider("Token radius", "TokenRadius", 20, 120, 5, " st")
@@ -3084,12 +3918,12 @@ tFarm:Slider("Walk speed for tokens (0 = normal)", "TokenWalkSpeed", 0, 100, 1)
 tFarm:Section("Convert & sprinkler")
 tFarm:Toggle("Auto convert", "AutoConvert")
 tFarm:Slider("Convert at bag %", "ConvertAt", 50, 100, 1, "%")
-tFarm:Slider("Convert timeout", "ConvertTimeout", 60, 900, 30, " s")
-tFarm:Toggle("Place sprinkler on field change", "PlaceSprinkler")
-tFarm:Slider("Sprinkler count", "SprinklerCount", 1, 4, 1)
+tFarm:Toggle("Also convert hive balloon when converting", "ConvertBalloon")
+tFarm:Slider("Go convert balloon at Blessing x (0 = off)", "BalloonBlessingAt", 0, 100, 1)
+tFarm:Note("Hive balloon: the bees convert it right after your bag, and when it is done you get Balloon Blessing (the number over the balloon). First switch: every convert also waits for the balloon. Slider: as soon as the balloon shows Blessing x that high, go home and convert it.")
+tFarm:Toggle("Auto Sprinkler", "PlaceSprinkler")
+tFarm:Note("Places your equipped sprinkler set when you start farming a field, as many as that set has (Basic 1, Silver 2, Golden 3, Diamond 4, Supreme Saturator 1).")
 tFarm:Toggle("Auto claim hive", "AutoClaimHive")
-tFarm:Section("Allowed fields (none selected = all)")
-tFarm:Multi("Fields", "FieldWhitelist", fieldNames)
 
 -- Auto Quest
 tQuest:Section("Quests")
@@ -3164,8 +3998,9 @@ for _, cat in ipairs({ "Dispensers", "Field boosters", "Clock & converters", "Me
 end
 
 local gSprout = tCollect:Group("🌱  Sprouts", false)
-gSprout:Note("When a sprout grows in a field, the script goes there to farm it for the rewards. Doesn't apply while \"Lock to selected field\" is on in Auto Farm.")
+gSprout:Note("When a sprout grows in a field, the script goes there to farm it for the rewards, even with \"Lock to selected field\" on, then goes back to your field.")
 gSprout:Toggle("Farm fields with a sprout", "CollectSprouts")
+gSprout:Slider("Stay after the sprout is done (tokens)", "SproutLinger", 0, 60, 1, " s")
 
 local gTok = tCollect:Group("🎟️  Token pickup while farming", true)
 gTok:Note("By default every token in the field is picked up, ticked rare tokens first.")
@@ -3217,7 +4052,12 @@ gItems:Note("Boost items (extracts, Oil, Enzymes, Glue, Tropical Drink, Purple P
 gItems:Slider("Use each item every", "ItemEvery", 30, 3600, 30, " s")
 gItems:Slider("Keep at least", "ItemKeep", 0, 100, 1)
 gItems:Toggle("Glitter + Field Dice combo (field boost up to x4)", "FieldBoostCombo")
-gItems:Note("Tick both Glitter and Field Dice. While farming, Glitter boosts your field; when the boost is about to end, Glitter is used again if ready, otherwise Field Dice is rolled until it lands on the same field. Each hit adds a stack: x2, x3, x4 (+400%).")
+gItems:Dropdown("Combo field", "ComboField", function()
+	local t = { "(Farm field)" }
+	for _, n in ipairs(fieldNames()) do table.insert(t, n) end
+	return t
+end)
+gItems:Note("Pick a field (or keep '(Farm field)'): Auto Farm farms it, Glitter boosts it; when the boost is about to end, Glitter is used again if ready, otherwise Field Dice is rolled until it lands on that field. Each hit adds a stack: x2, x3, x4 (+400%). Works on its own toggle, no need to tick Glitter / Field Dice in the list.")
 UI.setComboInfo = gItems:Label("…") -- filled by the slow refresh loop
 do
 	local list = {}
@@ -3516,6 +4356,10 @@ tSet:Section("Movement (travel + farming)")
 tSet:Dropdown("Move mode", "TravelMode", { "Tween", "Walk" })
 tSet:Slider("Tween speed", "TravelSpeed", 30, 200, 5, " st/s")
 tSet:Slider("Walk speed (0 = game)", "WalkSpeed", 0, 100, 1)
+tSet:Slider("Jump height when placing sprinklers (0 = game)", "JumpLimit", 0, 20, 1, " st")
+tSet:Slider("Jump height when travelling (0 = game)", "TravelJump", 0, 30, 1, " st")
+tSet:Toggle("Use Red Cannon + glider for far trips (Walk)", "UseCannon")
+tSet:Slider("Red Cannon: only for trips longer than", "CannonMinDist", 150, 1000, 25, " st")
 tSet:Toggle("Noclip while farming (Tween mode)", "FarmNoclip")
 tSet:Toggle("Walk: reset if boxed in with no way out", "WalkStuckReset")
 tSet:Section("General")
@@ -3640,13 +4484,23 @@ maid:Give(task.spawn(function()
 			if UI.setComboInfo then
 				local cv = S.comboView
 				if not comboOn() then
-					UI.setComboInfo("<font color='#9696a8'>✨ " .. T("Combo off: tick Glitter and Field Dice, and Auto use items") .. "</font>")
+					UI.setComboInfo("<font color='#9696a8'>✨ " .. T("Combo off: turn on the combo toggle") .. "</font>")
 				elseif not cv then
 					UI.setComboInfo("✨ " .. T("Combo ready: waiting for Auto Farm in a field"))
-				elseif cv.left > 0 then
-					UI.setComboInfo(string.format("✨ %s  <b><font color='#57f287'>x%d</font></b>  ·  ⏳ %s", cv.field, cv.combo, fmtTime(cv.left)))
 				else
-					UI.setComboInfo("✨ " .. cv.field .. "  ·  " .. T("no boost yet (waiting for Glitter)"))
+					local head
+					if cv.left > 0 then
+						head = string.format("✨ %s  <b><font color='#57f287'>x%d</font></b>  ·  ⏳ %s", cv.field, cv.combo, fmtTime(cv.left))
+					else
+						head = "✨ " .. cv.field .. "  ·  " .. T("no boost yet (waiting for Glitter)")
+					end
+					-- second line: which item comes next and in how long
+					local nxt = ""
+					if cv.nextItem then
+						nxt = "\n" .. (cv.nextItem == "Glitter" and "✨ " or "🎲 ") .. T("Next:") .. " <b>" .. cv.nextItem .. "</b>  ·  "
+							.. (cv.nextIn > 0 and (T("in") .. " " .. fmtTime(cv.nextIn)) or T("now"))
+					end
+					UI.setComboInfo(head .. nxt)
 				end
 			end
 			-- Accounts
@@ -3675,6 +4529,7 @@ genv.BSSU = {
 		noclip = false
 		restoreCollisions()
 		if origWalkSpeed and hum() then hum().WalkSpeed = origWalkSpeed end
+		pcall(S.restoreJump) -- give the game's jump back
 		applyAntiAFK(false)
 		if Config.PerfNoParticles then Config.PerfNoParticles = false applyParticles() end
 		pcall(function() RunService:Set3dRenderingEnabled(true) end)
