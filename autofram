@@ -49,7 +49,6 @@ local VERSION = "1.0.0"
 -- ============================================================
 local ROOT        = "BSS_Ultimate"
 local CONFIG_PATH = ROOT .. "/config.json"
-local ACC_DIR     = ROOT .. "/accounts"
 local SCRIPT_PATH = ROOT .. "/script.lua"
 
 -- Create a folder only if the executor supports it and it doesn't exist
@@ -57,7 +56,6 @@ local function ensureFolder(path)
 	if makefolder and isfolder and not isfolder(path) then pcall(makefolder, path) end
 end
 ensureFolder(ROOT)
-ensureFolder(ACC_DIR)
 
 -- ============================================================
 -- 2. Maid: tracks connections/instances/threads for one-shot cleanup
@@ -87,7 +85,9 @@ local maid = Maid.new()
 local Defaults = {
 	-- Auto Farm
 	AutoFarm = false, FarmField = "Sunflower Field", FieldLock = true, FarmPattern = "Zigzag",
-	AutoConvert = true, ConvertAt = 95, PlaceSprinkler = true,
+	AutoConvert = true, ConvertAt = 95, PlaceSprinkler = true, ConvertMicro = false, ConvertTicketMachines = false,
+	-- Auto Jelly (Hive tab): hive slots picked on the grid ("x,y"), jelly item, stop conditions, limit per slot
+	JellyCells = {}, JellyItem = "Royal Jelly", JellyRarity = "Legendary+", JellyGifted = false, JellyBees = {}, JellyMax = 500,
 	ConvertBalloon = false,  -- after the bag, also stay until the hive balloon is converted (Balloon Blessing)
 	BalloonBlessingAt = 0,   -- go convert as soon as the hive balloon shows "Blessing x" >= this (0 = off)
 	SwingTool = true, CollectTokensInField = true, TokenRadius = 60, AutoClaimHive = true,
@@ -95,7 +95,7 @@ local Defaults = {
 	TravelMode = "Tween", TravelSpeed = 90, TokenWalkSpeed = 0, FarmNoclip = true, WalkStuckReset = true, CruiseHeight = 35, WalkSpeed = 0, JumpLimit = 0, TravelJump = 20,
 	UseCannon = false, CannonMinDist = 300, -- Walk mode: Red Cannon + glider for trips longer than this (studs)
 	-- Auto Quest
-	AutoQuest = false, QuestComplete = true, QuestGive = true, QuestPools = true, QuestGuidedFarm = true, QuestNPCsOff = {}, QuestAbsentNPCs = false,
+	AutoQuest = false, QuestComplete = true, QuestGive = true, QuestPools = true, QuestGuidedFarm = true, QuestNPCsOff = {}, QuestAbsentNPCs = false, QuestHideBeesmas = true,
 	-- Auto Collect
 	AutoDispensers = false, Dispensers = {
 		["Honey Dispenser"] = true, ["Treat Dispenser"] = true, ["Blueberry Dispenser"] = true,
@@ -137,6 +137,10 @@ local Defaults = {
 	MultiAccount = true, AntiAFK = true,
 	-- Performance
 	PerfFps = 0, PerfNo3D = false, PerfNoParticles = false, PerfLowQuality = false,
+	-- Anti Lag hiders (visual only, see the Performance section)
+	PerfHideTokens = false, PerfHideBees = false, PerfHideFlowers = false, PerfHideBalloons = false,
+	PerfHideTextures = false, PerfHideDecorations = false, PerfHideOthers = false, PerfHideGameUI = false,
+	MemAutoClean = true, MemCleanMin = 5, -- RAM: clean the script's own lists every N minutes
 	-- UI
 	UIKey = "RightControl", Language = "English",
 }
@@ -162,7 +166,9 @@ local function loadConfig()
 end
 loadConfig()
 -- Only two movement modes exist now; map any older saved value to Tween
-if Config.TravelMode ~= "Tween" and Config.TravelMode ~= "Walk" then Config.TravelMode = "Tween" end
+-- Move modes: "Tween" (travel + in-field tween), "Walk" (all on foot), "Tween+Walk" (tween from
+-- place to place, walk inside the field while farming / collecting tokens)
+if Config.TravelMode ~= "Tween" and Config.TravelMode ~= "Walk" and Config.TravelMode ~= "Tween+Walk" then Config.TravelMode = "Tween" end
 
 -- Debounced save: many changes in a short burst = one disk write
 local saveQueued = false
@@ -233,6 +239,8 @@ local G = {
 	Actives     = req(RS:FindFirstChild("PlayerActives")),
 	Buffs       = req(RS:FindFirstChild("Buffs")), -- buff data: Dur (seconds), OverriddenBy
 	MonsterTypes = req(RS:FindFirstChild("MonsterTypes")), -- monster data: Stats.RespawnCooldown / AttackRadius, Timeout
+	BeeTypes    = req(RS:FindFirstChild("BeeTypes")), -- bee data: GetTypes()[type].Rarity / ColorType / RarityColor3 (Hive tab)
+	BeeStats    = req(RS:FindFirstChild("BeeStats")), -- BeeStats.HasTrait(cell, "Gifted") (verified: 29 gifted bees found)
 	LocalCollect = RS:FindFirstChild("Collectors") and req(RS.Collectors:FindFirstChild("LocalCollect")),
 }
 
@@ -753,12 +761,22 @@ local function travelTo(target, cancel)
 	return ok
 end
 
+-- Auto Farm was switched off while farming a field (S.farming is set by farmCycle's pattern loop):
+-- every in-field move and token chase checks this and stops on the spot
+function S.farmOff() return S.farming == true and not Config.AutoFarm end
+-- stand still where we are (cancels the Humanoid's pending walk)
+function S.stopMoving()
+	local h, r = hum(), hrp()
+	if h and r then h:MoveTo(r.Position) end
+end
+
 -- Move inside a field (pattern points, sprinklers) with the selected mode.
--- Tween keeps the current height (fields are flat); Walk uses Humanoid:MoveTo.
+-- Tween keeps the current height (fields are flat); Walk and Tween+Walk use Humanoid:MoveTo.
 local function walkInField(point, timeout)
+	if S.farmOff() then return end
 	if Config.TravelMode == "Tween" then
 		local r = hrp()
-		if r then tweenLeg(Vector3.new(point.X, r.Position.Y, point.Z), Config.TravelSpeed) end
+		if r then tweenLeg(Vector3.new(point.X, r.Position.Y, point.Z), Config.TravelSpeed, S.farmOff) end
 		return
 	end
 	local h = hum()
@@ -766,6 +784,7 @@ local function walkInField(point, timeout)
 	h:MoveTo(point)
 	local t0 = os.clock()
 	while alive() and os.clock() - t0 < (timeout or 2.5) do
+		if S.farmOff() then S.stopMoving() break end -- Auto Farm off: stop right here
 		if ((hrp().Position - point) * Vector3.new(1, 0, 1)).Magnitude < 4 then break end
 		RunService.Heartbeat:Wait()
 	end
@@ -1119,6 +1138,33 @@ local function inField(zone, pos, margin)
 	local half = zone.Size / 2
 	return math.abs(o.X) <= half.X + margin and math.abs(o.Z) <= half.Z + margin and math.abs(o.Y) < 30
 end
+-- Standing on the field itself: inside its footprint (+margin) AND not fallen below it.
+-- inField alone is not enough on raised fields: Clover Field sits at y 31.6 and its edges drop to
+-- Cricket Hill (y 16, west side) and to the field below (y 4, south side); a character that fell
+-- off the west edge is still inside inField's 4-stud margin and its 30-stud height window.
+function S.onField(zone, margin)
+	local r = hrp()
+	if not r then return false end
+	return inField(zone, r.Position, margin or 0) and r.Position.Y > zone.Position.Y - 4
+end
+-- A token we may walk to while farming: well inside the field (4 studs from every edge) and at
+-- field height, so chasing it never takes us over a raised field's edge (measured on Clover:
+-- at token walk speed 100 the character overshoots ~3 studs and ended up on the wall top).
+function S.tokenOnField(zone, pos)
+	return inField(zone, pos, -4) and pos.Y > zone.Position.Y - 3
+end
+-- Just outside the field but still at its height (e.g. standing on Clover's wall top, seen live
+-- at 2.7 studs past the south edge): the nearest point 8 studs inside the field, to walk back to.
+-- nil when we fell below the field or are far away (then the travel planner must bring us back).
+function S.backInsidePoint(zone)
+	local r = hrp()
+	if not r or r.Position.Y < zone.Position.Y - 4 or not inField(zone, r.Position, 15) then return nil end
+	local o = zone.CFrame:PointToObjectSpace(r.Position)
+	local hx, hz = zone.Size.X / 2 - 8, zone.Size.Z / 2 - 8
+	local p = zone.CFrame * Vector3.new(math.clamp(o.X, -hx, hx), 0, math.clamp(o.Z, -hz, hz))
+	return Vector3.new(p.X, r.Position.Y, p.Z)
+end
+
 -- Which field contains this position (nil if none)
 local function fieldAt(pos)
 	for _, z in ipairs(workspace.FlowerZones:GetChildren()) do
@@ -1196,12 +1242,15 @@ local function collectTokens(zone, center, maxTime)
 		if h0 and prevSpeed and Config.TokenWalkSpeed > 0 and h0.Parent then h0.WalkSpeed = (Config.WalkSpeed > 0 and Config.WalkSpeed) or prevSpeed end
 	end
 	while S.running and alive() and os.clock() < deadline do
+		if S.farmOff() then S.stopMoving() restore() return end -- Auto Farm off: stop collecting now
+		-- farming and we left the field (fell off an edge): stop, the farm cycle walks us back
+		if zone and S.farming and not S.onField(zone, 2) then S.stopMoving() restore() return end
 		local root = hrp()
 		local best, bestScore
 		for _, c in ipairs(workspace.Collectibles:GetChildren()) do
 			if c:IsA("BasePart") and c.Transparency < 1 and not S.tokenBlacklist[c] and not S.tokenTouched[c] then
 				local d = (c.Position - root.Position).Magnitude
-				local inside = zone and inField(zone, c.Position, 6) or (center and (c.Position - center).Magnitude <= Config.TokenRadius)
+				local inside = zone and S.tokenOnField(zone, c.Position) or (center and (c.Position - center).Magnitude <= Config.TokenRadius)
 				if inside and d <= Config.TokenRadius then
 					local pr = tokenPriority(tokenName(c))
 					if pr >= 0 then
@@ -1217,7 +1266,7 @@ local function collectTokens(zone, center, maxTime)
 		local h = hum()
 		if Config.TravelMode == "Tween" then
 			local r = hrp()
-			if r then tweenLeg(Vector3.new(best.Position.X, r.Position.Y, best.Position.Z), Config.TravelSpeed) end
+			if r then tweenLeg(Vector3.new(best.Position.X, r.Position.Y, best.Position.Z), Config.TravelSpeed, S.farmOff) end
 		elseif h then
 			h:MoveTo(best.Position)
 		end
@@ -1226,17 +1275,24 @@ local function collectTokens(zone, center, maxTime)
 		local fade0 = best.Transparency
 		local stillSince = nil
 		while best.Parent and best.Transparency < 1 and alive() and os.clock() - t0 < 2 do
+			if S.farmOff() then break end -- Auto Farm off: the outer loop stops us
+			if zone and S.farming and not S.onField(zone, 2) then S.stopMoving() break end -- fell off the field
 			-- Measured: the Humanoid settles ~3-4 studs from the token and the pickup already
 			-- happens there; a fade starting is also proof of pickup.
 			if ((hrp().Position - best.Position) * Vector3.new(1, 0, 1)).Magnitude < 4 or best.Transparency > fade0 + 0.01 then touched = true break end
 			-- Settled short of it (standing still for 0.2s): aim 3 studs past the token
 			local rr = hrp()
-			if h and rr and Config.TravelMode == "Walk" then
+			if h and rr and Config.TravelMode ~= "Tween" then -- walking (Walk / Tween+Walk)
 				if rr.AssemblyLinearVelocity.Magnitude < 1 then
 					stillSince = stillSince or os.clock()
 					if os.clock() - stillSince > 0.2 then
 						local dir = (best.Position - rr.Position) * Vector3.new(1, 0, 1)
-						if dir.Magnitude > 0.1 then h:MoveTo(best.Position + dir.Unit * 3) end
+						if dir.Magnitude > 0.1 then
+							local past = best.Position + dir.Unit * 3
+							-- never aim past the field's edge (that is how fast walks fell off Clover)
+							if zone and not inField(zone, past, -1) then past = best.Position end
+							h:MoveTo(past)
+						end
 						stillSince = nil
 					end
 				else
@@ -1363,6 +1419,9 @@ end
 
 -- withBalloon: also convert the hive balloon after the bag (else Config.ConvertBalloon decides)
 local function convert(withBalloon)
+	-- full bag: Micro-Converter / Instant Converters first when ticked (not for balloon trips,
+	-- the balloon only converts at the hive)
+	if not withBalloon and S.quickConvert and S.quickConvert() then return true end
 	local hive = myHive() or (Config.AutoClaimHive and ensureHive())
 	if not hive then log("warn", "No hive claimed, can't convert") task.wait(3) return false end
 	local spawn = val(hive, "SpawnPos") or (lp:FindFirstChild("SpawnPos") and lp.SpawnPos.Value)
@@ -1425,6 +1484,20 @@ local function npcEnabled(npc)
 	if npc == nil or Config.QuestNPCsOff[npc] then return false end
 	if not Config.QuestAbsentNPCs and not workspace.NPCs:FindFirstChild(npc) then return false end
 	return true
+end
+
+-- Beesmas (Christmas event) quest? Matched by the names this build uses for them (checked on the
+-- live account): "...Xmas22/24/25" quests, "BeeBear.." / "Beesmas .." quests, and anything given
+-- by the event's Bee Bear NPCs ("Bee Bear", "Bee Bear 2".."Bee Bear 2025").
+function S.isBeesmasQuest(name, def)
+	name = tostring(name)
+	if name:find("Xmas") or name:find("Beesmas") or name:find("^BeeBear") then return true end
+	local npc = def and def.NPC
+	return type(npc) == "string" and npc:find("^Bee Bear") ~= nil
+end
+-- Beesmas quests are left alone (not listed, not worked on) while "Hide Beesmas quests" is on
+function S.questSkipped(name, def)
+	return Config.QuestHideBeesmas and S.isBeesmasQuest(name, def)
 end
 
 -- Progress fractions for an active quest ({} on failure)
@@ -1535,7 +1608,7 @@ local function openQuestTasksRaw()
 	if not (st and G.Quests and st.Quests) then return out end
 	for _, a in ipairs(st.Quests.Active or {}) do
 		local def = G.Quests:Get(a.Name)
-		if def and npcEnabled(def.NPC) and type(def.Tasks) == "table" then
+		if def and not S.questSkipped(a.Name, def) and npcEnabled(def.NPC) and type(def.Tasks) == "table" then
 			local prog = questProgress(a.Name, st)
 			for i, t in ipairs(def.Tasks) do
 				if prog[i] and (prog[i][1] or 0) < 1 then table.insert(out, t) end
@@ -1648,12 +1721,39 @@ local function chooseField()
 		local q = questField()
 		if q then return q, "quest" end
 	end
-	if Config.SmartFarm then
-		local s = smartField()
-		if s then return s, "smart" end
-	end
 	if fieldAllowed(Config.FarmField) or (S.fieldBackoff[Config.FarmField] or 0) <= os.clock() then return Config.FarmField, "manual" end
 	return smartField() or Config.FarmField, "fallback"
+end
+
+-- Is the bot working on this (unfinished) quest task right now? Used by the quest list to mark
+-- "Doing now". Only task types the script actually does are matched:
+--  pollen / goo: farming a field that counts (same field, or a field with that pollen colour,
+--  or any field when the task names neither), tokens: farming with token pickup on,
+--  mobs / toys: the mob or toy the brain is busy with, items: used for it in the last 30 s,
+--  convert pollen / make honey: converting at the hive.
+function S.questTaskNow(t)
+	local ty = t.Type
+	if ty == "Collect Pollen" or ty == "Collect Goo" then
+		if not (S.farming and S.currentField) then return false end
+		if t.Zone then return t.Zone == S.currentField end
+		if t.Color then
+			local z = getField(S.currentField)
+			return z ~= nil and (val(z, t.Color) or 0) > 0
+		end
+		return true
+	elseif ty == "Collect Tokens" then
+		return S.farming == true and Config.CollectTokensInField and not t.Tag -- tagged = special tokens only
+	elseif ty == "Defeat Monsters" then
+		if not S.nowMob then return false end
+		return S.nowMob == t.MonsterType or (type(t.MonsterTypes) == "table" and table.find(t.MonsterTypes, S.nowMob) ~= nil)
+	elseif ty == "Use Toy" then
+		return S.nowToy ~= nil and S.nowToy == t.Toy
+	elseif ty == "Use Items" then
+		return t.Item ~= nil and os.clock() - (S.itemLast[t.Item] or -1e9) < 30
+	elseif ty == "Convert Pollen" or ty == "Make Honey" then
+		return (S.activity or ""):find("^Converting") ~= nil
+	end
+	return false
 end
 
 -- ============================================================
@@ -1731,6 +1831,8 @@ local function useItems(boostOnly)
 	for _, it in ipairs(getUsableItems()) do
 		if boostOnly and not it.buff then continue end
 		if comboOn() and (it.key == "Glitter" or it.key == "FieldDice") then continue end -- the combo thread owns these
+		-- Micro-Converter is only used by the convert step (full bag), or for a quest that asks for it
+		if it.key == "Micro-Converter" and not questItems[it.key] then continue end
 		local wanted = (Config.AutoItems and Config.ItemsOn[it.key]) or questItems[it.key]
 		local count = st.Eggs[it.key] or 0
 		local every = questItems[it.key] and it.cooldown or math.max(it.cooldown, Config.ItemEvery)
@@ -2518,6 +2620,53 @@ local function useToy(toy)
 	end
 end
 
+-- Quick convert for a full bag, tried before walking home (Convert settings):
+--  1. Micro-Converter (item, used where you stand) when "use Micro-Converter" is ticked and you have one
+--  2. the nearest ready Instant Converter (A / B / C) when that box is ticked. Verified on this
+--     build: each costs 1 Ticket (CostType Ticket, CostAmount 1), cooldown 900 s.
+-- Returns true when the bag was actually emptied (pollen fell below half of what it was).
+function S.quickConvert()
+	local TICKET_CONVERTERS = { "Instant Converter", "Instant Converter B", "Instant Converter C" } -- (inside: the main chunk is near Luau's local limit)
+	local st = stats()
+	local eggs = st and st.Eggs or {}
+	if Config.ConvertMicro and (eggs["Micro-Converter"] or 0) > 0 then
+		local p0 = pollen()
+		setActivity("Converting with Micro-Converter")
+		fire("PlayerActivesCommand", { Name = "Micro-Converter" }) -- the game's own item call
+		S.itemLast["Micro-Converter"] = os.clock()
+		local t0 = os.clock()
+		repeat task.wait(0.2) until pollen() < p0 * 0.5 or os.clock() - t0 > 3
+		if pollen() < p0 * 0.5 then
+			S.session.converts += 1
+			log("ok", "Bag converted with a Micro-Converter")
+			return true
+		end
+		log("warn", "Micro-Converter did not convert the bag")
+	end
+	if Config.ConvertTicketMachines and (eggs.Ticket or 0) >= 1 then
+		local r = hrp()
+		local best, bestD
+		for _, n in ipairs(TICKET_CONVERTERS) do
+			local toy = workspace.Toys:FindFirstChild(n)
+			if r and toy and toy:FindFirstChild("Platform") and (S.toyBackoff[n] or 0) < os.clock() and toyReadyIn(toy) <= 0 then
+				local d = (toy.Platform.Position - r.Position).Magnitude
+				if not bestD or d < bestD then best, bestD = toy, d end
+			end
+		end
+		if best then
+			local p0 = pollen()
+			S.nowToy = best.Name
+			useToy(best) -- walks / tweens there and uses it (1 ticket)
+			S.nowToy = nil
+			if pollen() < p0 * 0.5 then
+				S.session.converts += 1
+				return true
+			end
+		end
+	end
+	return false
+end
+
 -- ============================================================
 -- 19. Mobs & bosses
 -- ============================================================
@@ -2679,7 +2828,9 @@ do
 end
 -- kite = distance to keep from the monster; zone = flower zone to stay inside (leaving a boss's
 -- territory despawns it, e.g. Coconut Crab)
-local function dodge(stand, t, list, kite, zone)
+-- leash: how far from the stand point kiting may take us (default 45; no limit in the tunnel,
+-- where the box clamp below keeps us inside)
+local function dodge(stand, t, list, kite, zone, leash)
 	kite = kite or KITE_DIST
 	local h, root = hum(), hrp()
 	if not (h and root) then return end
@@ -2698,7 +2849,8 @@ local function dodge(stand, t, list, kite, zone)
 		local side = Vector3.new(-away.Z, 0, away.X).Unit * 6 -- sideways strafe keeps us moving
 		local goal = nearest.Position + away.Unit * kite + side
 		-- stay near the stand point so bees keep the monster targeted
-		if (goal - stand).Magnitude > 45 then goal = stand + (goal - stand).Unit * 45 end
+		leash = leash or 45
+		if (goal - stand).Magnitude > leash then goal = stand + (goal - stand).Unit * leash end
 		-- and never leave the zone (6 studs margin)
 		if zone then
 			local p = zone.CFrame:PointToObjectSpace(goal)
@@ -2711,6 +2863,24 @@ local function dodge(stand, t, list, kite, zone)
 		h:MoveTo(stand + Vector3.new(math.cos(a) * 9, 0, math.sin(a) * 9))
 	end
 end
+-- Where to stand for a monster whose territory is not a field (Tunnel Bear): on the floor inside
+-- the territory box, at the spawner's spot pulled 8 studs inside the box. Measured on this build:
+-- the TunnelBear spawner part sits at (345, 88, -45), ABOVE the tunnel ceiling (y 29-43), while
+-- its territory "TunnelBearTunnel" is the tunnel itself (691 x 31 x 33 at y 18, floor at y 3,
+-- entered through the walk-through FrontWall at x 290). Standing at the spawner part put us on
+-- top of the tunnel roof, so the bear was never fought.
+function S.territoryStand(terr, near)
+	local o = terr.CFrame:PointToObjectSpace(near)
+	local hx, hz = math.max(0, terr.Size.X / 2 - 8), math.max(0, terr.Size.Z / 2 - 8)
+	local p = terr.CFrame * Vector3.new(math.clamp(o.X, -hx, hx), 0, math.clamp(o.Z, -hz, hz))
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { lp.Character, workspace:FindFirstChild("Territories"), workspace:FindFirstChild("Collectibles"),
+		workspace:FindFirstChild("Monsters") }
+	-- floor straight below the box centre height (the ray stays inside the box, under its ceiling)
+	local hit = workspace:Raycast(p, Vector3.new(0, -(terr.Size.Y / 2 + 4), 0), rp)
+	return hit and (hit.Position + Vector3.new(0, 3, 0)) or p
+end
 local function huntSpawner(sp)
 	local mt = val(sp, "MonsterType")
 	local isBoss = BOSSES[mt] == true
@@ -2721,7 +2891,22 @@ local function huntSpawner(sp)
 		local zn = val(sp, "Zone")
 		zone = type(zn) == "string" and getField(zn) or nil
 	end
-	local stand = zone and fieldPoint(zone, 0, 0) or (sp.Position + Vector3.new(0, 4, 0))
+	local stand = zone and fieldPoint(zone, 0, 0) or nil
+	-- area we kite inside (a field, or the territory box for monsters that live outside fields)
+	-- and how far around the stand point we look for the monster
+	local area, searchR, leash = zone, 160, nil
+	if not stand and terr and terr:IsA("BasePart") then
+		stand = S.territoryStand(terr, sp.Position)
+		-- Seen live: the Tunnel Bear drops from the ceiling exactly on the spawner spot and one-hits
+		-- (AttackPower 1000 vs 100 HP). Wait 40 studs further into the box instead; it only walks
+		-- at speed 6 (MonsterTypes), so kiting away from it along the tunnel is easy.
+		local inward = (terr.Position - stand) * Vector3.new(1, 0, 1)
+		if inward.Magnitude > 40 then stand = S.territoryStand(terr, stand + inward.Unit * 40) end
+		area = terr
+		searchR = math.max(160, terr.Size.X, terr.Size.Z) -- the whole tunnel (691 studs long)
+		leash = math.huge -- kite anywhere inside the tunnel (the box clamp keeps us in it)
+	end
+	stand = stand or (sp.Position + Vector3.new(0, 4, 0))
 	-- monster data: attack reach (kite outside it) and the game's own fight timeout
 	local md
 	if G.MonsterTypes then
@@ -2775,7 +2960,7 @@ local function huntSpawner(sp)
 	local timeout = isBoss and math.max(Config.BossTimeout, math.min(md and md.Timeout or 0, 7200)) or Config.MobTimeout
 	local t0, seen, lastSeen = os.clock(), false, 0
 	while S.running and (Config.AutoMobs or Config.AutoQuest) and alive() and os.clock() - t0 < timeout and (S.interruptAt or 0) < t0 do
-		local list = monstersNear(mt, stand, 160)
+		local list = monstersNear(mt, stand, searchR)
 		if #list > 0 then
 			if not seen and isBoss and Config.WebhookBoss and not S.bossAnnounced[sp.Name] then
 				S.bossAnnounced[sp.Name] = true
@@ -2809,13 +2994,13 @@ local function huntSpawner(sp)
 			if Config.CrabTokenDive and os.clock() >= (S.diveReadyAt or 0) then padDive(pad, stand, list) end
 		elseif Config.MobDodge or isBoss then
 			-- bosses one-shot you: always dodge them
-			dodge(stand, os.clock() - t0, list, kite, zone)
+			dodge(stand, os.clock() - t0, list, kite, area, leash)
 		end
 		task.wait(0.2)
 	end
 	-- leave the pad: loot lands on the field below
 	if pad then dropPad() stand = fieldPoint(zone, 0, 0) end
-	if seen and #monstersNear(mt, stand, 160) == 0 then
+	if seen and #monstersNear(mt, stand, searchR) == 0 then
 		S.session.kills += 1
 		S.bossAnnounced[sp.Name] = nil
 		log("ok", "Defeated " .. mt .. " at " .. sp.Name)
@@ -2844,7 +3029,11 @@ local function farmCycle()
 		return
 	end
 	if Config.AutoConvert and bagFull() then convert() return end
-	if S.currentField ~= fieldName or not inField(zone, hrp().Position, 3) then
+	-- off the field: on a ledge right next to it -> walk straight back in; otherwise travel
+	if S.currentField == fieldName and not S.onField(zone, 0) and S.backInsidePoint(zone) then
+		walkInField(S.backInsidePoint(zone), 3)
+	end
+	if S.currentField ~= fieldName or not S.onField(zone, 0) then
 		S.swinging = false
 		setActivity("Travelling to " .. fieldName .. " [" .. reason .. "]")
 		if not travelTo(fieldPoint(zone, 0, 0)) then
@@ -2874,14 +3063,31 @@ local function farmCycle()
 	S.swinging = true
 	noclip = Config.FarmNoclip and Config.TravelMode == "Tween" -- Tween passes through objects; Walk stays physical
 	local t0, p0 = os.clock(), pollen()
+	S.farming = true -- in-field moves / token chases stop at once when Auto Farm is switched off
 	-- ~8s of pattern walking, then return so the brain can re-prioritise
 	while S.running and Config.AutoFarm and alive() and os.clock() - t0 < 8 do
 		if Config.AutoConvert and bagFull() then break end
 		if chooseField() ~= fieldName then break end -- field changed (setting, quest, sprout): go now
 		if S.comboGlitterDue then break end -- Glitter is due on the combo field: the brain goes there
+		-- left the field (e.g. over Clover's edge while walking fast)
+		if not S.onField(zone, 0) then
+			local back = S.backInsidePoint(zone)
+			if back then
+				walkInField(back, 3) -- still at field height (wall top / ledge): step back in
+				if not S.onField(zone, 0) then break end -- could not: the next cycle travels back
+			else
+				-- fell below the field: stop and let the next cycle travel back up, instead of
+				-- walking into the wall below forever
+				S.stopMoving()
+				log("warn", "Fell off " .. fieldName .. ", walking back")
+				break
+			end
+		end
 		if Config.CollectTokensInField then collectTokens(zone, nil, 4) end
-		walkInField(nextPatternPoint(zone), 2.5)
+		if S.onField(zone, 0) then walkInField(nextPatternPoint(zone), 2.5) end -- off it: the check above handles it
 	end
+	S.farming = false
+	if not Config.AutoFarm then S.stopMoving() S.swinging = false end -- switched off: stand still
 	noclip = false
 	local gained = pollen() - p0
 	if gained >= 0 then recordRate(fieldName, os.clock() - t0, gained) end
@@ -2891,18 +3097,19 @@ end
 -- 21. Brain: one activity at a time, by priority
 -- ============================================================
 local function brainStep()
+	S.nowToy, S.nowMob = nil, nil -- cleared here too, in case the last step errored half-way
 	if not alive() then S.swinging = false setActivity("Waiting for character") task.wait(1) return end
 	applyWalkSpeed()
 	-- Glitter + Field Dice combo: Glitter is due -> drop everything, go to the combo field, use it
 	-- (Glitter only boosts the field you stand in), then carry on with whatever comes next
 	if S.comboGlitterDue then
 		local zone = getField(S.comboGlitterDue)
-		if zone and not inField(zone, hrp().Position, 0) then
+		if zone and not S.onField(zone, 0) then
 			S.swinging = false
 			setActivity("Travelling to " .. zone.Name .. " [glitter]")
 			if not travelTo(fieldPoint(zone, 0, 0)) then task.wait(3) return end -- try again shortly
 		end
-		if zone and inField(zone, hrp().Position, 0) and S.comboGlitterNow then S.comboGlitterNow() end
+		if zone and S.onField(zone, 0) and S.comboGlitterNow then S.comboGlitterNow() end
 		task.wait(0.2)
 		return
 	end
@@ -2927,11 +3134,11 @@ local function brainStep()
 	if Config.AutoFarm and S.goField then farmCycle() return end -- user just picked a field
 	if Config.AutoDispensers or Config.AutoQuest then
 		local toy = nextReadyToy()
-		if toy then S.swinging = false useToy(toy) return end
+		if toy then S.swinging = false S.nowToy = toy.Name useToy(toy) S.nowToy = nil return end
 	end
 	if Config.AutoMobs or Config.AutoQuest then
 		local sp = nextReadySpawner()
-		if sp then S.swinging = false huntSpawner(sp) return end
+		if sp then S.swinging = false S.nowMob = val(sp, "MonsterType") huntSpawner(sp) S.nowMob = nil return end
 	end
 	if Config.AutoFarm then farmCycle() return end
 	if Config.AutoItems then useItems() end
@@ -3175,8 +3382,6 @@ onChange("FarmField", function(name)
 	S.interruptAt = os.clock()
 	log("info", "Field selected: " .. tostring(name) .. " (going now)")
 end)
--- Turning on Smart Farm hands field choice back to the script
-onChange("SmartFarm", function(on) if on then setConfig("FieldLock", false) end end)
 
 local function honeyPerHour()
 	local el = os.clock() - S.session.start
@@ -3240,6 +3445,178 @@ if Config.PerfNo3D then apply3D() end
 if Config.PerfNoParticles then applyParticles() end
 if Config.PerfLowQuality then applyQuality() end
 
+-- Anti Lag hiders (Performance tab). Purely visual: parts and decals get LocalTransparencyModifier
+-- = 1 (render only), BillboardGuis / the game's ScreenGuis get Enabled = false. Nothing is
+-- destroyed and no Transparency / CanCollide / CanTouch changes, so token pickup (which reads
+-- Transparency), the hive balloon's Blessing label, sprinklers, paths and collisions all keep
+-- working. Each thing remembers who hid it (a count), so switching one option off never shows
+-- what another option still hides. Kept inside a do-block and exported through S.
+do
+	local hiddenBy = {}   -- [instance] = how many options hide it
+	local byCat = {}      -- [config key] = { [instance] = true }
+	local conns = {}      -- [config key] = { connections }
+	local function hideOne(key, i, decalsOnly)
+		if byCat[key][i] then return end
+		if lp.Character and i:IsDescendantOf(lp.Character) then return end -- never our own character
+		if i:IsA("Decal") or (not decalsOnly and i:IsA("BasePart")) then
+			byCat[key][i] = true
+			hiddenBy[i] = (hiddenBy[i] or 0) + 1
+			i.LocalTransparencyModifier = 1
+		elseif not decalsOnly and (i:IsA("BillboardGui") or i:IsA("SurfaceGui")) and i.Enabled then
+			byCat[key][i] = true
+			hiddenBy[i] = (hiddenBy[i] or 0) + 1
+			i.Enabled = false
+		end
+	end
+	local function showAll(key)
+		for _, c in ipairs(conns[key] or {}) do c:Disconnect() end
+		conns[key] = nil
+		for i in pairs(byCat[key] or {}) do
+			hiddenBy[i] = (hiddenBy[i] or 1) - 1
+			if hiddenBy[i] <= 0 then
+				hiddenBy[i] = nil
+				pcall(function()
+					if i:IsA("LayerCollector") then i.Enabled = true else i.LocalTransparencyModifier = 0 end
+				end)
+			end
+		end
+		byCat[key] = nil
+	end
+	-- hide everything under these roots now and whatever is added to them later
+	local function hideUnder(key, roots, decalsOnly)
+		byCat[key] = byCat[key] or {}
+		conns[key] = conns[key] or {}
+		for _, root in ipairs(roots) do
+			if root then
+				for _, i in ipairs(root:GetDescendants()) do hideOne(key, i, decalsOnly) end
+				table.insert(conns[key], root.DescendantAdded:Connect(function(i)
+					task.defer(function() if byCat[key] and i.Parent then pcall(hideOne, key, i, decalsOnly) end end)
+				end))
+			end
+		end
+	end
+	-- the game's own screens (PlayerGui ScreenGuis; ours lives in CoreGui / gethui)
+	local function hideGameUI(on)
+		local pg = lp:FindFirstChildOfClass("PlayerGui")
+		if not on then showAll("PerfHideGameUI") return end
+		byCat.PerfHideGameUI, conns.PerfHideGameUI = {}, {}
+		local function off(g)
+			if g:IsA("ScreenGui") and not g.Name:find("^BSSU_") and g.Enabled then
+				byCat.PerfHideGameUI[g] = true
+				hiddenBy[g] = (hiddenBy[g] or 0) + 1
+				g.Enabled = false
+			end
+		end
+		if pg then
+			for _, g in ipairs(pg:GetChildren()) do off(g) end
+			table.insert(conns.PerfHideGameUI, pg.ChildAdded:Connect(function(g) task.defer(off, g) end))
+		end
+	end
+	-- other players' characters (and the ones that spawn later)
+	local function hideOthers(on)
+		if not on then showAll("PerfHideOthers") return end
+		byCat.PerfHideOthers, conns.PerfHideOthers = {}, {}
+		local function watch(p)
+			if p == lp then return end
+			if p.Character then hideUnder("PerfHideOthers", { p.Character }) end
+			table.insert(conns.PerfHideOthers, p.CharacterAdded:Connect(function(c)
+				task.wait(0.5)
+				if byCat.PerfHideOthers then hideUnder("PerfHideOthers", { c }) end
+			end))
+		end
+		for _, p in ipairs(Players:GetPlayers()) do watch(p) end
+		table.insert(conns.PerfHideOthers, Players.PlayerAdded:Connect(watch))
+	end
+	-- option -> what it hides
+	local function apply(key)
+		local on = Config[key] == true
+		if key == "PerfHideGameUI" then return hideGameUI(on) end
+		if key == "PerfHideOthers" then return hideOthers(on) end
+		if not on then showAll(key) return end
+		if byCat[key] then return end -- already on
+		local roots = {
+			PerfHideTokens = { workspace:FindFirstChild("Collectibles") },
+			PerfNoParticles = { workspace:FindFirstChild("Particles") },
+			PerfHideBees = { workspace:FindFirstChild("Bees") },
+			PerfHideFlowers = { workspace:FindFirstChild("Flowers") },
+			PerfHideBalloons = { workspace:FindFirstChild("Balloons") },
+			PerfHideDecorations = { workspace:FindFirstChild("Decorations"), workspace:FindFirstChild("FieldDecos"), workspace:FindFirstChild("HiveDeco") },
+			PerfHideTextures = { workspace },
+		}
+		hideUnder(key, roots[key] or {}, key == "PerfHideTextures")
+	end
+	local KEYS = { "PerfHideTokens", "PerfNoParticles", "PerfHideBees", "PerfHideFlowers", "PerfHideBalloons",
+		"PerfHideTextures", "PerfHideDecorations", "PerfHideOthers", "PerfHideGameUI" }
+	for _, k in ipairs(KEYS) do
+		onChange(k, function() pcall(apply, k) end)
+		if Config[k] then pcall(apply, k) end
+	end
+	-- unload: show everything again
+	function S.perfShowAll()
+		for _, k in ipairs(KEYS) do pcall(showAll, k) end
+	end
+	-- RAM: forget hidden things the game has destroyed meanwhile (tokens, effects... come and go
+	-- all the time; without this the lists would keep every one of them alive). Returns how many.
+	function S.perfSweep()
+		local n = 0
+		for _, set in pairs(byCat) do
+			for i in pairs(set) do
+				if not i.Parent then set[i] = nil n += 1 end
+			end
+		end
+		for i in pairs(hiddenBy) do if not i.Parent then hiddenBy[i] = nil end end
+		return n
+	end
+end
+
+-- Memory (RAM). A script can't force Roblox to give RAM back (collectgarbage("collect") is
+-- blocked; tested on this executor), and most of it is the engine's (parts, textures, sounds).
+-- What we can do: shows the game's RAM, and every few minutes drop what this script still holds
+-- on to that the game has already removed (dead tokens / effects in our lists, expired entries),
+-- so long AFK sessions don't slowly grow.
+do
+	local St = game:GetService("Stats")
+	-- clean the script's own tables; returns how many entries were dropped
+	function S.memClean()
+		local n = 0
+		local function dropDead(t)
+			for i in pairs(t or {}) do
+				if typeof(i) == "Instance" and not i.Parent then t[i] = nil n += 1 end
+			end
+		end
+		dropDead(S.perfDisabled)
+		dropDead(S.tokenTouched)
+		dropDead(S.tokenBlacklist)
+		if S.perfSweep then n += S.perfSweep() end
+		-- expired "stuck here" marks of the walk planner
+		if S.navBad then
+			local keep = {}
+			for _, b in ipairs(S.navBad) do if os.clock() < b.untilT then table.insert(keep, b) else n += 1 end end
+			S.navBad = keep
+		end
+		-- field boosts that ended more than a minute ago
+		for name, b in pairs(S.fieldBoost or {}) do
+			if b.start and b.start + (b.dur or 900) < now() - 60 then S.fieldBoost[name] = nil n += 1 end
+		end
+		S.memLastClean, S.memLastDropped = os.clock(), n
+		return n
+	end
+	-- RAM numbers for the Performance tab (MB): whole game, and the Lua part (game scripts + ours)
+	function S.memInfo()
+		local okT, total = pcall(function() return St:GetTotalMemoryUsageMb() end)
+		local okL, lua = pcall(function() return St:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag.LuaHeap) end)
+		return okT and total or nil, okL and lua or nil
+	end
+	maid:Give(task.spawn(function()
+		while S.running do
+			task.wait(5)
+			if Config.MemAutoClean and os.clock() - (S.memLastClean or 0) >= Config.MemCleanMin * 60 then
+				pcall(S.memClean)
+			end
+		end
+	end))
+end
+
 -- ============================================================
 -- 25. Disconnect notice (webhook only; rejoin / server hop were removed on request)
 -- ============================================================
@@ -3248,36 +3625,6 @@ maid:Give(GuiService.ErrorMessageChanged:Connect(function(msg)
 	if Config.WebhookDisconnect then webhook("⚠️ Disconnected", msg, 15158332) end
 end))
 
--- ============================================================
--- 26. Multi account: each client writes its status file; GUI reads all
--- ============================================================
-local function writeAccountStatus()
-	if not (Config.MultiAccount and writefile) then return end
-	local data = {
-		name = lp.Name, userId = lp.UserId, jobId = game.JobId, players = #Players:GetPlayers(),
-		honey = honey(), pollen = pollen(), capacity = capacity(), honeyPerHour = honeyPerHour(),
-		activity = S.activity, quests = S.session.quests, kills = S.session.kills,
-		uptime = os.clock() - S.session.start, time = os.time(),
-	}
-	pcall(function() writefile(ACC_DIR .. "/" .. lp.UserId .. ".json", HttpService:JSONEncode(data)) end)
-end
-local function readAccounts()
-	local out = {}
-	if not (listfiles and readfile) then return out end
-	local ok, files = pcall(listfiles, ACC_DIR)
-	if not ok then return out end
-	for _, f in ipairs(files) do
-		if f:sub(-5) == ".json" then
-			local okR, d = pcall(function() return HttpService:JSONDecode(readfile(f)) end)
-			if okR and type(d) == "table" then table.insert(out, d) end
-		end
-	end
-	table.sort(out, function(a, b) return (a.name or "") < (b.name or "") end)
-	return out
-end
-maid:Give(task.spawn(function()
-	while S.running do writeAccountStatus() task.wait(15) end
-end))
 -- Periodic webhook report
 maid:Give(task.spawn(function()
 	local last = os.clock()
@@ -3313,11 +3660,25 @@ local FONT, FONT_B = Enum.Font.Gotham, Enum.Font.GothamBold
 local VI = {
 	-- tabs
 	["tab:Auto Farm"] = "Tự động Farm", ["tab:Auto Quest"] = "Nhiệm vụ", ["tab:Auto Collect"] = "Thu thập", ["tab:Mobs & Boss"] = "Quái & Boss",
-	["tab:Items & Craft"] = "Vật phẩm & Chế tạo", ["tab:Smart Farm"] = "Farm thông minh", ["tab:Statistics"] = "Thống kê",
+	["tab:Items & Craft"] = "Vật phẩm & Chế tạo", ["tab:Smart Farm"] = "Farm thông minh", ["tab:Statistics"] = "Thống kê", ["tab:Hive"] = "Tổ ong",
+	["Bees by rarity"] = "Ong theo độ hiếm", ["Bee list"] = "Danh sách ong", ["Hive"] = "Tổ", ["Bees"] = "Ong",
+	["slots"] = "ô", ["Honey"] = "Mật", ["Bag"] = "Balo", ["Hive balloon"] = "Bóng bay ở tổ", ["pollen"] = "phấn",
+	["Bee level"] = "Cấp ong", ["average"] = "trung bình", ["Colours"] = "Màu", ["Red"] = "Đỏ", ["Blue"] = "Xanh", ["Colorless"] = "Không màu",
+	["No bees yet"] = "Chưa có ong",
+	["Auto Jelly"] = "Tự động Jelly", ["Show hive grid"] = "Hiện bảng tổ", ["Clear selection"] = "Bỏ chọn hết", ["Jelly"] = "Loại Jelly",
+	["Stop at rarity"] = "Dừng khi độ hiếm", ["Must be gifted"] = "Phải là Gifted", ["Max jellies per slot"] = "Tối đa Jelly mỗi ô",
+	["Wanted bees (empty = any)"] = "Ong muốn có (để trống = bất kỳ)", ["Start Auto Jelly"] = "Bắt đầu Auto Jelly", ["Stop Auto Jelly"] = "Dừng Auto Jelly",
+	["Click again to start (jellies replace bees)"] = "Bấm lần nữa để chạy (Jelly sẽ thay ong)", ["Selected slots"] = "Ô đã chọn", ["Slot"] = "Ô",
+	["slots matched"] = "ô đạt", ["jellies used"] = "Jelly đã dùng", ["Idle"] = "Đang chờ",
+	["Press Show hive grid, tap the slots to roll (tap again to unselect), choose the jelly and when to stop, then Start. Each slot is rolled until its bee matches, or until the limit per slot is used. Every jelly replaces the bee in that slot for good."] =
+		"Bấm Hiện bảng tổ, chạm vào các ô muốn roll (chạm lần nữa để bỏ chọn), chọn loại Jelly và điều kiện dừng rồi bấm Bắt đầu. Mỗi ô được roll tới khi ong đạt điều kiện, hoặc hết số Jelly tối đa cho ô đó. Mỗi lần dùng Jelly sẽ thay hẳn con ong ở ô đó.",
 	["tab:Webhook"] = "Webhook", ["tab:Accounts"] = "Tài khoản", ["tab:Performance"] = "Hiệu năng", ["tab:Settings"] = "Cài đặt", ["tab:Log"] = "Nhật ký",
 	-- Auto Farm
 	["Farming"] = "Farm", ["Auto Farm"] = "Tự động farm", ["Field"] = "Cánh đồng",
-	["Lock to selected field (quest/smart won't move you; sprouts still do)"] = "Khoá cánh đồng đã chọn (nhiệm vụ / thông minh không đổi chỗ; mầm cây vẫn đi)",
+	["Lock to selected field (quests won't move you; sprouts still do)"] = "Khoá cánh đồng đã chọn (nhiệm vụ không đổi chỗ; mầm cây vẫn đi)",
+	["Farming"] = "Farm", ["Tokens in the field"] = "Token trong cánh đồng", ["Convert & hive balloon"] = "Đổi mật & bóng bay ở tổ",
+	["Sprinkler & hive"] = "Vòi tưới & tổ", ["Discord"] = "Discord", ["Movement"] = "Di chuyển", ["Jump & Red Cannon"] = "Nhảy & Red Cannon",
+	["Frame rate"] = "Tốc độ khung hình", ["Disabled NPCs"] = "NPC bị bỏ qua", ["Blender"] = "Máy xay (Blender)",
 	["Pattern"] = "Kiểu farm", ["Auto Dig"] = "Tự đào (Auto Dig)", ["Collect tokens in field"] = "Nhặt token trên cánh đồng",
 	["Token radius"] = "Bán kính nhặt token", ["Walk speed for tokens (0 = normal)"] = "Tốc độ đi khi nhặt token (0 = bình thường)",
 	["Convert & sprinkler"] = "Đổi mật & vòi tưới", ["Auto convert"] = "Tự đổi mật", ["Convert at bag %"] = "Đổi mật khi túi đầy %",
@@ -3331,24 +3692,25 @@ local VI = {
 	["Quests"] = "Nhiệm vụ", ["Auto Quest"] = "Tự làm nhiệm vụ", ["Complete finished quests"] = "Tự trả nhiệm vụ đã xong",
 	["Accept story quests"] = "Nhận nhiệm vụ cốt truyện", ["Accept repeatable (pool) quests"] = "Nhận nhiệm vụ lặp lại",
 	["Quest-guided farming / mobs / items / toys"] = "Theo nhiệm vụ: tự chọn cánh đồng / quái / vật phẩm / máy",
-	["Include event NPCs not in this map"] = "Gồm cả NPC sự kiện không có trên bản đồ", ["Disabled NPCs"] = "NPC bị tắt", ["NPCs to skip"] = "Bỏ qua các NPC",
+	["Include event NPCs not in this map"] = "Gồm cả NPC sự kiện không có trên bản đồ",
+	["Hide Beesmas quests (event not running)"] = "Ẩn nhiệm vụ Beesmas (sự kiện chưa mở)", ["Disabled NPCs"] = "NPC bị tắt", ["NPCs to skip"] = "Bỏ qua các NPC",
 	-- Auto Collect
-	["🎁  Dispensers & boosters"] = "🎁  Máy phát quà & tăng tốc",
+	["Dispensers & boosters"] = "Máy phát quà & tăng tốc",
 	["The script goes to a machine once its cooldown is over and uses it for you. Tick the machines you want in the panels below. The number in brackets is the machine's cooldown."] =
 		"Script tự chạy tới máy khi máy hết thời gian chờ và bấm dùng giúp bạn. Tích chọn những máy muốn dùng ở các mục bên dưới. Số trong ngoặc = thời gian chờ của máy.",
 	["Auto use dispensers"] = "Bật tự dùng máy phát quà",
 	["🍯  Dispensers"] = "🍯  Máy phát quà", ["🌼  Field boosters"] = "🌼  Tăng tốc cánh đồng", ["⏰  Clock & converters"] = "⏰  Đồng hồ & máy đổi mật",
 	["🧠  Memory Match (costs tickets)"] = "🧠  Memory Match (tốn vé)", ["📿  Amulet generators (cost materials)"] = "📿  Máy tạo bùa (tốn nguyên liệu)",
 	["📦  Other"] = "📦  Khác", ["Tick to use"] = "Tích để dùng", ["⏱️  Time left for selected machines"] = "⏱️  Thời gian còn lại của các máy đã chọn",
-	["🌱  Sprouts"] = "🌱  Mầm cây (Sprout)",
+	["Sprouts"] = "Mầm cây (Sprout)",
 	["When a sprout grows in a field, the script goes there to farm it for the rewards, even with \"Lock to selected field\" on, then goes back to your field."] =
 		"Khi có mầm cây mọc ở một cánh đồng, script tự sang đó farm để nhận phần thưởng, kể cả khi đang bật \"Khoá cánh đồng đã chọn\", xong thì quay về cánh đồng của bạn.",
 	["Farm fields with a sprout"] = "Tự farm cánh đồng có mầm cây", ["Stay after the sprout is done (tokens)"] = "Ở lại sau khi mầm xong (nhặt token)",
-	["🎟️  Token pickup while farming"] = "🎟️  Nhặt token khi farm",
+	["Token pickup while farming"] = "Nhặt token khi farm",
 	["By default every token in the field is picked up, ticked rare tokens first."] = "Mặc định script nhặt mọi token trên cánh đồng, token hiếm (đã tích ở mục dưới) được nhặt trước.",
 	["Only pick up ticked tokens (skip normal ones)"] = "Chỉ nhặt token đã tích (bỏ qua token thường)",
 	["Ability / boost tokens count as important"] = "Token kỹ năng / tăng tốc cũng tính là quan trọng",
-	["💎  Rare tokens to grab"] = "💎  Token hiếm cần nhặt",
+	["Rare tokens to grab"] = "Token hiếm cần nhặt",
 	["Tick the tokens you want first. Names come from the game itself."] = "Tích những token bạn muốn ưu tiên. Tên hiển thị lấy từ chính game.",
 	["Rare token list"] = "Danh sách token hiếm",
 	["hour"] = "giờ", ["hours"] = "giờ", ["min"] = "phút", ["sec"] = "giây",
@@ -3372,7 +3734,7 @@ local VI = {
 	["Items"] = "Vật phẩm", ["Blender"] = "Máy xay (Blender)", ["Auto craft"] = "Tự chế tạo", ["Recipe"] = "Công thức", ["Count per order"] = "Số lượng mỗi đơn",
 	["order in progress"] = "đang chế tạo", ["idle"] = "rảnh",
 	-- Auto craft & equip
-	["🎯  Auto craft & equip"] = "🎯  Tự chế tạo & trang bị", ["Auto craft & equip"] = "Tự chế tạo & trang bị",
+	["Auto craft & equip"] = "Tự chế tạo & trang bị", ["Auto craft & equip"] = "Tự chế tạo & trang bị",
 	["Pick an item. The script works out what you are missing, makes it in the Blender or buys it from the shops, then buys and equips the item."] =
 		"Chọn một món đồ. Script tự tính bạn còn thiếu gì, chế tạo bằng Blender hoặc mua ở shop, rồi mua và trang bị món đồ đó.",
 	["Item to get"] = "Món muốn lấy", ["Equip when owned"] = "Tự trang bị khi đã có", ["Wait until nothing is missing"] = "Chỉ chạy khi không còn thiếu gì",
@@ -3385,9 +3747,9 @@ local VI = {
 	["Done"] = "Xong", ["Waiting for missing items"] = "Đang chờ đủ nguyên liệu còn thiếu", ["Waiting for honey"] = "Đang chờ đủ honey",
 	["Purchase refused"] = "Game từ chối mua",
 	["Buy missing ingredients from shops"] = "Tự mua nguyên liệu còn thiếu ở shop",
-	["🗺️  Craft route"] = "🗺️  Lộ trình chế tạo", ["Follow the route"] = "Chạy theo lộ trình",
-	["Press 📋 Choose items and tap the items in the order you want: the first tap becomes #1, the next #2, and so on. With 'Follow the route' and 'Auto craft & equip' on, the script makes #1, then #2... Items you already own are skipped. Use ▲ ▼ to change the order, ✕ to remove."] =
-		"Bấm 📋 Chọn món rồi chạm vào các món theo thứ tự bạn muốn: món chạm đầu tiên là số 1, tiếp theo là số 2, cứ thế. Bật 'Chạy theo lộ trình' và 'Tự chế tạo & trang bị' thì script làm số 1, xong tới số 2... Món đã có sẽ được bỏ qua. Dùng ▲ ▼ để đổi thứ tự, ✕ để xoá.",
+	["Craft route"] = "Lộ trình chế tạo", ["Follow the route"] = "Chạy theo lộ trình",
+	["Press 📋 Choose items and tap the items in the order you want: the first tap becomes #1, the next #2, and so on. With 'Follow the route' and 'Auto craft & equip' on, the script makes #1, then #2... Items you already own are skipped. Use the up / down buttons to change the order, X to remove."] =
+		"Bấm 📋 Chọn món rồi chạm vào các món theo thứ tự bạn muốn: món chạm đầu tiên là số 1, tiếp theo là số 2, cứ thế. Bật 'Chạy theo lộ trình' và 'Tự chế tạo & trang bị' thì script làm số 1, xong tới số 2... Món đã có sẽ được bỏ qua. Dùng nút lên / xuống để đổi thứ tự, nút X để xoá.",
 	["📋 Choose items"] = "📋 Chọn món",
 	["Tap an item to add it to the end of the route, tap it again to take it out. #1, #2... = its place in the route, ✅ = already owned (skipped)."] =
 		"Chạm vào món để thêm vào cuối lộ trình, chạm lại để bỏ ra. #1, #2... = vị trí trong lộ trình, ✅ = đã có (sẽ bỏ qua).",
@@ -3407,8 +3769,18 @@ local VI = {
 	["Report every (0 = off)"] = "Báo cáo mỗi (0 = tắt)", ["Send test"] = "Gửi thử",
 	["Share status with other accounts"] = "Chia sẻ trạng thái với tài khoản khác", ["Clear stale accounts (>10 min)"] = "Xoá tài khoản cũ (>10 phút)",
 	["No account files yet"] = "Chưa có tài khoản nào", ["ago"] = "trước", ["No active quests"] = "Không có nhiệm vụ",
+	["Full bag: use Micro-Converter"] = "Đầy balo: dùng Micro-Converter", ["Full bag: use Instant Converters (1 Ticket)"] = "Đầy balo: dùng máy Instant Converter (1 Ticket)",
+	["When the bag is full: a Micro-Converter is used first (right where you stand), then the nearest ready Instant Converter (A, B or C: 1 Ticket each, 15 min cooldown). If neither is ticked or available, you go home to the hive as usual."] =
+		"Khi đầy balo: dùng Micro-Converter trước (ngay tại chỗ), sau đó tới máy Instant Converter gần nhất đã hồi (A, B hoặc C: mỗi lần 1 Ticket, hồi 15 phút). Nếu không tích hoặc không có sẵn thì về tổ đổi như bình thường.",
+	["Accepted quests"] = "Nhiệm vụ đã nhận", ["Accepted"] = "Đã nhận", ["Doing now"] = "Đang làm", ["Done, hand in"] = "Xong, chờ nộp",
 	["FPS cap (0 = 60 default)"] = "Giới hạn FPS (0 = mặc định 60)", ["Disable 3D rendering"] = "Tắt hiển thị 3D",
 	["Disable particles/trails"] = "Tắt hiệu ứng hạt", ["Low quality + no shadows"] = "Đồ hoạ thấp + tắt bóng",
+	["Anti Lag"] = "Chống lag", ["Hide Tokens"] = "Ẩn token", ["Hide Particles"] = "Ẩn hiệu ứng hạt", ["Hide Bees"] = "Ẩn ong",
+	["Hide Flowers"] = "Ẩn hoa", ["Hide Balloons"] = "Ẩn bóng bay", ["Hide Textures"] = "Ẩn hoạ tiết (texture)",
+	["Hide Decorations"] = "Ẩn đồ trang trí", ["Disable 3D Rendering"] = "Tắt hiển thị 3D", ["Hide Other Players"] = "Ẩn người chơi khác",
+	["Hide BSS UI"] = "Ẩn giao diện BSS", ["Anti Lag (low quality, no shadows)"] = "Chống lag (đồ hoạ thấp, tắt bóng)",
+	["Memory (RAM)"] = "Bộ nhớ (RAM)", ["Auto clean RAM"] = "Tự dọn RAM", ["Clean every"] = "Dọn mỗi", ["Clean RAM now"] = "Dọn RAM ngay",
+	["Last clean"] = "Lần dọn trước", ["entries dropped"] = "mục đã xoá",
 	-- Settings
 	["Language"] = "Ngôn ngữ", ["Movement (travel + farming)"] = "Di chuyển (đi lại + farm)", ["Move mode"] = "Kiểu di chuyển",
 	["Tween speed"] = "Tốc độ Tween", ["Walk speed (0 = game)"] = "Tốc độ đi bộ (0 = theo game)",
@@ -3417,11 +3789,11 @@ local VI = {
 	["Jump height when placing sprinklers (0 = game)"] = "Giới hạn độ cao nhảy khi đặt vòi (0 = theo game)",
 	["Jump height when travelling (0 = game)"] = "Độ cao nhảy khi di chuyển (0 = theo game)",
 	["Noclip while farming (Tween mode)"] = "Đi xuyên vật khi farm (chế độ Tween)", ["Walk: reset if boxed in with no way out"] = "Walk: reset nhân vật khi bị kẹt không lối ra",
-	["General"] = "Chung", ["Anti-AFK"] = "Chống AFK", ["Show/hide key"] = "Phím ẩn/hiện", ["Save config now"] = "Lưu cài đặt",
+	["General"] = "Chung", ["Config"] = "Cấu hình", ["Anti-AFK"] = "Chống AFK", ["Show/hide key"] = "Phím ẩn/hiện", ["Save config now"] = "Lưu cài đặt",
 	["Reload config from file"] = "Tải lại cài đặt từ file", ["Reset config to defaults"] = "Khôi phục cài đặt gốc", ["Unload script"] = "Tắt script",
 	-- Log
 	["Copy log to clipboard"] = "Sao chép nhật ký", ["Clear log"] = "Xoá nhật ký",
-	["🧪  Auto use items"] = "🧪  Tự dùng vật phẩm",
+	["Auto use items"] = "Tự dùng vật phẩm",
 	["⚡  Boosts & Dice"] = "⚡  Hiệu ứng & Xúc xắc", ["🧪  Vials"] = "🧪  Lọ (Vial)",
 	["🪴  Planters"] = "🪴  Chậu cây (Planter)", ["🎈  Balloons"] = "🎈  Bóng bay", ["💾  Robo Drives"] = "💾  Robo Drive",
 	["Tick all"] = "Chọn tất cả", ["Untick all"] = "Bỏ chọn tất cả",
@@ -3444,11 +3816,6 @@ local function trStatus(text)
 	for _, p in ipairs(STATUS_VI) do text = text:gsub(p[1], p[2]) end
 	return text
 end
--- Statistics panel format, per language
-local STATS_FMT = {
-	en = "<b>Honey</b>  %s   <font color='#57f287'>+%s</font>\n<b>Honey/hour</b>  %s\n<b>Pollen collected</b>  %s\n<b>Bag</b>  %s / %s (%d%%)\n<b>Tokens</b>  %d   <b>Quests</b>  %d   <b>Kills</b>  %d\n<b>Converts</b>  %d   <b>Toys</b>  %d   <b>Items used</b>  %d\n<b>Uptime</b>  %s\n<b>Now</b>  %s",
-	vi = "<b>Mật</b>  %s   <font color='#57f287'>+%s</font>\n<b>Mật/giờ</b>  %s\n<b>Phấn đã thu</b>  %s\n<b>Túi</b>  %s / %s (%d%%)\n<b>Token</b>  %d   <b>Nhiệm vụ</b>  %d   <b>Hạ quái</b>  %d\n<b>Lần đổi mật</b>  %d   <b>Máy đã dùng</b>  %d   <b>Vật phẩm đã dùng</b>  %d\n<b>Thời gian chạy</b>  %s\n<b>Đang làm</b>  %s",
-}
 
 -- Instance builder: props table + children list
 local function new(class, props, children)
@@ -3545,6 +3912,34 @@ local mainRim = new("UIStroke", { Parent = main, Color = Color3.new(1, 1, 1), Th
 	{ new("UIGradient", { Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Theme.Accent2), ColorSequenceKeypoint.new(0.5, Theme.Accent),
 		ColorSequenceKeypoint.new(1, Theme.Accent2) }) }) })
 
+-- ---------- Icons ----------
+-- Drawn with thin frames instead of text symbols: the game's fonts show symbols like ✕ ▾ ▲ ✓
+-- as empty squares on some clients (reported), frames always look the same.
+-- kind: "x", "minus", "square", "chevron" (points down; rotate the returned frame: -90 right,
+-- 180 up), "check". Returns a transparent size x size frame centred where you place it.
+function UI.icon(parent, kind, color, size, pos)
+	size = size or 14
+	local box = new("Frame", { Parent = parent, AnchorPoint = Vector2.new(0.5, 0.5), Position = pos or UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(size, size), BackgroundTransparency = 1, ZIndex = (parent.ZIndex or 1) + 1 })
+	local function bar(len, x, y, rot)
+		new("Frame", { Parent = box, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(x, y), Size = UDim2.new(len, 0, 0, 2),
+			Rotation = rot, BackgroundColor3 = color, BorderSizePixel = 0, ZIndex = box.ZIndex }, { corner(1) })
+	end
+	if kind == "x" then
+		bar(1, 0.5, 0.5, 45) bar(1, 0.5, 0.5, -45)
+	elseif kind == "minus" then
+		bar(0.8, 0.5, 0.5, 0)
+	elseif kind == "square" then
+		new("Frame", { Parent = box, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(0.75, 0.75),
+			BackgroundTransparency = 1, ZIndex = box.ZIndex }, { corner(2), new("UIStroke", { Color = color, Thickness = 2 }) })
+	elseif kind == "chevron" then
+		bar(0.55, 0.33, 0.5, 45) bar(0.55, 0.67, 0.5, -45)
+	elseif kind == "check" then
+		bar(0.42, 0.3, 0.6, 45) bar(0.72, 0.6, 0.45, -50)
+	end
+	return box
+end
+
 -- Top bar: title, minimize, close; also the drag handle
 local top = new("Frame", { Parent = main, Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.82, BorderSizePixel = 0 },
 	{ new("UIGradient", { Color = accentSeq() }) })
@@ -3557,8 +3952,13 @@ local function topBtn(text, x)
 	return new("TextButton", { Parent = top, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, x, 0.5, 0), Size = UDim2.fromOffset(28, 24),
 		BackgroundColor3 = Theme.Panel2, Text = text, Font = FONT_B, TextSize = 14, TextColor3 = Theme.Text, AutoButtonColor = true }, { corner(6) })
 end
-local btnClose = topBtn("✕", -8)
-local btnMin = topBtn("—", -42)
+local btnClose = topBtn("", -8)
+UI.icon(btnClose, "x", Theme.Text, 12)
+local btnMin = topBtn("", -42)
+-- kept on UI (not locals): the main chunk is close to Luau's 200-register limit
+UI.minIcon = UI.icon(btnMin, "minus", Theme.Text, 12)
+UI.maxIcon = UI.icon(btnMin, "square", Theme.Text, 12)
+UI.maxIcon.Visible = false
 
 local body = new("Frame", { Parent = main, Position = UDim2.fromOffset(0, 38), Size = UDim2.new(1, 0, 1, -38 - 28), BackgroundTransparency = 1 })
 local side = new("ScrollingFrame", { Parent = body, Size = UDim2.new(0, 150, 1, 0), BackgroundColor3 = Theme.Panel, BackgroundTransparency = 0.45, BorderSizePixel = 0, ScrollBarThickness = 2,
@@ -3604,7 +4004,7 @@ btnMin.MouseButton1Click:Connect(function()
 	minimized = not minimized
 	body.Visible, statusBar.Visible = not minimized, not minimized
 	tw(main, { Size = minimized and UDim2.fromOffset(FULL.X.Offset, 38) or FULL }, 0.2)
-	btnMin.Text = minimized and "▢" or "—"
+	UI.minIcon.Visible, UI.maxIcon.Visible = not minimized, minimized
 end)
 
 -- Window rim: slowly turning blue/violet gradient (the cursor glow was removed on request)
@@ -3643,13 +4043,17 @@ local function selectTab(t)
 	for _, o in ipairs(tabs) do
 		o.page.Visible = (o == t)
 		tw(o.btn, { BackgroundTransparency = (o == t) and 0 or 1, TextColor3 = (o == t) and Theme.Accent or Theme.Sub })
+		o.bar.Visible = (o == t)
 	end
 end
-local function newTab(name, icon)
+local function newTab(name)
 	local t = setmetatable({ order = 0 }, Tab)
-	t.btn = new("TextButton", { Parent = side, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Panel2, BackgroundTransparency = 1,
-		Text = "  " .. icon .. "  " .. (isVI() and VI["tab:" .. name] or name), Font = FONT, TextSize = 13, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left,
-		AutoButtonColor = false, LayoutOrder = #tabs + 1 }, { corner(6) })
+	t.btn = new("TextButton", { Parent = side, Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = Theme.Panel2, BackgroundTransparency = 1,
+		Text = isVI() and VI["tab:" .. name] or name, Font = FONT_B, TextSize = 13, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left,
+		AutoButtonColor = false, LayoutOrder = #tabs + 1 }, { corner(6), new("UIPadding", { PaddingLeft = UDim.new(0, 14) }) })
+	-- accent bar on the left of the selected tab
+	t.bar = new("Frame", { Parent = t.btn, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, -10, 0.5, 0), Size = UDim2.fromOffset(3, 16),
+		BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, Visible = false }, { corner(2) })
 	t.page = new("ScrollingFrame", { Parent = pages, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
 		ScrollBarImageColor3 = Theme.Accent, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false },
 		{ new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }), pad(10) })
@@ -3687,7 +4091,7 @@ function Tab:CheckList(key, items, columns)
 		local row = new("TextButton", { Parent = box, BackgroundColor3 = Theme.Panel, Text = "", AutoButtonColor = false, LayoutOrder = i }, { corner(6) })
 		local tick = new("Frame", { Parent = row, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(18, 18),
 			BackgroundColor3 = Theme.Panel2, BorderSizePixel = 0 }, { corner(4) })
-		local mark = new("TextLabel", { Parent = tick, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Text = "✓", Font = FONT_B, TextSize = 14, TextColor3 = Theme.Bg })
+		local mark = UI.icon(tick, "check", Theme.Bg, 14)
 		local lbl = new("TextLabel", { Parent = row, BackgroundTransparency = 1, Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -42, 1, 0),
 			Text = text, Font = FONT, TextSize = 13, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd })
 		local function render()
@@ -3734,15 +4138,16 @@ function Tab:Group(title, open)
 		  new("UIPadding", { PaddingBottom = UDim.new(0, 6) }) })
 	local header = new("TextButton", { Parent = holder, Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = Theme.Panel2,
 		Text = "", AutoButtonColor = false, LayoutOrder = 0 }, { corner(8) })
-	local label = new("TextLabel", { Parent = header, BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0),
-		Text = "", Font = FONT_B, TextSize = 13, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Left })
+	local label = new("TextLabel", { Parent = header, BackgroundTransparency = 1, Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -46, 1, 0),
+		Text = T(title), Font = FONT_B, TextSize = 13, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Left })
+	local chevron = UI.icon(header, "chevron", Theme.Accent, 12, UDim2.new(0, 18, 0.5, 0))
 	local body = new("Frame", { Parent = holder, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 1 },
 		{ new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }),
 		  new("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 2) }) })
 	local group = setmetatable({ order = 0, page = body }, Tab)
 	local function render()
 		body.Visible = open
-		label.Text = (open and "▾   " or "▸   ") .. T(title)
+		chevron.Rotation = open and 0 or -90 -- down when open, right when closed
 	end
 	header.MouseButton1Click:Connect(function() open = not open render() end)
 	render()
@@ -3811,7 +4216,9 @@ function Tab:Dropdown(text, key, options, cellW)
 	r.AutomaticSize = Enum.AutomaticSize.Y
 	rowLabel(r, text, 200)
 	local btn = new("TextButton", { Parent = r, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 5), Size = UDim2.fromOffset(180, 24),
-		BackgroundColor3 = Theme.Panel2, Text = tostring(Config[key]) .. "  ▾", Font = FONT, TextSize = 12, TextColor3 = Theme.Text, TextTruncate = Enum.TextTruncate.AtEnd }, { corner(5) })
+		BackgroundColor3 = Theme.Panel2, Text = tostring(Config[key]), Font = FONT, TextSize = 12, TextColor3 = Theme.Text, TextTruncate = Enum.TextTruncate.AtEnd,
+		TextXAlignment = Enum.TextXAlignment.Left }, { corner(5), new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 24) }) })
+	UI.icon(btn, "chevron", Theme.Sub, 10, UDim2.new(1, 12, 0.5, 0)) -- sits in the right padding
 	local list = new("Frame", { Parent = r, Position = UDim2.fromOffset(8, 36), Size = UDim2.new(1, -16, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Visible = false },
 		{ new("UIGridLayout", { CellSize = UDim2.fromOffset(cellW or 160, 24), CellPadding = UDim2.fromOffset(4, 4) }), new("UIPadding", { PaddingBottom = UDim.new(0, 8) }) })
 	local function rebuild()
@@ -3826,7 +4233,7 @@ function Tab:Dropdown(text, key, options, cellW)
 		end
 	end
 	btn.MouseButton1Click:Connect(function() if not list.Visible then rebuild() end list.Visible = not list.Visible end)
-	onChange(key, function(v) btn.Text = tostring(v) .. "  ▾" end)
+	onChange(key, function(v) btn.Text = tostring(v) end)
 end
 -- Multi-select chips; Config[key] is a {[option]=true} map
 function Tab:Multi(text, key, options)
@@ -3891,57 +4298,63 @@ function Tab:Label(text)
 end
 
 -- ---------- Tabs ----------
-local tFarm   = newTab("Auto Farm", "🌻")
-local tQuest  = newTab("Auto Quest", "📜")
-local tCollect= newTab("Auto Collect", "🎟️")
-local tMob    = newTab("Mobs & Boss", "⚔️")
-local tItem   = newTab("Items & Craft", "🧪")
-local tSmart  = newTab("Smart Farm", "🧠")
-local tStats  = newTab("Statistics", "📊")
-local tHook   = newTab("Webhook", "🔔")
-local tAcc    = newTab("Accounts", "👥")
-local tPerf   = newTab("Performance", "⚡")
-local tSet    = newTab("Settings", "⚙️")
-local tLog    = newTab("Log", "📝")
+local tFarm   = newTab("Auto Farm")
+local tQuest  = newTab("Auto Quest")
+local tCollect= newTab("Auto Collect")
+local tMob    = newTab("Mobs & Boss")
+local tItem   = newTab("Items & Craft")
+local tHive   = newTab("Hive")
+local tHook   = newTab("Webhook")
+local tPerf   = newTab("Performance")
+local tSet    = newTab("Settings")
+local tLog    = newTab("Log")
 
 -- Auto Farm
-tFarm:Section("Farming")
-tFarm:Toggle("Auto Farm", "AutoFarm")
-tFarm:Dropdown("Field", "FarmField", fieldNames)
-tFarm:Toggle("Lock to selected field (quest/smart won't move you; sprouts still do)", "FieldLock")
-tFarm:Dropdown("Pattern", "FarmPattern", { "Zigzag", "Circle", "Random" })
-tFarm:Toggle("Auto Dig", "SwingTool")
-
-tFarm:Toggle("Collect tokens in field", "CollectTokensInField")
-tFarm:Slider("Token radius", "TokenRadius", 20, 120, 5, " st")
-tFarm:Slider("Walk speed for tokens (0 = normal)", "TokenWalkSpeed", 0, 100, 1)
-tFarm:Section("Convert & sprinkler")
-tFarm:Toggle("Auto convert", "AutoConvert")
-tFarm:Slider("Convert at bag %", "ConvertAt", 50, 100, 1, "%")
-tFarm:Toggle("Also convert hive balloon when converting", "ConvertBalloon")
-tFarm:Slider("Go convert balloon at Blessing x (0 = off)", "BalloonBlessingAt", 0, 100, 1)
-tFarm:Note("Hive balloon: the bees convert it right after your bag, and when it is done you get Balloon Blessing (the number over the balloon). First switch: every convert also waits for the balloon. Slider: as soon as the balloon shows Blessing x that high, go home and convert it.")
-tFarm:Toggle("Auto Sprinkler", "PlaceSprinkler")
-tFarm:Note("Places your equipped sprinkler set when you start farming a field, as many as that set has (Basic 1, Silver 2, Golden 3, Diamond 4, Supreme Saturator 1).")
-tFarm:Toggle("Auto claim hive", "AutoClaimHive")
+-- (UI.grp holds the group being filled, so no extra locals in the main chunk)
+UI.grp = tFarm:Group("Farming", true)
+UI.grp:Toggle("Auto Farm", "AutoFarm")
+UI.grp:Dropdown("Field", "FarmField", fieldNames)
+UI.grp:Toggle("Lock to selected field (quests won't move you; sprouts still do)", "FieldLock")
+UI.grp:Dropdown("Pattern", "FarmPattern", { "Zigzag", "Circle", "Random" })
+UI.grp:Toggle("Auto Dig", "SwingTool")
+UI.grp:Toggle("Auto Sprinkler", "PlaceSprinkler")
+UI.grp:Note("Places your equipped sprinkler set when you start farming a field, as many as that set has (Basic 1, Silver 2, Golden 3, Diamond 4, Supreme Saturator 1).")
+UI.grp = tFarm:Group("Tokens in the field", true)
+UI.grp:Toggle("Collect tokens in field", "CollectTokensInField")
+UI.grp:Slider("Token radius", "TokenRadius", 20, 120, 5, " st")
+UI.grp:Slider("Walk speed for tokens (0 = normal)", "TokenWalkSpeed", 0, 100, 1)
+UI.grp = tFarm:Group("Convert & hive balloon", true)
+UI.grp:Toggle("Auto convert", "AutoConvert")
+UI.grp:Slider("Convert at bag %", "ConvertAt", 50, 100, 1, "%")
+UI.grp:Toggle("Full bag: use Micro-Converter", "ConvertMicro")
+UI.grp:Toggle("Full bag: use Instant Converters (1 Ticket)", "ConvertTicketMachines")
+UI.grp:Note("When the bag is full: a Micro-Converter is used first (right where you stand), then the nearest ready Instant Converter (A, B or C: 1 Ticket each, 15 min cooldown). If neither is ticked or available, you go home to the hive as usual.")
+UI.grp:Toggle("Also convert hive balloon when converting", "ConvertBalloon")
+UI.grp:Slider("Go convert balloon at Blessing x (0 = off)", "BalloonBlessingAt", 0, 100, 1)
+UI.grp:Note("Hive balloon: the bees convert it right after your bag, and when it is done you get Balloon Blessing (the number over the balloon). First switch: every convert also waits for the balloon. Slider: as soon as the balloon shows Blessing x that high, go home and convert it.")
+-- Auto claim hive has no switch any more (removed from the UI on request): it always runs,
+-- so an old config that had it off is switched back on here.
+Config.AutoClaimHive = true
 
 -- Auto Quest
-tQuest:Section("Quests")
-tQuest:Toggle("Auto Quest", "AutoQuest")
-tQuest:Toggle("Complete finished quests", "QuestComplete")
-tQuest:Toggle("Accept story quests", "QuestGive")
-tQuest:Toggle("Accept repeatable (pool) quests", "QuestPools")
-tQuest:Toggle("Quest-guided farming / mobs / items / toys", "QuestGuidedFarm")
-tQuest:Toggle("Include event NPCs not in this map", "QuestAbsentNPCs")
-tQuest:Section("Disabled NPCs")
-tQuest:Multi("NPCs to skip", "QuestNPCsOff", function()
+UI.grp = tQuest:Group("Quests", true)
+UI.grp:Toggle("Auto Quest", "AutoQuest")
+UI.grp:Toggle("Complete finished quests", "QuestComplete")
+UI.grp:Toggle("Accept story quests", "QuestGive")
+UI.grp:Toggle("Accept repeatable (pool) quests", "QuestPools")
+UI.grp:Toggle("Quest-guided farming / mobs / items / toys", "QuestGuidedFarm")
+UI.grp:Toggle("Include event NPCs not in this map", "QuestAbsentNPCs")
+UI.grp:Toggle("Hide Beesmas quests (event not running)", "QuestHideBeesmas")
+UI.grp = tQuest:Group("Disabled NPCs", false)
+UI.grp:Multi("NPCs to skip", "QuestNPCsOff", function()
 	local t, seen = {}, {}
 	local ok, all = pcall(function() return G.Quests:GetAllQuests() end)
 	if ok then for _, d in pairs(all) do if type(d) == "table" and d.NPC and not seen[d.NPC] and workspace.NPCs:FindFirstChild(d.NPC) then seen[d.NPC] = true table.insert(t, d.NPC) end end end
 	table.sort(t)
 	return t
 end)
-local setQuestInfo = tQuest:Label("…")
+-- every accepted quest: doing now / done (waiting to hand in) / accepted
+local setQuestInfo = tQuest:Group("Accepted quests", true):Label("…")
 
 -- Auto Collect (stacked, collapsible groups)
 -- Human-friendly duration: 79200 -> "22 hours", 900 -> "15 min"
@@ -3969,7 +4382,7 @@ local function toyStatus(name)
 end
 local setDispInfo = function() end -- (status now lives on each row)
 
-local gDisp = tCollect:Group("🎁  Dispensers & boosters", true)
+local gDisp = tCollect:Group("Dispensers & boosters", true)
 gDisp:Note("The script goes to a machine once its cooldown is over and uses it for you. Tick the machines you want in the panels below. The number in brackets is the machine's cooldown.")
 gDisp:Toggle("Auto use dispensers", "AutoDispensers")
 gDisp:Note("Ticked machines show their status next to the name: green Ready, orange time left, yellow paused. Unticked ones show their cooldown in grey.")
@@ -3997,17 +4410,17 @@ for _, cat in ipairs({ "Dispensers", "Field boosters", "Clock & converters", "Me
 	end
 end
 
-local gSprout = tCollect:Group("🌱  Sprouts", false)
+local gSprout = tCollect:Group("Sprouts", false)
 gSprout:Note("When a sprout grows in a field, the script goes there to farm it for the rewards, even with \"Lock to selected field\" on, then goes back to your field.")
 gSprout:Toggle("Farm fields with a sprout", "CollectSprouts")
 gSprout:Slider("Stay after the sprout is done (tokens)", "SproutLinger", 0, 60, 1, " s")
 
-local gTok = tCollect:Group("🎟️  Token pickup while farming", true)
+local gTok = tCollect:Group("Token pickup while farming", true)
 gTok:Note("By default every token in the field is picked up, ticked rare tokens first.")
 gTok:Toggle("Only pick up ticked tokens (skip normal ones)", "TokenOnly")
 gTok:Toggle("Ability / boost tokens count as important", "TokenAbility")
 
-local gRare = tCollect:Group("💎  Rare tokens to grab", false)
+local gRare = tCollect:Group("Rare tokens to grab", false)
 gRare:Note("Tick the tokens you want first. Names come from the game itself.")
 local rareItems = {}
 do
@@ -4032,20 +4445,20 @@ end)
 gRare:CheckList("TokenPick", rareItems, 2)
 
 -- Mobs
-tMob:Section("Mobs & bosses")
-tMob:Toggle("Auto Mob & Boss", "AutoMobs")
-tMob:Toggle("Dodge (jump + circle)", "MobDodge")
-tMob:Toggle("Walk mode: Tween to mobs Walk can't reach", "MobTweenFallback")
-tMob:Toggle("Coconut Crab: dive for tokens when safe (experimental)", "CrabTokenDive")
-tMob:Slider("Mob fight timeout", "MobTimeout", 20, 180, 5, " s")
-tMob:Slider("Boss fight timeout", "BossTimeout", 60, 1800, 30, " s")
-tMob:Slider("Retreat below HP", "MobRetreatHP", 0, 90, 5, "%")
-tMob:Multi("Hunt", "MobTypes", MOB_TYPES)
-local setMobInfo = tMob:Label("…")
+UI.grp = tMob:Group("Mobs & bosses", true)
+UI.grp:Toggle("Auto Mob & Boss", "AutoMobs")
+UI.grp:Toggle("Dodge (jump + circle)", "MobDodge")
+UI.grp:Toggle("Walk mode: Tween to mobs Walk can't reach", "MobTweenFallback")
+UI.grp:Toggle("Coconut Crab: dive for tokens when safe (experimental)", "CrabTokenDive")
+UI.grp:Slider("Mob fight timeout", "MobTimeout", 20, 180, 5, " s")
+UI.grp:Slider("Boss fight timeout", "BossTimeout", 60, 1800, 30, " s")
+UI.grp:Slider("Retreat below HP", "MobRetreatHP", 0, 90, 5, "%")
+UI.grp:Multi("Hunt", "MobTypes", MOB_TYPES)
+local setMobInfo = UI.grp:Label("…")
 
 -- Items
 -- Auto use items: one collapsible stack; item list A→Z with live count / boost timer per row
-local gItems = tItem:Group("🧪  Auto use items", true)
+local gItems = tItem:Group("Auto use items", true)
 gItems:Toggle("Auto use items", "AutoItems")
 gItems:Toggle("Use again only when its boost runs out", "ItemWaitBuff")
 gItems:Note("Boost items (extracts, Oil, Enzymes, Glue, Tropical Drink, Purple Potion, Super Smoothie...) are used again only when their timer ends. The 'every' timer below is for the other items.")
@@ -4062,6 +4475,7 @@ UI.setComboInfo = gItems:Label("…") -- filled by the slow refresh loop
 do
 	local list = {}
 	for _, it in ipairs(getUsableItems()) do
+		if it.key == "Micro-Converter" then continue end -- lives in the Convert settings now
 		local item = it
 		-- row status: how many you have, and for boost items the time left (green) or "boost off"
 		table.insert(list, { item.key, item.display, function(on)
@@ -4101,15 +4515,15 @@ do
 		end
 	end
 end
-tItem:Section("Blender")
-tItem:Toggle("Auto craft", "AutoBlender")
+UI.grp = tItem:Group("Blender", true)
+UI.grp:Toggle("Auto craft", "AutoBlender")
 -- recipes A→Z
-tItem:Dropdown("Recipe", "BlenderRecipe", { "BlueExtract", "CausticWax", "Enzymes", "FieldDice", "Glitter", "Glue", "Gumdrops", "HardWax", "LoadedDice", "MoonCharm", "Oil", "PurplePotion", "RedExtract", "SmoothDice", "SoftWax", "StarJelly", "SuperSmoothie", "SwirledWax", "TropicalDrink", "Turpentine" })
-tItem:Slider("Count per order", "BlenderCount", 1, 50, 1)
-local setItemInfo = tItem:Label("…")
+UI.grp:Dropdown("Recipe", "BlenderRecipe", { "BlueExtract", "CausticWax", "Enzymes", "FieldDice", "Glitter", "Glue", "Gumdrops", "HardWax", "LoadedDice", "MoonCharm", "Oil", "PurplePotion", "RedExtract", "SmoothDice", "SoftWax", "StarJelly", "SuperSmoothie", "SwirledWax", "TropicalDrink", "Turpentine" })
+UI.grp:Slider("Count per order", "BlenderCount", 1, 50, 1)
+local setItemInfo = UI.grp:Label("…")
 
 -- Auto craft & equip (planner + executor live in section 17a)
-local gCraft = tItem:Group("🎯  Auto craft & equip", true)
+local gCraft = tItem:Group("Auto craft & equip", true)
 gCraft:Note("Pick an item. The script works out what you are missing, makes it in the Blender or buys it from the shops, then buys and equips the item.")
 -- cheapest first, honey price shown next to each name
 gCraft:Dropdown("Item to get", "CraftTarget", function()
@@ -4182,14 +4596,14 @@ local function craftInfoText(P)
 	elseif #P.steps == 0 and not P.locked then
 		table.insert(L, "<font color='#57f287'>" .. T("Everything is ready to buy") .. "</font>")
 	end
-	if Config.AutoCraft and S.craftStatus then table.insert(L, "▶ " .. T(S.craftStatus)) end
+	if Config.AutoCraft and S.craftStatus then table.insert(L, "» " .. T(S.craftStatus)) end
 	return table.concat(L, "\n")
 end
 
 do -- Craft route GUI (block keeps its locals out of the main chunk)
 -- Craft route: numbered list, crafted one after another while "Follow the route" is on
-local gRoute = tItem:Group("🗺️  Craft route", true)
-gRoute:Note("Press 📋 Choose items and tap the items in the order you want: the first tap becomes #1, the next #2, and so on. With 'Follow the route' and 'Auto craft & equip' on, the script makes #1, then #2... Items you already own are skipped. Use ▲ ▼ to change the order, ✕ to remove.")
+local gRoute = tItem:Group("Craft route", true)
+gRoute:Note("Press 📋 Choose items and tap the items in the order you want: the first tap becomes #1, the next #2, and so on. With 'Follow the route' and 'Auto craft & equip' on, the script makes #1, then #2... Items you already own are skipped. Use the up / down buttons to change the order, X to remove.")
 gRoute:Toggle("Follow the route", "CraftUseQueue")
 local pickerOpen = false
 local renderPicker -- defined below; the buttons need it
@@ -4240,7 +4654,7 @@ renderPicker = function()
 	end
 	-- close button
 	local done = new("TextButton", { Parent = picker, LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Panel2,
-		Text = "✔ " .. T("Done"), Font = FONT_B, TextSize = 13, TextColor3 = Theme.Accent }, { corner(6) })
+		Text = T("Done"), Font = FONT_B, TextSize = 13, TextColor3 = Theme.Accent }, { corner(6) })
 	done.MouseButton1Click:Connect(function() pickerOpen = false renderPicker() end)
 end
 onChange("CraftQueue", function() pcall(renderPicker) end)
@@ -4260,7 +4674,7 @@ local function routeEdit(i, delta)
 	end
 	setConfig("CraftQueue", q)
 end
--- one row per entry: "1.  Petal Wand  ·  🍯 1.50B  ·  ▶ crafting now"   [▲][▼][✕]
+-- one row per entry: "1.  Petal Wand  ·  🍯 1.50B  ·  crafting now"   [up][down][remove]
 local function renderRoute()
 	for _, c in ipairs(routeBox:GetChildren()) do if not c:IsA("UIListLayout") then c:Destroy() end end
 	local q = Config.CraftQueue
@@ -4275,16 +4689,17 @@ local function renderRoute()
 		local status, colour
 		if not Shop.targets[name] then status, colour = T("not sold in any shop"), Theme.Bad
 		elseif S.craftOwnedMap[name] then status, colour = "✅ " .. T("Owned"), Theme.Good
-		elseif active then status, colour = "▶ " .. T("crafting now"), Theme.Accent
+		elseif active then status, colour = T("crafting now"), Theme.Accent
 		else status, colour = "⏳ " .. T("waiting"), Theme.Sub end
 		new("TextLabel", { Parent = row, BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -116, 1, 0),
 			Text = string.format("%d.  %s  ·  🍯 %s  ·  %s", i, name, fmtNum(Shop.price[name] or 0), status),
 			Font = active and FONT_B or FONT, TextSize = 13, TextColor3 = colour,
 			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd })
-		for b, spec in ipairs({ { "▲", -1 }, { "▼", 1 }, { "✕", 0 } }) do
+		-- up / down / remove, drawn icons
+		for b, spec in ipairs({ { "chevron", -1, 180 }, { "chevron", 1, 0 }, { "x", 0, 0 } }) do
 			local btn = new("TextButton", { Parent = row, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6 - (3 - b) * 32, 0.5, 0),
-				Size = UDim2.fromOffset(28, 22), BackgroundColor3 = Theme.Panel2, Text = spec[1], Font = FONT_B, TextSize = 12,
-				TextColor3 = spec[2] == 0 and Theme.Bad or Theme.Accent }, { corner(5) })
+				Size = UDim2.fromOffset(28, 22), BackgroundColor3 = Theme.Panel2, Text = "" }, { corner(5) })
+			UI.icon(btn, spec[1], spec[2] == 0 and Theme.Bad or Theme.Accent, spec[1] == "x" and 10 or 11).Rotation = spec[3]
 			btn.MouseButton1Click:Connect(function() routeEdit(i, spec[2]) end)
 		end
 	end
@@ -4295,55 +4710,369 @@ table.insert(UI.Refreshers, renderRoute) -- status column refreshes every 3s
 task.defer(function() pcall(renderRoute) end)
 end
 
--- Smart
-tSmart:Section("Smart farm")
-tSmart:Toggle("Smart field selection", "SmartFarm")
-tSmart:Slider("Explore each field for", "SmartExploreSec", 30, 600, 10, " s")
-tSmart:Slider("Re-explore after", "SmartReexploreMin", 10, 240, 5, " min")
-local setSmartInfo = tSmart:Label("…")
-
--- Stats
-local setStats = tStats:Label("…")
-local spark = tStats:Row(70)
-local sparkBars = {}
-for i = 1, 30 do
-	sparkBars[i] = new("Frame", { Parent = spark, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new((i - 1) / 30, 10, 1, -8), Size = UDim2.new(1 / 30, -3, 0, 2), BackgroundColor3 = Theme.Accent, BorderSizePixel = 0 })
+-- Gifted bee? (the game's own check: BeeStats.HasTrait(cell, "Gifted"); Traits = { "Gifted" })
+function S.beeGifted(c)
+	if not (G.BeeStats and type(c) == "table") then return false end
+	local ok, has = pcall(G.BeeStats.HasTrait, c, "Gifted")
+	return ok and has == true
 end
-tStats:Button("Reset session", function()
-	S.session = { start = os.clock(), honey = 0, pollen = 0, tokens = 0, quests = 0, kills = 0, converts = 0, toys = 0, items = 0 }
-	S.honeyBins = {}
-end)
+
+-- Hive (replaces the Statistics tab, on request): your hive and the bees in it, read from the
+-- game's own stat cache (Honeycomb = bees by cell: Type, Lvl) and bee data (BeeTypes), every 3 s
+do
+	local setOver = tHive:Group("Hive", true):Label("…")
+	local setRar = tHive:Group("Bees by rarity", true):Label("…")
+	local setBees = tHive:Group("Bee list", false):Label("…")
+	local RAR_ORDER = { "Event", "Mythic", "Legendary", "Epic", "Rare", "Common" }
+	local RAR_RANK = {}
+	for i, r in ipairs(RAR_ORDER) do RAR_RANK[r] = i end
+	table.insert(UI.Refreshers, function()
+		local st = stats()
+		if not st then return end
+		local okT, types = pcall(function() return G.BeeTypes.GetTypes() end)
+		types = (okT and type(types) == "table") and types or {}
+		-- walk the honeycomb: count bees, levels, rarities, colours and types
+		local n, lvSum, lvMin, lvMax, gifted = 0, 0, nil, nil, 0
+		local byR, byC, byT = {}, {}, {}
+		local rarHex = {}
+		for _, col in pairs(type(st.Honeycomb) == "table" and st.Honeycomb or {}) do
+			for _, c in pairs(type(col) == "table" and col or {}) do
+				if type(c) == "table" and c.Type then
+					n += 1
+					if S.beeGifted(c) then gifted += 1 end
+					local lv = tonumber(c.Lvl) or 1
+					lvSum += lv
+					lvMin, lvMax = math.min(lvMin or lv, lv), math.max(lvMax or lv, lv)
+					local d = types[c.Type]
+					local r = d and d.Rarity or "?"
+					byR[r] = (byR[r] or 0) + 1
+					if d and typeof(d.RarityColor3) == "Color3" then rarHex[r] = "#" .. d.RarityColor3:ToHex() end
+					local cl = d and d.ColorType or "None"
+					byC[cl] = (byC[cl] or 0) + 1
+					local e = byT[c.Type]
+					if not e then e = { name = c.Type, n = 0, lmin = lv, lmax = lv, rar = r } byT[c.Type] = e end
+					e.n += 1
+					e.lmin, e.lmax = math.min(e.lmin, lv), math.max(e.lmax, lv)
+				end
+			end
+		end
+		-- overview
+		local bagPct = capacity() > 0 and math.floor(pollen() / capacity() * 100) or 0
+		local _, bless = S.myBalloon()
+		local hb = type(st.HiveBalloon) == "table" and tonumber(st.HiveBalloon.Pollen) or 0
+		setOver(string.format("<b>%s</b>  %s\n<b>%s</b>  %d / %s %s  ·  <font color='#ffd35c'>Gifted %d</font>\n<b>%s</b>  %s   <font color='#57f287'>(%s/h)</font>\n<b>%s</b>  %s / %s (%d%%)\n<b>%s</b>  %s %s  ·  Blessing x%d\n<b>%s</b>  %s %s  ·  %s - %s",
+			T("Hive"), tostring(st.EquippedHive or "?"),
+			T("Bees"), n, tostring(st.UnlockedCells or "?"), T("slots"), gifted,
+			T("Honey"), fmtNum(honey()), fmtNum(honeyPerHour()),
+			T("Bag"), fmtNum(pollen()), fmtNum(capacity()), bagPct,
+			T("Hive balloon"), fmtNum(hb), T("pollen"), bless or 0,
+			T("Bee level"), n > 0 and string.format("%.1f", lvSum / n) or "-", T("average"), tostring(lvMin or "-"), tostring(lvMax or "-")))
+		-- rarities (game order, each in the game's rarity colour) and colours
+		if n == 0 then
+			setRar(T("No bees yet"))
+		else
+			local L = {}
+			for _, r in ipairs(RAR_ORDER) do
+				if byR[r] then table.insert(L, string.format("<font color='%s'><b>%s</b></font>  %d", rarHex[r] or "#ffffff", r, byR[r])) end
+			end
+			for r, c in pairs(byR) do if not RAR_RANK[r] then table.insert(L, string.format("<b>%s</b>  %d", r, c)) end end
+			table.insert(L, string.format("<b>%s</b>  <font color='#ed4245'>%s %d</font>  ·  <font color='#5aa0ff'>%s %d</font>  ·  %s %d",
+				T("Colours"), T("Red"), byC.Red or 0, T("Blue"), byC.Blue or 0, T("Colorless"), byC.None or 0))
+			setRar(table.concat(L, "\n"))
+		end
+		-- every bee type: rarity order, then most bees first
+		local rows = {}
+		for _, e in pairs(byT) do table.insert(rows, e) end
+		table.sort(rows, function(x, y)
+			local rx, ry = RAR_RANK[x.rar] or 99, RAR_RANK[y.rar] or 99
+			if rx ~= ry then return rx < ry end
+			if x.n ~= y.n then return x.n > y.n end
+			return x.name < y.name
+		end)
+		local L = {}
+		for _, e in ipairs(rows) do
+			local lv = e.lmin == e.lmax and tostring(e.lmin) or (e.lmin .. " - " .. e.lmax)
+			table.insert(L, string.format("<font color='%s'>%s</font>  <b>x%d</b>  <font color='#9696a8'>%s  ·  Lv %s</font>", rarHex[e.rar] or "#ffffff", e.name, e.n, e.rar, lv))
+		end
+		setBees(#L > 0 and table.concat(L, "\n") or T("No bees yet"))
+	end)
+end
+
+-- Auto Jelly (Hive tab): pick hive slots on a grid like the game's hive, then roll them with
+-- Royal Jelly / Star Jelly until the bee matches what you want.
+-- The game's own call (read from ReplicatedStorage.HoneycombTools, ConstructCell):
+--   Events.ClientCall("ConstructHiveCellFromEgg", x, y, itemKey, 1, false, nil)
+--   -> newCount, ok, Honeycomb, DiscoveredBees, EggUses; the game then writes those into its
+--      stat cache (Eggs[item], Honeycomb, DiscoveredBees, Totals.EggUses), and so do we.
+-- Royal Jelly odds on this build (EggTypes.RarityRates): Rare 70%, Epic 27%, Legendary 3%,
+-- Mythic 0.004%. Every use replaces the bee in that slot for good, so Start asks for a second click.
+-- (built inside its own function: the main chunk is at Luau's 200-register limit, a do-block's
+-- locals would still count against it)
+;(function()
+	local g = tHive:Group("Auto Jelly", true)
+	g:Note("Press Show hive grid, tap the slots to roll (tap again to unselect), choose the jelly and when to stop, then Start. Each slot is rolled until its bee matches, or until the limit per slot is used. Every jelly replaces the bee in that slot for good.")
+	local JELLY_KEYS = { ["Royal Jelly"] = "RoyalJelly", ["Star Jelly"] = "StarJelly" }
+	local RAR_LEVEL = { Common = 1, Rare = 2, Epic = 3, Legendary = 4, Mythic = 5 }
+	local NEED = { ["Any"] = 0, ["Epic+"] = 3, ["Legendary+"] = 4, ["Mythic"] = 5 }
+	local cellsUI = {} -- ["x,y"] = { btn, lvl, dot, stroke }
+	local function beeTypes()
+		local ok, t = pcall(function() return G.BeeTypes.GetTypes() end)
+		return (ok and type(t) == "table") and t or {}
+	end
+	local function cellAt(st, x, y)
+		local col = st and type(st.Honeycomb) == "table" and st.Honeycomb["x" .. x]
+		return col and col["y" .. y] or nil
+	end
+	-- does this bee match the stop conditions?
+	local function matches(c)
+		if type(c) ~= "table" or not c.Type then return false end
+		local d = beeTypes()[c.Type]
+		if (RAR_LEVEL[d and d.Rarity] or 0) < (NEED[Config.JellyRarity] or 0) then return false end
+		if Config.JellyGifted and not S.beeGifted(c) then return false end
+		if next(Config.JellyBees) and not Config.JellyBees[c.Type] then return false end
+		return true
+	end
+	local function anyCondition()
+		return (NEED[Config.JellyRarity] or 0) > 0 or Config.JellyGifted or next(Config.JellyBees) ~= nil
+	end
+	local function selected(key) return table.find(Config.JellyCells, key) ~= nil end
+
+	-- the grid: 5 columns x 10 rows like the in-game hive (row 1 at the top, even columns half a
+	-- cell lower); each slot shows the bee picture, its level, a gold dot when gifted
+	local CELL, PITCH, COLS, ROWS = 44, 50, 5, 10
+	local gridRow = new("Frame", { Parent = g.page, Size = UDim2.new(1, -4, 0, ROWS * PITCH + PITCH / 2 + 16), BackgroundColor3 = Theme.Panel,
+		BackgroundTransparency = Theme.GlassT, BorderSizePixel = 0, Visible = false }, { corner(8) }) -- placed under its button below
+	local board = new("Frame", { Parent = gridRow, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8),
+		Size = UDim2.fromOffset(COLS * PITCH, ROWS * PITCH + PITCH / 2), BackgroundTransparency = 1 })
+	local function paintCell(key)
+		local ui = cellsUI[key]
+		if not ui then return end
+		local st = stats()
+		local c = cellAt(st, ui.x, ui.y)
+		local d = c and beeTypes()[c.Type]
+		local gifted = c and S.beeGifted(c)
+		ui.btn.Image = d and ((gifted and d.GiftedThumbnail) or d.Thumbnail) or ""
+		ui.btn.BackgroundColor3 = (d and typeof(d.RarityColor3) == "Color3") and d.RarityColor3:Lerp(Theme.Bg, 0.45) or Theme.Panel2
+		ui.lvl.Text = c and tostring(c.Lvl or "") or ""
+		ui.dot.Visible = gifted == true
+		local on = selected(key)
+		ui.stroke.Color = on and Theme.Accent or Theme.Glow
+		ui.stroke.Thickness = on and 3 or 1
+		ui.stroke.Transparency = on and 0 or 0.8
+		ui.mark.Visible = on
+	end
+	for x = 1, COLS do
+		for y = 1, ROWS do
+			local key = x .. "," .. y
+			-- ImageButton (not TextButton) so the window's glass effect leaves the slot look alone
+			local btn = new("ImageButton", { Parent = board, Position = UDim2.fromOffset((x - 1) * PITCH, (y - 1) * PITCH + (x % 2 == 0 and PITCH / 2 or 0)),
+				Size = UDim2.fromOffset(CELL, CELL), BackgroundColor3 = Theme.Panel2, ScaleType = Enum.ScaleType.Fit, AutoButtonColor = true }, { corner(12) })
+			local stroke = new("UIStroke", { Parent = btn, Color = Theme.Glow, Thickness = 1, Transparency = 0.8, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+			local lvl = new("TextLabel", { Parent = btn, BackgroundTransparency = 1, Position = UDim2.fromOffset(2, 0), Size = UDim2.fromOffset(20, 14), Text = "",
+				Font = FONT_B, TextSize = 11, TextColor3 = Color3.new(1, 1, 1), TextStrokeTransparency = 0.3, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 })
+			local dot = new("Frame", { Parent = btn, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -3, 0, 3), Size = UDim2.fromOffset(8, 8),
+				BackgroundColor3 = Color3.fromRGB(255, 211, 92), BorderSizePixel = 0, Visible = false, ZIndex = 3 }, { corner(4) })
+			local mark = new("Frame", { Parent = btn, AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -2, 1, -2), Size = UDim2.fromOffset(14, 14),
+				BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, Visible = false, ZIndex = 3 }, { corner(7) })
+			UI.icon(mark, "check", Theme.Bg, 10)
+			cellsUI[key] = { btn = btn, lvl = lvl, dot = dot, stroke = stroke, mark = mark, x = x, y = y }
+			btn.MouseButton1Click:Connect(function()
+				local list = Config.JellyCells
+				local i = table.find(list, key)
+				if i then table.remove(list, i) else table.insert(list, key) end
+				setConfig("JellyCells", list)
+				paintCell(key)
+			end)
+		end
+	end
+	local function paintAll() for key in pairs(cellsUI) do pcall(paintCell, key) end end
+	-- refresh the grid while it is shown (bees change when you hatch / feed in the game too)
+	table.insert(UI.Refreshers, function() if gridRow.Visible then paintAll() end end)
+
+	g:ButtonPair("Show hive grid", function()
+		gridRow.Visible = not gridRow.Visible
+		if gridRow.Visible then paintAll() end
+	end, "Clear selection", function()
+		setConfig("JellyCells", {})
+		paintAll()
+	end)
+	g.order += 1
+	gridRow.LayoutOrder = g.order -- the grid opens right under its button
+	g:Dropdown("Jelly", "JellyItem", { "Royal Jelly", "Star Jelly" })
+	g:Dropdown("Stop at rarity", "JellyRarity", { "Any", "Epic+", "Legendary+", "Mythic" })
+	g:Toggle("Must be gifted", "JellyGifted")
+	g:Slider("Max jellies per slot", "JellyMax", 10, 5000, 10)
+	g:Multi("Wanted bees (empty = any)", "JellyBees", function()
+		-- every bee a jelly can give (Rare / Epic / Legendary / Mythic), rarest first
+		local t = {}
+		for name, d in pairs(beeTypes()) do
+			if type(d) == "table" and (RAR_LEVEL[d.Rarity] or 0) >= 2 then table.insert(t, { name, d.Rarity }) end
+		end
+		table.sort(t, function(a, b)
+			local ra, rb = RAR_LEVEL[a[2]], RAR_LEVEL[b[2]]
+			if ra ~= rb then return ra > rb end
+			return a[1] < b[1]
+		end)
+		local out = {}
+		for _, e in ipairs(t) do table.insert(out, { e[1], e[1] .. "  ·  " .. e[2] }) end
+		return out
+	end)
+	local setJellyInfo = g:Label("…")
+
+	-- Start / Stop (Start needs a second click within 4 s: jellies replace bees for good)
+	g.order += 1
+	local startRow = new("Frame", { Parent = g.page, Size = UDim2.new(1, -4, 0, 34), BackgroundColor3 = Theme.Panel, BackgroundTransparency = Theme.GlassT,
+		BorderSizePixel = 0, LayoutOrder = g.order }, { corner(8) })
+	local startBtn = new("TextButton", { Parent = startRow, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = T("Start Auto Jelly"),
+		Font = FONT_B, TextSize = 13, TextColor3 = Theme.Accent })
+	local armedAt = 0
+	S.jellyStatus = "Idle"
+	local function runJelly()
+		local item = JELLY_KEYS[Config.JellyItem] or "RoyalJelly"
+		local cells = table.clone(Config.JellyCells)
+		local hits, used = 0, 0
+		for _, key in ipairs(cells) do
+			if not S.jellyRunning then break end
+			local x, y = key:match("^(%d+),(%d+)$")
+			x, y = tonumber(x), tonumber(y)
+			local st = stats()
+			local c = x and cellAt(st, x, y)
+			if not c then
+				log("warn", "Auto Jelly: slot " .. key .. " has no bee, skipped")
+			elseif matches(c) then
+				log("info", "Auto Jelly: slot " .. key .. " already has " .. c.Type .. ", skipped")
+			else
+				local n = 0
+				while S.jellyRunning and S.running and n < Config.JellyMax do
+					st = stats()
+					if not (st and st.Eggs and (st.Eggs[item] or 0) >= 1) then
+						log("warn", "Auto Jelly: no " .. Config.JellyItem .. " left")
+						S.jellyRunning = false
+						break
+					end
+					local ok, cnt, done, hc, disc, uses = pcall(G.Events.ClientCall, "ConstructHiveCellFromEgg", x, y, item, 1, false, nil)
+					if not ok or not done then
+						log("err", "Auto Jelly: the game refused slot " .. key .. " (" .. tostring(ok and "not accepted" or cnt) .. ")")
+						break
+					end
+					-- same cache updates the game's own hive editor does after this call
+					pcall(function()
+						G.CSC:Set({ "Eggs", item }, cnt)
+						if disc then G.CSC:Set("DiscoveredBees", disc) end
+						if hc then G.CSC:Set("Honeycomb", hc) end
+						if uses then G.CSC:Set({ "Totals", "EggUses" }, uses) end
+					end)
+					n += 1
+					used += 1
+					local now = hc and hc["x" .. x] and hc["x" .. x]["y" .. y]
+					S.jellyStatus = string.format("%s %s: %d / %d  ·  %s%s", T("Slot"), key, n, Config.JellyMax,
+						tostring(now and now.Type or "?"), (now and S.beeGifted(now)) and " (Gifted)" or "")
+					pcall(paintCell, key)
+					if now and matches(now) then
+						hits += 1
+						log("ok", "Auto Jelly: slot " .. key .. " -> " .. now.Type .. (S.beeGifted(now) and " (Gifted)" or "") .. " after " .. n .. " jellies")
+						break
+					end
+					task.wait(0.35)
+				end
+				if n >= Config.JellyMax then log("info", "Auto Jelly: slot " .. key .. " reached the limit (" .. n .. ")") end
+			end
+		end
+		S.jellyRunning = false
+		S.jellyStatus = string.format("%s: %d / %d %s, %d %s", T("Done"), hits, #cells, T("slots matched"), used, T("jellies used"))
+		log("ok", "Auto Jelly finished: " .. hits .. " slot(s) matched, " .. used .. " jellies used")
+	end
+	startBtn.MouseButton1Click:Connect(function()
+		if S.jellyRunning then
+			S.jellyRunning = false -- stops after the current jelly
+			return
+		end
+		if #Config.JellyCells == 0 then log("warn", "Auto Jelly: pick at least one slot on the hive grid") return end
+		if not anyCondition() then log("warn", "Auto Jelly: set a stop condition first (rarity, gifted or wanted bees)") return end
+		if os.clock() - armedAt > 4 then
+			armedAt = os.clock()
+			startBtn.Text = T("Click again to start (jellies replace bees)")
+			task.delay(4, function() if not S.jellyRunning then startBtn.Text = T("Start Auto Jelly") end end)
+			return
+		end
+		armedAt = 0
+		S.jellyRunning = true
+		task.spawn(function()
+			local ok, e = pcall(runJelly)
+			if not ok then S.jellyRunning = false log("err", "Auto Jelly: " .. tostring(e)) end
+		end)
+	end)
+	maid:Give(function() S.jellyRunning = false end) -- unload stops it
+	table.insert(UI.Refreshers, function()
+		if S.jellyRunning then startBtn.Text = T("Stop Auto Jelly") elseif os.clock() - armedAt > 4 then startBtn.Text = T("Start Auto Jelly") end
+		local st = stats()
+		local item = JELLY_KEYS[Config.JellyItem] or "RoyalJelly"
+		setJellyInfo(string.format("%s: <b>%d</b>   ·   %s: <b>%s</b>\n%s",
+			T("Selected slots"), #Config.JellyCells, Config.JellyItem, fmtNum(st and st.Eggs and st.Eggs[item] or 0), T(S.jellyStatus or "Idle")))
+	end)
+end)()
 
 -- Webhook
-tHook:Section("Discord")
-tHook:Input("Webhook URL", "WebhookURL", "https://discord.com/api/webhooks/...")
-tHook:Input("Ping text (e.g. <@id>)", "WebhookPing", "")
-tHook:Toggle("Quest completed", "WebhookQuests")
-tHook:Toggle("Boss spawned / defeated", "WebhookBoss")
-tHook:Toggle("Disconnect", "WebhookDisconnect")
-tHook:Slider("Report every (0 = off)", "WebhookReportMin", 0, 240, 5, " min")
-tHook:Button("Send test", function() webhook("🐝 Test", "Webhook works for " .. lp.Name, 16759328) end)
-
--- Accounts
-tAcc:Toggle("Share status with other accounts", "MultiAccount")
-local setAccInfo = tAcc:Label("…")
-tAcc:Button("Clear stale accounts (>10 min)", function()
-	if not (listfiles and delfile) then return end
-	for _, f in ipairs(listfiles(ACC_DIR)) do
-		local ok, d = pcall(function() return HttpService:JSONDecode(readfile(f)) end)
-		if ok and type(d) == "table" and os.time() - (d.time or 0) > 600 then pcall(delfile, f) end
-	end
+UI.grp = tHook:Group("Discord", true)
+UI.grp:Input("Webhook URL", "WebhookURL", "https://discord.com/api/webhooks/...")
+UI.grp:Input("Ping text (e.g. <@id>)", "WebhookPing", "")
+UI.grp:Toggle("Quest completed", "WebhookQuests")
+UI.grp:Toggle("Boss spawned / defeated", "WebhookBoss")
+UI.grp:Toggle("Disconnect", "WebhookDisconnect")
+UI.grp:Slider("Report every (0 = off)", "WebhookReportMin", 0, 240, 5, " min")
+UI.grp:Button("Send test", function() webhook("🐝 Test", "Webhook works for " .. lp.Name, 16759328) end)
+-- Config (moved here from Settings, on request)
+UI.grp = tHook:Group("Config", true)
+UI.grp:Button("Save config now", function() if writefile then writefile(CONFIG_PATH, HttpService:JSONEncode(Config)) log("ok", "Config saved") end end)
+UI.grp:Button("Reload config from file", function()
+	loadConfig()
+	for k, fns in pairs(listeners) do for _, fn in ipairs(fns) do pcall(fn, Config[k]) end end
+	log("ok", "Config reloaded")
 end)
+UI.grp:Button("Reset config to defaults", function()
+	for k, v in pairs(Defaults) do setConfig(k, deepCopy(v)) end
+	log("ok", "Config reset")
+end)
+UI.grp:Label("Files: <font color='#ffba26'>" .. ROOT .. "/</font> (script.lua, config.json)")
 
 -- Performance
-tPerf:Slider("FPS cap (0 = 60 default)", "PerfFps", 0, 240, 5)
-tPerf:Toggle("Disable 3D rendering", "PerfNo3D")
-tPerf:Toggle("Disable particles/trails", "PerfNoParticles")
-tPerf:Toggle("Low quality + no shadows", "PerfLowQuality")
+UI.grp = tPerf:Group("Anti Lag", true)
+UI.grp:Slider("FPS cap (0 = 60 default)", "PerfFps", 0, 240, 5)
+UI.grp:Toggle("Hide Tokens", "PerfHideTokens")
+UI.grp:Toggle("Hide Particles", "PerfNoParticles")
+UI.grp:Toggle("Hide Bees", "PerfHideBees")
+UI.grp:Toggle("Hide Flowers", "PerfHideFlowers")
+UI.grp:Toggle("Hide Balloons", "PerfHideBalloons")
+UI.grp:Toggle("Hide Textures", "PerfHideTextures")
+UI.grp:Toggle("Hide Decorations", "PerfHideDecorations")
+UI.grp:Toggle("Disable 3D Rendering", "PerfNo3D")
+UI.grp:Toggle("Hide Other Players", "PerfHideOthers")
+UI.grp:Toggle("Hide BSS UI", "PerfHideGameUI")
+UI.grp:Toggle("Anti Lag (low quality, no shadows)", "PerfLowQuality")
+UI.grp = tPerf:Group("Memory (RAM)", true)
+do
+	local setMem = UI.grp:Label("…")
+	-- updated every 3 s
+	table.insert(UI.Refreshers, function()
+		local total, lua = S.memInfo()
+		local txt = string.format("RAM: <b>%s MB</b>  ·  Lua: %s MB",
+			total and string.format("%.0f", total) or "?", lua and string.format("%.0f", lua) or "?")
+		if S.memLastClean then
+			txt ..= string.format("\n%s %s · %d %s", T("Last clean"), fmtTime(os.clock() - S.memLastClean), S.memLastDropped or 0, T("entries dropped"))
+		end
+		setMem(txt)
+	end)
+end
+UI.grp:Toggle("Auto clean RAM", "MemAutoClean")
+UI.grp:Slider("Clean every", "MemCleanMin", 1, 30, 1, " min")
+UI.grp:Button("Clean RAM now", function()
+	local n = S.memClean()
+	log("ok", "RAM clean: " .. n .. " entries dropped")
+end)
 
 -- Settings
-tSet:Section("Language")
-tSet:Dropdown("Language", "Language", { "English", "Tiếng Việt" })
+UI.grp = tSet:Group("Language", true)
+UI.grp:Dropdown("Language", "Language", { "English", "Tiếng Việt" })
 onChange("Language", function()
 	-- rebuild the whole GUI in the new language (the script unloads its old copy itself)
 	pcall(function() writefile(CONFIG_PATH, HttpService:JSONEncode(Config)) end) -- new language must be on disk first
@@ -4352,31 +5081,23 @@ onChange("Language", function()
 		if ok and code then local f = loadstring(code) if f then f() end end
 	end)
 end)
-tSet:Section("Movement (travel + farming)")
-tSet:Dropdown("Move mode", "TravelMode", { "Tween", "Walk" })
-tSet:Slider("Tween speed", "TravelSpeed", 30, 200, 5, " st/s")
-tSet:Slider("Walk speed (0 = game)", "WalkSpeed", 0, 100, 1)
-tSet:Slider("Jump height when placing sprinklers (0 = game)", "JumpLimit", 0, 20, 1, " st")
-tSet:Slider("Jump height when travelling (0 = game)", "TravelJump", 0, 30, 1, " st")
-tSet:Toggle("Use Red Cannon + glider for far trips (Walk)", "UseCannon")
-tSet:Slider("Red Cannon: only for trips longer than", "CannonMinDist", 150, 1000, 25, " st")
-tSet:Toggle("Noclip while farming (Tween mode)", "FarmNoclip")
-tSet:Toggle("Walk: reset if boxed in with no way out", "WalkStuckReset")
-tSet:Section("General")
-tSet:Toggle("Anti-AFK", "AntiAFK")
-tSet:Dropdown("Show/hide key", "UIKey", { "RightControl", "RightShift", "LeftAlt", "Insert", "End", "F4" })
-tSet:Button("Save config now", function() if writefile then writefile(CONFIG_PATH, HttpService:JSONEncode(Config)) log("ok", "Config saved") end end)
-tSet:Button("Reload config from file", function()
-	loadConfig()
-	for k, fns in pairs(listeners) do for _, fn in ipairs(fns) do pcall(fn, Config[k]) end end
-	log("ok", "Config reloaded")
-end)
-tSet:Button("Reset config to defaults", function()
-	for k, v in pairs(Defaults) do setConfig(k, deepCopy(v)) end
-	log("ok", "Config reset")
-end)
-tSet:Button("Unload script", function() genv.BSSU.Unload() end)
-tSet:Label("Files: <font color='#ffba26'>" .. ROOT .. "/</font> (script.lua, config.json, accounts/)")
+UI.grp = tSet:Group("Movement", true)
+UI.grp:Dropdown("Move mode", "TravelMode", { "Tween", "Walk", "Tween+Walk" })
+UI.grp:Slider("Tween speed", "TravelSpeed", 30, 200, 5, " st/s")
+UI.grp:Slider("Walk speed (0 = game)", "WalkSpeed", 0, 100, 1)
+UI.grp:Toggle("Noclip while farming (Tween mode)", "FarmNoclip")
+UI.grp:Toggle("Walk: reset if boxed in with no way out", "WalkStuckReset")
+UI.grp = tSet:Group("Jump & Red Cannon", true)
+UI.grp:Slider("Jump height when placing sprinklers (0 = game)", "JumpLimit", 0, 20, 1, " st")
+UI.grp:Slider("Jump height when travelling (0 = game)", "TravelJump", 0, 30, 1, " st")
+UI.grp:Toggle("Use Red Cannon + glider for far trips (Walk)", "UseCannon")
+UI.grp:Slider("Red Cannon: only for trips longer than", "CannonMinDist", 150, 1000, 25, " st")
+UI.grp = tSet:Group("General", true)
+UI.grp:Toggle("Anti-AFK", "AntiAFK")
+UI.grp:Dropdown("Show/hide key", "UIKey", { "RightControl", "RightShift", "LeftAlt", "Insert", "End", "F4" })
+UI.grp:Button("Unload script", function() genv.BSSU.Unload() end)
+
+UI.grp = nil -- done building groups
 
 -- Log page
 do
@@ -4405,18 +5126,6 @@ maid:Give(task.spawn(function()
 		pcall(function()
 			local bagPct = capacity() > 0 and math.floor(pollen() / capacity() * 100) or 0
 			statusRight.Text = string.format("🎒 %d%%  •  🍯 %s/h", bagPct, fmtNum(honeyPerHour()))
-			-- Stats
-			local s = S.session
-			setStats(string.format(
-				(isVI() and STATS_FMT.vi or STATS_FMT.en),
-				fmtNum(honey()), fmtNum(s.honey), fmtNum(honeyPerHour()), fmtNum(s.pollen), fmtNum(pollen()), fmtNum(capacity()), bagPct,
-				s.tokens, s.quests, s.kills, s.converts, s.toys, s.items, fmtTime(os.clock() - s.start), S.activity))
-			local mx = 1
-			for _, v in ipairs(S.honeyBins) do mx = math.max(mx, v) end
-			for i = 1, 30 do
-				local v = S.honeyBins[#S.honeyBins - 30 + i] or 0
-				sparkBars[i].Size = UDim2.new(1 / 30, -3, 0, math.max(2, v / mx * 54))
-			end
 		end)
 		task.wait(1)
 	end
@@ -4427,14 +5136,46 @@ maid:Give(task.spawn(function()
 		pcall(function()
 			for _, f in ipairs(UI.Refreshers) do pcall(f) end
 			local st = stats()
-			-- Quests
+			-- Quests: every accepted quest, "Doing now" first, then finished ones waiting to be
+			-- handed in, then the rest. A doing-now quest also shows the task being worked on.
 			local lines = {}
 			if st and st.Quests and G.Quests then
+				local rows = {}
 				for _, a in ipairs(st.Quests.Active or {}) do
 					local def = G.Quests:Get(a.Name)
-					local p = {}
-					for _, v in ipairs(questProgress(a.Name, st)) do table.insert(p, math.floor(math.min(1, v[1] or 0) * 100) .. "%") end
-					table.insert(lines, string.format("<b>%s</b> <font color='#9696a8'>(%s)</font>  %s", a.Name, tostring(def and def.NPC), table.concat(p, " / ")))
+					if S.questSkipped(a.Name, def) then continue end -- Beesmas quest while hidden
+					local prog = def and questProgress(a.Name, st) or {}
+					local tasks = (def and type(def.Tasks) == "table") and def.Tasks or {} -- some quests build tasks with a function
+					local sum, n = 0, 0
+					for _, v in ipairs(prog) do sum += math.min(1, v[1] or 0) n += 1 end
+					local row = { name = a.Name, npc = def and def.NPC, pct = n > 0 and math.floor(sum / n * 100) or nil, state = 3 }
+					if questDone(prog) then
+						row.state = 2
+					else
+						for i, t in ipairs(tasks) do
+							if type(t) == "table" and prog[i] and (prog[i][1] or 0) < 1 and S.questTaskNow(t) then
+								local what = t.Zone or t.Color or t.MonsterType or t.Toy or t.Item
+								row.state = 1
+								row.task = string.format("%s%s  %d%%", t.Type or "?", what and (": " .. tostring(what)) or "", math.floor((prog[i][1] or 0) * 100))
+								break
+							end
+						end
+					end
+					table.insert(rows, row)
+				end
+				table.sort(rows, function(x, y) if x.state ~= y.state then return x.state < y.state end return x.name < y.name end)
+				local cnt = { 0, 0, 0 }
+				for _, r in ipairs(rows) do cnt[r.state] += 1 end
+				if #rows > 0 then
+					table.insert(lines, string.format("%s: <b>%d</b>   ·   <font color='#57f287'>%s: %d</font>   ·   <font color='#fee75c'>%s: %d</font>",
+						T("Accepted"), #rows, T("Doing now"), cnt[1], T("Done, hand in"), cnt[2]))
+				end
+				local TAG = { { "Doing now", "#57f287" }, { "Done, hand in", "#fee75c" }, { "Accepted", "#9696a8" } }
+				for _, r in ipairs(rows) do
+					local tag = TAG[r.state]
+					table.insert(lines, string.format("<font color='%s'><b>[%s]</b></font>  <b>%s</b> <font color='#9696a8'>(%s)</font>%s",
+						tag[2], T(tag[1]), r.name, tostring(r.npc or "?"), r.pct and ("  " .. r.pct .. "%") or ""))
+					if r.task then table.insert(lines, "      <font color='#57f287'>- " .. r.task .. "</font>") end
 				end
 			end
 			setQuestInfo(#lines > 0 and table.concat(lines, "\n") or T("No active quests"))
@@ -4465,13 +5206,6 @@ maid:Give(task.spawn(function()
 			end
 			table.sort(lines)
 			setDispInfo(#lines > 0 and table.concat(lines, "\n") or T("No machines selected"))
-			-- Smart
-			lines = {}
-			local rows = {}
-			for name, fs in pairs(S.fieldStats) do table.insert(rows, { name = name, rate = fieldRate(name), secs = fs.secs }) end
-			table.sort(rows, function(a, b) return a.rate > b.rate end)
-			for _, r in ipairs(rows) do table.insert(lines, string.format("%s: <b>%s</b>/min  <font color='#9696a8'>(%ds " .. T("sampled") .. ")</font>", r.name, fmtNum(r.rate * 60), r.secs)) end
-			setSmartInfo(#lines > 0 and table.concat(lines, "\n") or T("No samples yet. Turn on Auto Farm + Smart field selection."))
 			-- Items
 			lines = {}
 			if st and st.Eggs then
@@ -4503,15 +5237,6 @@ maid:Give(task.spawn(function()
 					UI.setComboInfo(head .. nxt)
 				end
 			end
-			-- Accounts
-			lines = {}
-			for _, d in ipairs(readAccounts()) do
-				local age = os.time() - (d.time or 0)
-				local col = age < 60 and "#57f287" or "#ed4245"
-				table.insert(lines, string.format("<font color='%s'>●</font> <b>%s</b>  🍯 %s (%s/h)  🎒 %s/%s  — %s  <font color='#9696a8'>%ds " .. T("ago") .. "</font>",
-					col, tostring(d.name), fmtNum(d.honey), fmtNum(d.honeyPerHour), fmtNum(d.pollen), fmtNum(d.capacity), tostring(d.activity), age))
-			end
-			setAccInfo(#lines > 0 and table.concat(lines, "\n") or T("No account files yet"))
 		end)
 		task.wait(3)
 	end
@@ -4532,6 +5257,7 @@ genv.BSSU = {
 		pcall(S.restoreJump) -- give the game's jump back
 		applyAntiAFK(false)
 		if Config.PerfNoParticles then Config.PerfNoParticles = false applyParticles() end
+		pcall(S.perfShowAll) -- Anti Lag hiders: show everything again
 		pcall(function() RunService:Set3dRenderingEnabled(true) end)
 		if particleConn then particleConn:Disconnect() end
 		maid:Clean()
