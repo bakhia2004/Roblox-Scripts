@@ -1,5 +1,5 @@
 --[[
-	BSS Ultimate  (Bee Swarm Simulator automation suite)
+	NECTRON  (Bee Swarm Simulator automation suite; formerly "BSS Ultimate")
 	------------------------------------------------------------------
 	Single-file script. Every game interface used here was read from the
 	live client (ReplicatedStorage.Events.ClientCall wrappers, ClientStatCache,
@@ -85,6 +85,7 @@ local maid = Maid.new()
 local Defaults = {
 	-- Auto Farm
 	AutoFarm = false, FarmField = "Sunflower Field", FieldLock = true, FarmPattern = "Zigzag",
+	FieldMobDefense = true, -- while farming: fight (kite) monsters that come at you in the field
 	AutoConvert = true, ConvertAt = 95, PlaceSprinkler = true, ConvertMicro = false, ConvertTicketMachines = false,
 	-- Auto Jelly (Hive tab): hive slots picked on the grid ("x,y"), jelly item, stop conditions, limit per slot
 	JellyCells = {}, JellyItem = "Royal Jelly", JellyRarity = "Legendary+", JellyGifted = false, JellyBees = {}, JellyMax = 500,
@@ -129,6 +130,9 @@ local Defaults = {
 	AutoCraft = false, CraftTarget = "", CraftEquip = true, CraftWaitAll = false, CraftBuyTickets = false,
 	CraftShopBuy = true, -- buy missing ingredients (eggs, Royal Jelly, Stingers...) from the shops
 	CraftUseQueue = false, CraftQueue = {}, -- craft route: item names in the order the user numbered them
+	CraftFillSlot = true, -- a hive slot bought by Auto craft gets an egg + 1 Royal Jelly right away
+	ExportWebhook = false, -- config export: include the webhook URL / ping (off = private, left out)
+	HiveFillPending = {}, -- ["slot number"] = "egg" / "rj": bought slots still being filled (kept across reloads)
 	-- Smart Farm
 	SmartFarm = false, SmartExploreSec = 90, SmartReexploreMin = 60,
 	-- Webhook
@@ -307,7 +311,7 @@ maid:Give(task.spawn(function()
 				content = (Config.WebhookPing ~= "" and Config.WebhookPing) or nil,
 				embeds = { {
 					title = item.title, description = item.desc, color = item.color,
-					footer = { text = lp.Name .. " • BSS Ultimate " .. VERSION },
+					footer = { text = lp.Name .. " • NECTRON " .. VERSION },
 					timestamp = DateTime.now():ToIsoDate(),
 				} },
 			}
@@ -396,6 +400,22 @@ local function flyLeg(target, speed, cancel)
 	end
 end
 
+-- Velocity holds of running tween legs, kept in getgenv so they never outlive a copy of the script.
+-- Bug found live (on request: "Walk is slow after switching from Tween"): reloading / unloading
+-- the script kills the brain thread in the middle of a tween leg, so the leg's Heartbeat hold
+-- (velocity = 0 every frame) was never disconnected; 5 of them were still running and walking
+-- crawled at ~3.8 studs/s whatever the WalkSpeed. Now every hold is registered here and
+-- disconnected on load and on unload.
+function S.dropMoveHolds()
+	for conn, tw in pairs(genv.BSSU_moveHolds or {}) do
+		pcall(function() conn:Disconnect() end)
+		pcall(function() tw:Cancel() end)
+	end
+	genv.BSSU_moveHolds = {}
+end
+S.dropMoveHolds() -- leftovers from an earlier copy of the script
+maid:Give(S.dropMoveHolds)
+
 -- One TweenService leg: root CFrame tweened linearly at `speed` studs/sec.
 -- Velocity is held at zero while tweening so gravity doesn't drag the character.
 -- Returns false if cancelled, the character died, or it didn't arrive.
@@ -410,6 +430,7 @@ local function tweenLeg(target, speed, cancel)
 		local r = hrp()
 		if r then r.AssemblyLinearVelocity = Vector3.zero end
 	end)
+	genv.BSSU_moveHolds[hold] = tween -- dropped on unload even if this thread is killed
 	local done = false
 	local doneConn = tween.Completed:Connect(function(state) done = (state == Enum.PlaybackState.Completed) end)
 	tween:Play()
@@ -420,6 +441,7 @@ local function tweenLeg(target, speed, cancel)
 		RunService.Heartbeat:Wait()
 	end
 	hold:Disconnect()
+	genv.BSSU_moveHolds[hold] = nil
 	doneConn:Disconnect()
 	local r = hrp()
 	if r then r.AssemblyLinearVelocity = Vector3.zero end
@@ -695,6 +717,12 @@ local function travelTo(target, cancel)
 			end
 		end
 		local h = hum()
+		-- Stage 0: the routes you recorded with the Waypoint Helper, when they beat the planner's own path
+		if S.routeTravel then
+			local used, okR = S.routeTravel(target, cancel)
+			if used and okR then return true end
+			if cancel and cancel() then return false end
+		end
 		-- Stage 1: plan with the raycast A*, walk it, re-plan from where we are if a leg gets stuck
 		for attempt = 1, 3 do
 			local r = hrp()
@@ -759,6 +787,154 @@ local function travelTo(target, cancel)
 	local ok = tweenLeg(target, Config.TravelSpeed, cancel)
 	noclip = (Config.FarmNoclip and Config.TravelMode == "Tween" and S.swinging) or false
 	return ok
+end
+
+-- Every trip counts as "travelling" for the jump-height raise ("Jump height when travelling"),
+-- whatever the activity text says. Found while testing walks between fields: the raise only
+-- looked for an activity starting with "Travelling", so trips made while hunting a mob, going to
+-- a quest NPC, converting or using a toy kept the game's low jump (JumpPower 55 = 7.9 studs on
+-- this account); the route planner then could not use the two jumps up to Clover Field and sent
+-- the walk over the mountain, where it fell into a pit and had to reset.
+do
+	local raw = travelTo
+	travelTo = function(target, cancel)
+		S.walkDepth = (S.walkDepth or 0) + 1
+		local ok, res = pcall(raw, target, cancel)
+		S.walkDepth = math.max(0, (S.walkDepth or 1) - 1)
+		if not ok then error(res, 0) end
+		return res
+	end
+end
+S.travelTo = travelTo -- (for the Log / test tools: same trip the brain makes)
+
+-- ---------- Recorded routes (Waypoint Helper -> BSS_Ultimate/waypoints.json) ----------
+-- Routes you walked yourself (a point every 4 studs, HumanoidRootPart positions) are used as
+-- known-good roads between levels of the map, in both directions, also joined part-way.
+-- Graph: every route point is a node; neighbours on a route are linked (cost = distance);
+-- points of different routes and the start / goal are linked by "walk legs" when they are on
+-- about the same level (|height| <= 10) and within 400 studs (cost = 1.4 x distance, walked
+-- with the A* planner). Dijkstra finds the cheapest chain; whenever that chain contains a
+-- recorded route, the walk follows it (you asked for the walks to go the way you recorded).
+S.WP_FILE = "BSS_Ultimate/waypoints.json"
+function S.loadRoutes()
+	if S.wpRoutes and os.clock() - (S.wpLoadedAt or 0) < 20 then return S.wpRoutes end
+	S.wpLoadedAt = os.clock()
+	local routes = {}
+	if isfile and isfile(S.WP_FILE) then
+		local ok, d = pcall(function() return HttpService:JSONDecode(readfile(S.WP_FILE)) end)
+		for _, r in ipairs(ok and type(d) == "table" and type(d.routes) == "table" and d.routes or {}) do
+			local pts = {}
+			for _, q in ipairs(type(r.points) == "table" and r.points or {}) do
+				if type(q) == "table" and tonumber(q[1]) and tonumber(q[2]) and tonumber(q[3]) then
+					table.insert(pts, Vector3.new(q[1], q[2], q[3]))
+				end
+			end
+			if #pts >= 2 then table.insert(routes, { name = tostring(r.name), pts = pts }) end
+		end
+	end
+	S.wpRoutes = routes
+	return routes
+end
+-- path length of a list of points
+function S.polyLen(pts)
+	local L = 0
+	for i = 2, #pts do L += (pts[i] - pts[i - 1]).Magnitude end
+	return L
+end
+-- walk one leg with the A* planner (no recorded route); true when we got within 6 studs
+function S.walkLeg(target, cancel)
+	local r = hrp()
+	if not r then return false end
+	if ((target - r.Position) * Vector3.new(1, 0, 1)).Magnitude < 6 then return true end
+	navFilter()
+	local startG = groundBelow(r.Position.X, r.Position.Z, r.Position.Y) or (r.Position - Vector3.new(0, 3, 0))
+	local goalG = groundBelow(target.X, target.Z, target.Y + 4) or (target - Vector3.new(0, 3, 0))
+	local route = navPlan(startG, goalG)
+	if not route then return false end
+	navFollow(navSmooth(route), cancel)
+	r = hrp()
+	return r ~= nil and ((target - r.Position) * Vector3.new(1, 0, 1)).Magnitude < 8
+end
+-- returns used, ok: used = a recorded route was chosen and walked; ok = arrived
+function S.routeTravel(target, cancel)
+	local routes = S.loadRoutes()
+	local r = hrp()
+	if #routes == 0 or not r then return false, false end
+	local start = r.Position
+	-- nodes: 1 = start, 2 = goal, then every route point
+	local nodes = { { p = start }, { p = target } }
+	for ri, rt in ipairs(routes) do
+		for pi, p in ipairs(rt.pts) do table.insert(nodes, { p = p, ri = ri, pi = pi }) end
+	end
+	local N = #nodes
+	local function walkCost(a, b)
+		local d = b - a
+		if math.abs(d.Y) > 10 then return nil end
+		local flat = (d * Vector3.new(1, 0, 1)).Magnitude
+		if flat > 400 then return nil end
+		return flat * 1.4
+	end
+	-- Dijkstra (a few hundred nodes: plain O(N^2) is fine)
+	local dist, prev, how, done = {}, {}, {}, {}
+	for i = 1, N do dist[i] = math.huge end
+	dist[1] = 0
+	for _ = 1, N do
+		local u, best = nil, math.huge
+		for i = 1, N do if not done[i] and dist[i] < best then u, best = i, dist[i] end end
+		if not u or u == 2 then break end
+		done[u] = true
+		local nu = nodes[u]
+		for v = 2, N do
+			if not done[v] then
+				local nv, c, kind = nodes[v], nil, "walk"
+				if nu.ri and nv.ri == nu.ri and math.abs(nv.pi - nu.pi) == 1 then
+					c, kind = (nv.p - nu.p).Magnitude, "route"
+				elseif nu.ri ~= nv.ri or not nu.ri then
+					c = walkCost(nu.p, nv.p)
+				end
+				if c and dist[u] + c < dist[v] then dist[v], prev[v], how[v] = dist[u] + c, u, kind end
+			end
+		end
+	end
+	if dist[2] == math.huge then return false, false end
+	-- the chain, start -> goal
+	local chain = {}
+	local v = 2
+	while v do table.insert(chain, 1, v) v = prev[v] end
+	local usesRoute = false
+	for i = 2, #chain do if how[chain[i]] == "route" then usesRoute = true end end
+	if not usesRoute then return false, false end
+	-- (no comparison with the planner's own path: on request the recorded routes are always used
+	-- when the cheapest chain needs one, e.g. every change of level; a trip on the same level gets
+	-- the direct walk leg start -> goal as its cheapest chain and stays with the planner)
+	-- walk it: "walk" edges with the planner, runs of "route" edges by following the points
+	local names = {}
+	local i = 2
+	while i <= #chain do
+		if cancel and cancel() then return true, false end
+		if how[chain[i]] == "route" then
+			local run = { { pos = nodes[chain[i - 1]].p - Vector3.new(0, 3, 0) } }
+			local ri = nodes[chain[i]].ri
+			names[routes[ri].name] = true
+			while i <= #chain and how[chain[i]] == "route" do
+				local p = nodes[chain[i]].p - Vector3.new(0, 3, 0) -- recorded points are root positions (ground + 3)
+				table.insert(run, { pos = p, jump = p.Y - run[#run].pos.Y > NAV.CLIMB })
+				i += 1
+			end
+			if not navFollow(run, cancel) then
+				log("warn", "Walk: stuck on recorded route " .. routes[ri].name .. ", planning on my own")
+				return true, false
+			end
+		else
+			if not S.walkLeg(nodes[chain[i]].p, cancel) then return true, false end
+			i += 1
+		end
+	end
+	local list = {}
+	for n in pairs(names) do table.insert(list, n) end
+	S.navDebug = "recorded route: " .. table.concat(list, ", ")
+	r = hrp()
+	return true, r ~= nil and (r.Position - target).Magnitude < 10
 end
 
 -- Auto Farm was switched off while farming a field (S.farming is set by farmCycle's pattern loop):
@@ -850,7 +1026,7 @@ do
 		local mode, target
 		if S.placingSprinklers == true and limit > 0 then
 			mode, target = "cap", limit
-		elseif travel > 0 and tostring(S.activity or ""):find("^Travelling") then
+		elseif travel > 0 and ((S.walkDepth or 0) > 0 or tostring(S.activity or ""):find("^Travelling")) then
 			mode, target = "raise", travel
 		end
 		if not mode then restore() return end
@@ -1245,6 +1421,8 @@ local function collectTokens(zone, center, maxTime)
 		if S.farmOff() then S.stopMoving() restore() return end -- Auto Farm off: stop collecting now
 		-- farming and we left the field (fell off an edge): stop, the farm cycle walks us back
 		if zone and S.farming and not S.onField(zone, 2) then S.stopMoving() restore() return end
+		-- a monster came at us: stop chasing tokens, the farm cycle fights it first
+		if zone and S.farming and Config.FieldMobDefense and S.fieldMobs and #S.fieldMobs(zone) > 0 then S.stopMoving() restore() return end
 		local root = hrp()
 		local best, bestScore
 		for _, c in ipairs(workspace.Collectibles:GetChildren()) do
@@ -1499,6 +1677,15 @@ end
 function S.questSkipped(name, def)
 	return Config.QuestHideBeesmas and S.isBeesmasQuest(name, def)
 end
+-- Is this one of the quests the game itself lists in its Quests menu? Checked live against the
+-- menu (12 of the 28 entries in Quests.Active were shown): the game hides quests flagged Hidden
+-- (the old copy of a pool quest) and event quests whose Expiration has passed (0 = event over).
+-- Those stay in Active forever but can't be worked on, so the list and the quest driver skip them.
+function S.questVisible(name, def)
+	if type(def) ~= "table" or def.Hidden then return false end
+	if type(def.Expiration) == "number" and now() >= def.Expiration then return false end
+	return not S.questSkipped(name, def)
+end
 
 -- Progress fractions for an active quest ({} on failure)
 local function questProgress(name, st)
@@ -1534,7 +1721,7 @@ end
 --   phase, state = NPCs.ResolveEventPhase(npcName); ev = NPCs.Get(npcName).Events[phase]
 --   Single Quest: Start -> GiveQuest(ev.Quest), Finish -> CompleteQuest(ev.Quest)
 --   Repeat Quest: Start -> GiveQuestFromPool(ev.QuestPool), Finish -> CompleteQuestFromPool(ev.QuestPool)
--- Remote-only: verified the server accepts these away from the NPC.
+-- The script walks to the NPC first (on request), see S.questVisit below.
 local NPCMod = req(RS:FindFirstChild("NPCs"))
 local function questNPCNames()
 	local names, seen = {}, {}
@@ -1558,10 +1745,67 @@ local function activePoolQuest(pool)
 	end
 	return nil
 end
-local function questTick()
-	if not (NPCMod and G.Quests) then return end
+-- ---------- Unlocked zones ----------
+-- Only NPCs you can really walk to count: the gates' doors are solid while locked (the game's
+-- GateManager sets Door.CanCollide = not StatReqs.Check(...); seen live: 5/10 Bee Gates open,
+-- 15/20/25/30/35, Red/Blue HQ, Coconut... closed on a 10-bee account). The walk planner already
+-- treats solid parts as walls, so "the planner finds a path from the hive pad to the NPC" means
+-- "the NPC is in a zone you have opened". Cached until a gate changes state.
+function S.gateSignature()
+	local sig = {}
+	for _, g in ipairs(workspace:FindFirstChild("Gates") and workspace.Gates:GetChildren() or {}) do
+		local d = g:FindFirstChild("Door")
+		table.insert(sig, g.Name .. (d and d.CanCollide and "1" or "0"))
+	end
+	table.sort(sig)
+	return table.concat(sig, ",")
+end
+-- where to stand to talk to an NPC: its "Stand" part (every NPC model has Stand + Platform)
+function S.npcStand(npc)
+	local m = workspace.NPCs:FindFirstChild(npc)
+	local p = m and (m:FindFirstChild("Stand") or m:FindFirstChild("Platform"))
+	return p and (p.Position + Vector3.new(0, 3, 0)) or nil
+end
+-- Can we walk from the hive pad to this point with the gates as they are now? (key = cache
+-- name; cached until a gate changes state). Used for quest NPCs and for monster spawners.
+S.npcReach = {}
+function S.reachableFromHive(key, target, label)
+	local sig = S.gateSignature()
+	local c = S.npcReach[key]
+	if c and c.sig == sig then return c.ok end
+	local hive = myHive()
+	local pad = hive and val(hive, "SpawnPos")
+	if not pad then return false end -- no hive yet: unknown, ask again later (not cached)
+	local okReach, why = false, "no target point"
+	if target then
+		local from = pad.Position
+		local startG = groundBelow(from.X, from.Z, from.Y + 5)
+		local goalG = groundBelow(target.X, target.Z, target.Y + 2)
+		if startG and goalG then
+			-- bigger search budget than a normal trip (far places like Onett), side effects restored
+			local pops, dbg, enc = NAV.MAX_POPS, S.navDebug, S.navEnclosed
+			NAV.MAX_POPS = 20000
+			local ok, route = pcall(navPlan, startG, goalG)
+			why = ok and tostring(S.navDebug) or ("error: " .. tostring(route))
+			NAV.MAX_POPS, S.navDebug, S.navEnclosed = pops, dbg, enc
+			okReach = ok and route ~= nil
+		else
+			why = startG and "no ground at the target" or "no ground under the hive pad"
+		end
+	end
+	S.npcReach[key] = { sig = sig, ok = okReach, why = why }
+	log("info", (label or key) .. (okReach and " is in an open zone" or " is behind a locked gate, skipped") .. " (" .. why .. ")")
+	return okReach
+end
+function S.npcReachable(npc)
+	return S.reachableFromHive("npc:" .. npc, S.npcStand(npc), "Quest NPC " .. npc)
+end
+
+-- Next NPC that has something for us (a finished quest to hand in, or a quest to take), in an
+-- open zone, enabled, and not waiting after a failed try. Mirrors the NPC dialogue controller.
+function S.questNext()
+	if not (NPCMod and G.Quests) then return nil end
 	for _, npc in ipairs(questNPCNames()) do
-		if not S.running or not Config.AutoQuest then return end
 		local key = "npc:" .. npc
 		if npcEnabled(npc) and (S.questBackoff[key] or 0) < os.clock() then
 			local okP, phase, state = pcall(NPCMod.ResolveEventPhase, npc)
@@ -1569,36 +1813,68 @@ local function questTick()
 			local ev = okP and okG and type(data) == "table" and data.Events and data.Events[phase]
 			if ev and (ev.Type == "Single Quest" or ev.Type == "Repeat Quest") then
 				local single = ev.Type == "Single Quest"
-				if state == "Finish" and Config.QuestComplete then
-					local qname = single and ev.Quest or activePoolQuest(ev.QuestPool)
-					if single then fire("CompleteQuest", ev.Quest) else fire("CompleteQuestFromPool", ev.QuestPool) end
-					task.wait(1.5)
-					if qname and not isActiveQuest(qname) then
-						S.session.quests += 1
-						log("ok", "Quest completed: " .. qname .. " (" .. npc .. ")")
-						if Config.WebhookQuests then webhook("✅ Quest completed", qname .. " (" .. npc .. ")", 5763719) end
-					else
-						S.questFails = S.questFails or {}
-						S.questFails[key] = (S.questFails[key] or 0) + 1
-						local wait = math.min(3600, 300 * 3 ^ (S.questFails[key] - 1)) -- 5m, 15m, 45m, 60m
-						S.questBackoff[key] = os.clock() + wait
-						log("info", npc .. ": server did not accept completion, retry in " .. math.floor(wait / 60) .. " min")
-					end
-				elseif state == "Start" then
-					if single and Config.QuestGive then
-						fire("GiveQuest", ev.Quest)
-						log("info", "Accepted quest: " .. tostring(ev.Quest) .. " (" .. npc .. ")")
-						S.questBackoff[key] = os.clock() + 10
-					elseif not single and Config.QuestPools then
-						fire("GiveQuestFromPool", ev.QuestPool)
-						log("info", "Accepted pool quest: " .. tostring(ev.QuestPool) .. " (" .. npc .. ")")
-						S.questBackoff[key] = os.clock() + 10
-					end
-					task.wait(0.5)
+				local qdef = single and ev.Quest and G.Quests:Get(ev.Quest)
+				local wanted = (state == "Finish" and Config.QuestComplete)
+					or (state == "Start" and ((single and Config.QuestGive) or (not single and Config.QuestPools)))
+				-- Beesmas quests stay untouched while "Hide Beesmas quests" is on
+				if wanted and single and S.questSkipped(ev.Quest, qdef) then wanted = false end
+				if wanted and not S.npcReachable(npc) then
+					wanted = false
+					S.questBackoff[key] = os.clock() + 300 -- look again in 5 min (gates may open)
 				end
+				if wanted then return { npc = npc, key = key, ev = ev, single = single, state = state } end
 			end
 		end
 	end
+	return nil
+end
+
+-- Walk (or tween, per Move mode) to the NPC, then hand in / take the quest there.
+-- Returns true when it did something (the brain then starts its next step).
+function S.questVisit()
+	local job = S.questNext()
+	if not job then return false end
+	local npc, key, ev = job.npc, job.key, job.ev
+	S.swinging = false
+	setActivity("Going to " .. npc .. " (quest)")
+	local stand = S.npcStand(npc)
+	if not (stand and travelTo(stand)) then
+		S.questBackoff[key] = os.clock() + 600
+		log("warn", "Could not reach " .. npc .. ", quests there retried in 10 min")
+		return true
+	end
+	if job.state == "Finish" then
+		local qname = job.single and ev.Quest or activePoolQuest(ev.QuestPool)
+		if job.single then fire("CompleteQuest", ev.Quest) else fire("CompleteQuestFromPool", ev.QuestPool) end
+		task.wait(1.5)
+		if qname and not isActiveQuest(qname) then
+			S.session.quests += 1
+			if S.questFails then S.questFails[key] = nil end
+			log("ok", "Quest completed: " .. qname .. " (" .. npc .. ")")
+			if Config.WebhookQuests then webhook("✅ Quest completed", qname .. " (" .. npc .. ")", 5763719) end
+		else
+			S.questFails = S.questFails or {}
+			S.questFails[key] = (S.questFails[key] or 0) + 1
+			local wait = math.min(3600, 300 * 3 ^ (S.questFails[key] - 1)) -- 5m, 15m, 45m, 60m
+			S.questBackoff[key] = os.clock() + wait
+			log("info", npc .. ": server did not accept completion, retry in " .. math.floor(wait / 60) .. " min")
+		end
+	else
+		if job.single then
+			fire("GiveQuest", ev.Quest)
+			task.wait(1)
+			if isActiveQuest(ev.Quest) then log("ok", "Accepted quest: " .. tostring(ev.Quest) .. " (" .. npc .. ")")
+			else log("info", npc .. ": " .. tostring(ev.Quest) .. " not given (requirement not met?)") end
+		else
+			fire("GiveQuestFromPool", ev.QuestPool)
+			task.wait(1)
+			local got = activePoolQuest(ev.QuestPool)
+			if got then log("ok", "Accepted quest: " .. got .. " (" .. npc .. ")")
+			else log("info", npc .. ": no quest given from pool " .. tostring(ev.QuestPool)) end
+		end
+		S.questBackoff[key] = os.clock() + 20 -- the NPC's state updates a moment later
+	end
+	return true
 end
 
 -- Incomplete tasks of active quests (for quest-guided farming/mobs/items/toys)
@@ -1608,7 +1884,9 @@ local function openQuestTasksRaw()
 	if not (st and G.Quests and st.Quests) then return out end
 	for _, a in ipairs(st.Quests.Active or {}) do
 		local def = G.Quests:Get(a.Name)
-		if def and not S.questSkipped(a.Name, def) and npcEnabled(def.NPC) and type(def.Tasks) == "table" then
+		-- only quests shown in the game's menu; the NPC does not have to be in this server to work
+		-- on its tasks (only handing in needs it), so just the user's NPC skip-list applies here
+		if def and S.questVisible(a.Name, def) and not Config.QuestNPCsOff[def.NPC] and type(def.Tasks) == "table" then
 			local prog = questProgress(a.Name, st)
 			for i, t in ipairs(def.Tasks) do
 				if prog[i] and (prog[i][1] or 0) < 1 then table.insert(out, t) end
@@ -1622,6 +1900,180 @@ local questTaskCache, questTaskTime = {}, 0
 local function openQuestTasks()
 	if os.clock() - questTaskTime > 3 then questTaskCache, questTaskTime = openQuestTasksRaw(), os.clock() end
 	return questTaskCache
+end
+
+-- Quest "Use Items" tasks for bee food (Treat, Sunflower Seed, berries... = EggTypes entries with a
+-- TreatValue) are done by feeding the bee with the lowest level, with the game's own hive call
+-- Events.ClientCall("ConstructHiveCellFromEgg", x, y, item, amount, false, nil).
+-- Verified live: 10 Treats in one call took "Feed 10 Treats to your Bees." from 0 to 100%.
+-- Star Treat is never fed automatically (it makes the bee it lands on gifted, a pick for the player).
+S.FEED_SKIP = { StarTreat = true }
+S.feedBackoff = {} -- [item] = os.clock() until which that food is not tried again
+function S.questFeed()
+	local st = stats()
+	if not (st and st.Quests and st.Eggs and type(st.Honeycomb) == "table" and G.Quests and G.EggTypes and G.Events) then return false end
+	local okT, types = pcall(G.EggTypes.GetTypes)
+	if not okT or type(types) ~= "table" then return false end
+	for _, a in ipairs(st.Quests.Active or {}) do
+		local def = G.Quests:Get(a.Name)
+		if def and S.questVisible(a.Name, def) and not Config.QuestNPCsOff[def.NPC] and type(def.Tasks) == "table" then
+			local prog = questProgress(a.Name, st)
+			for i, t in ipairs(def.Tasks) do
+				local item = t.Item
+				local food = item and types[item]
+				if t.Type == "Use Items" and type(food) == "table" and food.TreatValue and not S.FEED_SKIP[item]
+					and prog[i] and (prog[i][1] or 0) < 1 and (S.feedBackoff[item] or 0) < os.clock() then
+					-- how many are still needed (Amount x what is left of the bar), capped by what we own
+					local total = type(t.Amount) == "number" and t.Amount or 1
+					local need = math.max(1, math.ceil(total * (1 - (prog[i][1] or 0)) - 1e-6))
+					local n = math.min(need, st.Eggs[item] or 0)
+					if n < 1 then
+						S.feedBackoff[item] = os.clock() + 120 -- none owned: look again in 2 min
+						continue
+					end
+					-- the bee with the lowest level gets it (bond / levels help it most)
+					local bx, by, blvl
+					for xk, col in pairs(st.Honeycomb) do
+						if type(col) == "table" then
+							for yk, c in pairs(col) do
+								local x, y = tonumber(tostring(xk):match("^x(%d+)$")), tonumber(tostring(yk):match("^y(%d+)$"))
+								if type(c) == "table" and c.Type and x and y and (not blvl or (c.Lvl or 1) < blvl) then
+									bx, by, blvl = x, y, c.Lvl or 1
+								end
+							end
+						end
+					end
+					if not bx then return false end -- no bee in the hive yet
+					local ok, cnt, done, hc, disc, uses = pcall(G.Events.ClientCall, "ConstructHiveCellFromEgg", bx, by, item, n, false, nil)
+					if not ok or not done then
+						S.feedBackoff[item] = os.clock() + 300
+						log("warn", "Quest: the game refused feeding " .. item .. " (" .. tostring(ok and "not accepted" or cnt) .. "), retried in 5 min")
+						return false
+					end
+					-- same stat-cache updates the game's own hive editor does after this call
+					pcall(function()
+						G.CSC:Set({ "Eggs", item }, cnt)
+						if disc then G.CSC:Set("DiscoveredBees", disc) end
+						if hc then G.CSC:Set("Honeycomb", hc) end
+						if uses then G.CSC:Set({ "Totals", "EggUses" }, uses) end
+					end)
+					S.itemLast[item] = os.clock() -- the quest list shows this task as "Doing now"
+					questTaskTime = 0 -- task list is rebuilt on the next look
+					log("ok", string.format("Quest: fed %d %s to the bee in slot %d,%d (%s)", n, food.DisplayName or item, bx, by, def.DisplayName or a.Name))
+					return true -- one feed per call; progress is read fresh next time
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- The other "Use Items" quest tasks (on request: "use 1 Royal Jelly", "use 1 Magic Bean",
+-- "use 10 Field Dice"...): done when the item is owned, as many as the task still needs.
+-- Item kinds read from EggTypes on this build:
+--  * jelly (Transform = true, e.g. RoyalJelly): put on the weakest bee = lowest rarity, then lowest
+--    level; gifted, Legendary, Mythic and Event bees are never touched (a jelly replaces the bee).
+--    Same hive call as Auto Jelly; one jelly per pass, the weakest bee is picked again each time.
+--  * usable items (Usable = true and a PlayerActives entry: Field Dice, Magic Bean, Stinger,
+--    extracts, Cloud Vial...): the game's own PlayerActivesCommand { Name = DisplayName }, UseCooldown
+--    apart, at most QUEST_USE_MAX per pass. Magic Bean plants a sprout where you stand, so it is only
+--    used while standing on a field (the farm loop calls this with inField = true every 10 s).
+--  * food (TreatValue) is fed by S.questFeed above.
+-- Never used for a quest: Star Jelly / Star Treat (they decide which bee is gifted). Wax goes on
+-- Beequips, not handled.
+S.QUEST_ITEM_SKIP = { StarJelly = true, StarTreat = true }
+S.IN_FIELD_ITEMS = { MagicBean = true }
+S.QUEST_USE_MAX = 25
+S.qItemBackoff = {} -- [item] = os.clock() until which it is not tried again
+S.JELLY_RANK = { Common = 1, Rare = 2, Epic = 3 } -- bees a quest jelly may land on (higher = never)
+-- does the game have a PlayerActives entry for this item (= it can be used from the inventory)?
+function S.hasActive(display)
+	local ok, act = pcall(G.Actives.Get, display)
+	return ok and act ~= nil
+end
+function S.questUseItems(inField)
+	local st = stats()
+	if not (st and st.Quests and st.Eggs and G.Quests and G.EggTypes) then return false end
+	local okT, types = pcall(G.EggTypes.GetTypes)
+	if not okT or type(types) ~= "table" then return false end
+	for _, a in ipairs(st.Quests.Active or {}) do
+		local def = G.Quests:Get(a.Name)
+		if def and S.questVisible(a.Name, def) and not Config.QuestNPCsOff[def.NPC] and type(def.Tasks) == "table" then
+			local prog = questProgress(a.Name, st)
+			for i, t in ipairs(def.Tasks) do
+				local item = t.Item
+				local d = item and types[item]
+				local p = prog[i]
+				if t.Type == "Use Items" and type(d) == "table" and not d.TreatValue and not S.QUEST_ITEM_SKIP[item]
+					and type(p) == "table" and (p[1] or 0) < 1 and (S.qItemBackoff[item] or 0) < os.clock() then
+					local need = (type(p[2]) == "number" and type(p[3]) == "number") and math.ceil(p[3] - p[2]) or 1
+					local have = st.Eggs[item] or 0
+					local n = math.min(math.max(need, 1), have)
+					local label = d.DisplayName or item
+					local qname = def.DisplayName or a.Name
+					if n < 1 then
+						S.qItemBackoff[item] = os.clock() + 120 -- none owned: look again in 2 min
+					elseif d.Transform then
+						-- jelly: the weakest bee that may be rerolled
+						local okB, bees = pcall(function() return G.BeeTypes.GetTypes() end)
+						local bx, by, bRank, bLvl
+						for xk, col in pairs(type(st.Honeycomb) == "table" and st.Honeycomb or {}) do
+							for yk, c in pairs(type(col) == "table" and col or {}) do
+								local x, y = tonumber(tostring(xk):match("^x(%d+)$")), tonumber(tostring(yk):match("^y(%d+)$"))
+								local bt = okB and type(c) == "table" and c.Type and bees[c.Type]
+								local rank = bt and S.JELLY_RANK[bt.Rarity]
+								if x and y and rank and not S.beeGifted(c) then
+									local lvl = c.Lvl or 1
+									if not bRank or rank < bRank or (rank == bRank and lvl < bLvl) then bx, by, bRank, bLvl = x, y, rank, lvl end
+								end
+							end
+						end
+						if not bx then
+							S.qItemBackoff[item] = os.clock() + 600
+							log("info", "Quest: no bee to put " .. label .. " on (only gifted / Legendary+ bees), retried in 10 min")
+						else
+							local before = st.Honeycomb["x" .. bx]["y" .. by].Type
+							if S.placeInCell(bx, by, item) then
+								local st2 = stats()
+								local now = st2 and st2.Honeycomb and st2.Honeycomb["x" .. bx] and st2.Honeycomb["x" .. bx]["y" .. by]
+								S.itemLast[item] = os.clock()
+								log("ok", string.format("Quest: used %s on slot %d,%d (%s -> %s) for %s", label, bx, by, tostring(before), tostring(now and now.Type or "?"), qname))
+								return true
+							end
+							S.qItemBackoff[item] = os.clock() + 300
+							log("warn", "Quest: the game refused " .. label .. " on slot " .. bx .. "," .. by .. ", retried in 5 min")
+						end
+					elseif d.Usable and G.Actives and S.hasActive(label) then
+						if S.IN_FIELD_ITEMS[item] and not inField then
+							-- planted where you stand: waits for the farm loop (on a field)
+						else
+							local gap = math.max(0.3, tonumber(d.UseCooldown) or 1) + 0.2
+							local used = 0
+							for _ = 1, math.min(n, S.QUEST_USE_MAX) do
+								if not S.running then break end
+								fire("PlayerActivesCommand", { Name = label })
+								used += 1
+								S.itemLast[item] = os.clock()
+								if used < n then task.wait(gap) end
+							end
+							-- progress read back: nothing moved = the game did not count it (wrong place...)
+							task.wait(0.5)
+							local p2 = questProgress(a.Name, stats())[i]
+							local moved = type(p2) == "table" and (p2[2] or 0) > (p[2] or 0)
+							log(moved and "ok" or "warn", string.format("Quest: used %d %s for %s (%s/%s)%s", used, label, qname,
+								tostring(p2 and p2[2] or "?"), tostring(p2 and p2[3] or "?"), moved and "" or ", progress did not move"))
+							if not moved then S.qItemBackoff[item] = os.clock() + 300 end
+							return true
+						end
+					else
+						-- wax, drives without an active... nothing the script can use: skip for 30 min
+						S.qItemBackoff[item] = os.clock() + 1800
+					end
+				end
+			end
+		end
+	end
+	return false
 end
 
 -- ============================================================
@@ -1675,21 +2127,109 @@ local function bestColorField(color)
 	return best
 end
 
--- Field required by an open quest task, if any
-local function questField()
-	for _, t in ipairs(openQuestTasks()) do
-		if t.Type == "Collect Pollen" or t.Type == "Collect Goo" then
-			if t.Zone and getField(t.Zone) and fieldAllowed(t.Zone) then return t.Zone end
-			if t.Color then local f = bestColorField(t.Color) if f then return f end end
+-- Quest field planner (on request: look at every quest, do the easy ones first, never stay stuck
+-- on one). Every unfinished "Collect Pollen" task of the quests shown in the game's menu is
+-- scored by its time to finish = pollen still needed / pollen per second there:
+--  * still needed: Quests:Progress gives { fraction, collected, needed } per task (verified live,
+--    also for quests whose Amount is a function, e.g. Brown Bear 4,500), so left = needed - collected
+--  * per second: the rate measured on that field while farming (S.fieldStats); a field not measured
+--    yet uses the average of the measured ones; colour tasks count only that colour's share of
+--    the field (FlowerZones Red / White / Blue fractions)
+--  * only fields in zones you have opened (walk planner from the hive pad, cached per gate state)
+-- The field of the fastest task is farmed. A long task (over QF_SLICE seconds left) gets QF_SLICE
+-- seconds on its field, then that field rests QF_SLICE seconds so other quests get a turn.
+S.QF_SLICE = 600
+S.qfRest = {}     -- [field] = os.clock() until which a long-task field waits its turn
+S.questPlan = {}  -- for the quest panel: { quest, desc, field, left, eta } easiest first
+function S.fieldOpen(name)
+	local z = getField(name)
+	if not z then return false end
+	return S.reachableFromHive("field:" .. name, z.Position, "Field " .. name)
+end
+function S.questFieldPick()
+	local st = stats()
+	if not (st and st.Quests and G.Quests) then S.questPlan = {} return nil end
+	-- average measured pollen / s (for fields not farmed yet)
+	local sum, n = 0, 0
+	for name in pairs(S.fieldStats) do
+		local r = fieldRate(name)
+		if r > 0 then sum += r n += 1 end
+	end
+	local avg = n > 0 and sum / n or nil
+	local plan = {}
+	for _, a in ipairs(st.Quests.Active or {}) do
+		local def = G.Quests:Get(a.Name)
+		if def and S.questVisible(a.Name, def) and not Config.QuestNPCsOff[def.NPC] and type(def.Tasks) == "table" then
+			local prog = questProgress(a.Name, st)
+			for i, t in ipairs(def.Tasks) do
+				local p = prog[i]
+				-- Goo (Gummy Bee / Gumdrops only) and tagged pollen (Rake...) can't be farmed, left out
+				if type(t) == "table" and t.Type == "Collect Pollen" and not t.Tag and type(p) == "table" and (p[1] or 0) < 1 then
+					local field, share
+					if t.Zone then
+						if isFarmField(t.Zone) and fieldAllowed(t.Zone) and S.fieldOpen(t.Zone) then field, share = t.Zone, 1 end
+					elseif t.Color then
+						-- open field with the most of that colour (weighted by its measured rate)
+						local bestScore
+						for _, z in ipairs(workspace.FlowerZones:GetChildren()) do
+							local frac = val(z, t.Color) or 0
+							if frac > 0 and isFarmField(z.Name) and fieldAllowed(z.Name) and S.fieldOpen(z.Name) then
+								local score = frac * math.max(fieldRate(z.Name), avg or 1)
+								if not bestScore or score > bestScore then field, share, bestScore = z.Name, frac, score end
+							end
+						end
+					end
+					-- no zone / colour: any field counts, so it never decides the field
+					if field then
+						local left = (type(p[2]) == "number" and type(p[3]) == "number") and math.max(0, p[3] - p[2]) or nil
+						local rate = fieldRate(field)
+						if rate <= 0 then rate = avg end
+						local eta = (left and rate and rate > 0) and left / (rate * share) or nil
+						table.insert(plan, { quest = def.DisplayName or a.Name, field = field, left = left, eta = eta,
+							desc = type(t.Description) == "string" and t.Description or ((t.Zone or t.Color or "") .. " pollen") })
+					end
+				end
+			end
 		end
 	end
-	return nil
+	-- easiest first: known time ascending; unknown time (nothing measured yet) after, least left first
+	table.sort(plan, function(x, y)
+		if x.eta and y.eta then return x.eta < y.eta end
+		if x.eta or y.eta then return x.eta ~= nil end
+		return (x.left or math.huge) < (y.left or math.huge)
+	end)
+	S.questPlan = plan
+	if #plan == 0 then return nil end
+	local function firstAwake()
+		for _, e in ipairs(plan) do if (S.qfRest[e.field] or 0) <= os.clock() then return e end end
+		return nil
+	end
+	local pick = firstAwake() or plan[1]
+	if S.qfField ~= pick.field then S.qfField, S.qfSince = pick.field, os.clock() end
+	-- a long task had its slice: rest that field, give the next quest a turn
+	if pick.eta and pick.eta > S.QF_SLICE and os.clock() - (S.qfSince or os.clock()) > S.QF_SLICE then
+		S.qfRest[pick.field] = os.clock() + S.QF_SLICE
+		log("info", "Quest: " .. pick.field .. " had its turn (~" .. fmtTime(pick.eta) .. " left), other quests now")
+		pick = firstAwake() or pick
+		S.qfField, S.qfSince = pick.field, os.clock()
+	end
+	S.qfPick = pick
+	return pick.field
+end
+local function questField()
+	return S.questFieldPick()
 end
 
--- Field priority: sprout > (lock) > quest > smart > selected
+-- Field priority: quest > sprout > combo > (lock) > selected > smart
 -- A sprout is short-lived, so it wins even over "Lock to selected field"; once it is gone the
 -- lock sends you straight back to your field.
 local function chooseField()
+	-- quests first (on request: with Auto Quest and Auto Farm both on, quests always win, even over
+	-- sprouts, the Glitter + Dice combo and "Lock to selected field")
+	if Config.AutoQuest and Config.QuestGuidedFarm then
+		local q = questField()
+		if q then return q, "quest" end
+	end
 	if Config.CollectSprouts then
 		local sprouts = workspace:FindFirstChild("Sprouts")
 		for _, s in ipairs(sprouts and sprouts:GetChildren() or {}) do
@@ -1717,10 +2257,6 @@ local function chooseField()
 		return Config.ComboField, "combo"
 	end
 	if Config.FieldLock and getField(Config.FarmField) then return Config.FarmField, "selected" end
-	if Config.AutoQuest and Config.QuestGuidedFarm then
-		local q = questField()
-		if q then return q, "quest" end
-	end
 	if fieldAllowed(Config.FarmField) or (S.fieldBackoff[Config.FarmField] or 0) <= os.clock() then return Config.FarmField, "manual" end
 	return smartField() or Config.FarmField, "fallback"
 end
@@ -2103,7 +2639,35 @@ local function scanShops()
 		end
 	end
 	for _, list in pairs(Shop.offers) do table.sort(list, function(a, b) return a.amount > b.amount end) end -- biggest pack first
+	-- Hive slots as route items "Hive Slot 26" ... "Hive Slot 50". Read from the game:
+	-- Mountaintop shop sells { Category = "HiveSlot", Type = "Hive Slot" }; ItemPackages.HiveSlot
+	-- buys Amount more slots (max 50 in total), owned = UnlockedCells >= the slot number, and the
+	-- price grows with Totals.Purchases.HiveSlots (first bought slot 3,000,000 honey).
+	for slot = 2, 50 do
+		local name = "Hive Slot " .. slot
+		Shop.targets[name] = { Category = "HiveSlot", Type = "Hive Slot", shop = "Mountaintop", slot = slot }
+		table.insert(Shop.targetList, name)
+	end
 	table.sort(Shop.targetList)
+end
+-- Picker groups (Items & Craft -> Craft route -> Choose items). Accessories carry their slot in
+-- the game's Accessories module (Accessories.Get(name).Slot: Hat, Container, Boots, Belt,
+-- Right Shoulder, Left Shoulder...); collectors are the tools; hive slots have their own group.
+Shop.Acc = req(RS:FindFirstChild("Accessories"))
+Shop.GROUPS = {
+	{ key = "HiveSlot", name = "Hive slots" }, { key = "Container", name = "Backpacks" }, { key = "Collector", name = "Tools" },
+	{ key = "Hat", name = "Masks & hats" }, { key = "Shoulder", name = "Guards" }, { key = "Belt", name = "Belts" },
+	{ key = "Boots", name = "Boots" }, { key = "Other", name = "Other" },
+}
+function Shop.groupOf(name)
+	local t = Shop.targets[name]
+	if not t then return "Other" end
+	if t.Category == "HiveSlot" or t.Category == "Collector" then return t.Category end
+	local ok, d = pcall(function() return Shop.Acc.Get(t.Type) end)
+	local slot = ok and type(d) == "table" and d.Slot or nil
+	if type(slot) == "string" and slot:find("Shoulder") then return "Shoulder" end
+	for _, g in ipairs(Shop.GROUPS) do if g.key == slot then return slot end end
+	return "Other"
 end
 pcall(scanShops)
 
@@ -2123,9 +2687,24 @@ function sortTargets()
 	for _, name in ipairs(Shop.targetList) do
 		local t = Shop.targets[name]
 		local h = 0
-		for _, c in ipairs(packCost({ Category = t.Category, Type = t.Type }, st) or {}) do
+		local pack = { Category = t.Category, Type = t.Type }
+		local before = 0 -- hive slots: honey of the slots bought before this one (subtracted below)
+		if t.slot then
+			-- price of THIS slot alone (0 when already unlocked): the game only prices "the next
+			-- k slots" (cost of k) so this slot = cost of k minus cost of k - 1
+			local need = t.slot - (st.UnlockedCells or 0)
+			pack.Amount = math.max(1, need)
+			if need <= 0 then pack = nil end
+			if need > 1 then
+				for _, c in ipairs(packCost({ Category = "HiveSlot", Type = "Hive Slot", Amount = need - 1 }, st) or {}) do
+					if c.Category == "Honey" then before += c.Amount or 0 end
+				end
+			end
+		end
+		for _, c in ipairs(pack and packCost(pack, st) or {}) do
 			if c.Category == "Honey" then h += c.Amount or 0 end
 		end
+		h -= before
 		Shop.price[name] = h
 	end
 	table.sort(Shop.targetList, function(a, b)
@@ -2181,6 +2760,21 @@ local function planCraft(targetName, st)
 	local t = Shop.targets[targetName]
 	if not t then P.error = "Not sold in any shop" return P end
 	if not G.IP then P.error = "ItemPackages module unavailable" return P end
+	if t.slot then
+		-- hive slot: buy one slot at a time (Amount = 1) until UnlockedCells reaches the number;
+		-- nothing to blend, nothing to equip
+		P.pack, P.shop = { Category = "HiveSlot", Type = "Hive Slot", Amount = 1 }, t.shop
+		P.owned = (st.UnlockedCells or 0) >= t.slot
+		if P.owned then P.equipped = true return P end
+		if (st.UnlockedCells or 0) >= 50 then P.locked = true return P end
+		local cost = packCost(P.pack, st)
+		if not cost then P.error = "No price for this item" return P end
+		for _, c in ipairs(cost) do
+			if c.Category == "Honey" then P.honeyNeed += c.Amount or 0 P.itemHoney = c.Amount or 0 end
+		end
+		P.ready = true
+		return P
+	end
 	local pack = { Category = t.Category, Type = t.Type }
 	P.pack, P.shop = pack, t.shop
 	-- already owned / equipped?
@@ -2351,6 +2945,10 @@ S.craftOwnedMap = {}
 local function craftOwned(name, st)
 	local t = Shop.targets[name]
 	if not (t and G.IP and st) then return false end
+	if t.slot then -- hive slot: owned once that many cells are unlocked
+		S.craftOwnedMap[name] = (st.UnlockedCells or 0) >= t.slot
+		return S.craftOwnedMap[name]
+	end
 	local ok, has = pcall(G.IP.PlayerHas, { Category = t.Category, Type = t.Type }, st)
 	S.craftOwnedMap[name] = ok and has == true
 	return S.craftOwnedMap[name]
@@ -2372,6 +2970,113 @@ function craftBusy()
 	return Config.CraftTarget ~= ""
 end
 
+-- Hive slot k (1-based) -> its cell. Read from workspace.Honeycombs.HiveN.Cells: the game numbers
+-- cells CellID = k - 1 row by row, 5 per row (CellID 0 = (1,1), 4 = (5,1), 25 = (1,6)), and the
+-- unlocked ones are CellID 0 .. UnlockedCells - 1, so buying one slot unlocks slot UnlockedCells + 1.
+function S.slotCell(k)
+	return (k - 1) % 5 + 1, math.floor((k - 1) / 5) + 1
+end
+-- Put one egg / jelly into a hive cell with the game's own call (same as Auto Jelly), then the
+-- same stat-cache updates the game's hive editor does. Returns true when the game accepted it.
+function S.placeInCell(x, y, item)
+	local ok, cnt, done, hc, disc, uses = pcall(G.Events.ClientCall, "ConstructHiveCellFromEgg", x, y, item, 1, false, nil)
+	if not (ok and done) then return false end
+	pcall(function()
+		G.CSC:Set({ "Eggs", item }, cnt)
+		if disc then G.CSC:Set("DiscoveredBees", disc) end
+		if hc then G.CSC:Set("Honeycomb", hc) end
+		if uses then G.CSC:Set({ "Totals", "EggUses" }, uses) end
+	end)
+	return true
+end
+-- Fill hive slots Auto craft just bought (on request): first an egg, in this order of preference
+-- (the first one that works is used, the rest are skipped): a Basic Egg we own -> a Silver Egg we
+-- own -> buy a Basic Egg (Egg shop: { Category = "Eggs", Type = "Basic" }, honey price from the
+-- game's GetCost). Then 1 Royal Jelly on that bee. Inventory keys on this build: "Basic", "Silver",
+-- "RoyalJelly". Returns true while it is busy / waiting, so the route waits for it.
+S.FILL_EGGS = { "Basic", "Silver" }
+function S.fillBoughtSlots()
+	local pend = Config.HiveFillPending
+	if type(pend) ~= "table" or next(pend) == nil then return false end
+	local st = stats()
+	if not (st and st.Eggs and type(st.Honeycomb) == "table" and G.Events and G.CSC) then return false end
+	for key, stage in pairs(pend) do
+		local k = tonumber(key)
+		if not k or k < 1 or k > 50 or k > (st.UnlockedCells or 0) then
+			pend[key] = nil -- not a real unlocked slot: forget it
+			saveConfig()
+			return true
+		end
+		local x, y = S.slotCell(k)
+		local col = st.Honeycomb["x" .. x]
+		local cell = col and col["y" .. y]
+		local hasBee = type(cell) == "table" and cell.Type ~= nil
+		if stage == "egg" then
+			if hasBee then -- a bee is already there (placed by hand): go on to the jelly
+				pend[key] = "rj"
+				saveConfig()
+				return true
+			end
+			local item
+			for _, e in ipairs(S.FILL_EGGS) do
+				if (st.Eggs[e] or 0) >= 1 then item = e break end
+			end
+			if not item then
+				-- none owned: buy one Basic Egg with honey
+				local pack = { Category = "Eggs", Type = "Basic", Amount = 1 }
+				local price
+				for _, c in ipairs(packCost(pack, st) or {}) do
+					if c.Category == "Honey" then price = c.Amount end
+				end
+				if not price then S.craftStatus = "Slot " .. k .. ": no price for a Basic Egg" return true end
+				if honey() < price then
+					S.craftStatus = "Slot " .. k .. ": waiting for honey for a Basic Egg (" .. fmtNum(price) .. ")"
+					return true
+				end
+				if not craftPurchase(pack) then
+					S.craftStatus = "Slot " .. k .. ": Basic Egg purchase refused"
+					log("warn", "Hive slot " .. k .. ": the shop refused a Basic Egg")
+					return true
+				end
+				log("ok", "Hive slot " .. k .. ": bought a Basic Egg (" .. fmtNum(price) .. " honey)")
+				task.wait(1)
+				return true -- placed on the next pass, from the fresh inventory
+			end
+			if S.placeInCell(x, y, item) then
+				log("ok", string.format("Hive slot %d (%d,%d): placed a %s Egg", k, x, y, item))
+				pend[key] = "rj"
+				saveConfig()
+				S.craftStatus = "Slot " .. k .. ": egg placed"
+			else
+				S.craftStatus = "Slot " .. k .. ": the game refused the egg"
+				log("warn", "Hive slot " .. k .. ": the game refused the " .. item .. " Egg")
+			end
+			task.wait(0.5)
+			return true
+		elseif stage == "rj" then
+			if not hasBee then pend[key] = "egg" saveConfig() return true end -- bee gone: egg again
+			if (st.Eggs.RoyalJelly or 0) < 1 then
+				log("warn", "Hive slot " .. k .. ": no Royal Jelly left, skipped the jelly")
+			elseif S.placeInCell(x, y, "RoyalJelly") then
+				local st2 = stats() -- fresh stats: which bee the jelly gave
+				local nc = st2 and st2.Honeycomb and st2.Honeycomb["x" .. x] and st2.Honeycomb["x" .. x]["y" .. y]
+				log("ok", string.format("Hive slot %d: Royal Jelly used -> %s", k, tostring(nc and nc.Type or "?")))
+			else
+				log("warn", "Hive slot " .. k .. ": the game refused the Royal Jelly")
+			end
+			pend[key] = nil -- one jelly only, done either way
+			saveConfig()
+			S.craftStatus = "Slot " .. k .. ": filled"
+			task.wait(0.5)
+			return true
+		else
+			pend[key] = nil
+			saveConfig()
+		end
+	end
+	return false
+end
+
 -- One executor pass: claim Blender -> pick the current item -> buy/blend the first doable step -> buy the item
 local function craftTick()
 	if not G.IP then S.craftPlan = nil return end
@@ -2380,6 +3085,8 @@ local function craftTick()
 	-- 1. a finished Blender order is collected first (whoever placed it)
 	local bp = blenderProgress(st)
 	if bp and bp.done then blenderClaim(bp) S.craftStatus = "Collected " .. bp.recipe task.wait(1.5) return end
+	-- 1b. a hive slot just bought gets its egg + Royal Jelly before anything else
+	if S.fillBoughtSlots() then return end
 	-- 2. which item: route moves on by itself once the current item is owned
 	local name = craftCurrent(st)
 	if name ~= S.craftActive then
@@ -2426,9 +3133,14 @@ local function craftTick()
 	if #P.steps == 0 then
 		if #P.missingOrder > 0 then S.craftStatus = "Waiting for missing items" return end
 		if honey() < P.honeyNeed then S.craftStatus = "Waiting for honey" return end
+		local newSlot = (st.UnlockedCells or 0) + 1 -- a hive slot purchase unlocks exactly this one
 		local res = craftPurchase(P.pack)
 		log(res and "ok" or "warn", "Auto craft: buy " .. name .. (res and "" or " refused"))
-		if res then task.wait(1) craftEquip(P.pack) end
+		if res and P.pack.Category == "HiveSlot" and Config.CraftFillSlot then
+			Config.HiveFillPending[tostring(newSlot)] = "egg" -- filled by S.fillBoughtSlots next pass
+			saveConfig()
+		end
+		if res and P.pack.Category ~= "HiveSlot" then task.wait(1) craftEquip(P.pack) end -- hive slots have nothing to equip
 		S.craftStatus = res and ("Bought " .. name) or "Purchase refused"
 		return
 	end
@@ -2747,7 +3459,11 @@ local function nextReadySpawner()
 		local mt = val(sp, "MonsterType")
 		if mt and w[mt] and (S.spawnerBackoff[sp.Name] or 0) < os.clock() then
 			local r = spawnerReadyIn(sp)
-			if r and r <= 0 then return sp end
+			if r and r <= 0 then
+				-- only monsters in zones you have opened (locked gate: look again in 5 min)
+				if S.spawnerReachable(sp) then return sp end
+				S.spawnerBackoff[sp.Name] = os.clock() + 300
+			end
 		end
 	end
 	return nil
@@ -2880,6 +3596,100 @@ function S.territoryStand(terr, near)
 	-- floor straight below the box centre height (the ray stays inside the box, under its ceiling)
 	local hit = workspace:Raycast(p, Vector3.new(0, -(terr.Size.Y / 2 + 4), 0), rp)
 	return hit and (hit.Position + Vector3.new(0, 3, 0)) or p
+end
+-- ---------- Field defence while farming ----------
+-- Field monsters (Ladybug, Rhino Beetle, Mantis, Spider, Scorpion, Werewolf...) spawn when you
+-- farm their field and chase you; standing still in the pattern you get hit until you die.
+-- While farming, any non-boss monster inside the field (15-stud margin) or within 45 studs of you
+-- is fought the same way the Mobs tab fights: keep moving just outside its reach (AttackRadius
+-- + 15, from MonsterTypes) so the bees kill it, then pick up the loot. Bosses are left to the
+-- Mobs & Boss tab (their fights need pads / long timeouts).
+function S.monsterData(name)
+	if not G.MonsterTypes then return nil end
+	local ok, d = pcall(G.MonsterTypes.Get, name)
+	return (ok and type(d) == "table") and d or nil
+end
+function S.fieldMobs(zone)
+	local out = {}
+	local r = hrp()
+	local folder = workspace:FindFirstChild("Monsters")
+	if not (r and folder and zone) then return out end
+	for _, m in ipairs(folder:GetChildren()) do
+		local root = m.PrimaryPart or m:FindFirstChild("Torso") or m:FindFirstChildWhichIsA("BasePart")
+		if root then
+			local md = S.monsterData(monsterBase(m))
+			if not (md and md.Boss) and (inField(zone, root.Position, 15) or (root.Position - r.Position).Magnitude < 45) then
+				table.insert(out, m)
+			end
+		end
+	end
+	return out
+end
+-- Fight the monsters on this field; returns true when there was something to fight
+function S.fightFieldMobs(zone, fieldName)
+	local list = S.fieldMobs(zone)
+	if #list == 0 then return false end
+	local names = {}
+	for _, m in ipairs(list) do names[monsterBase(m)] = true end
+	local label = {}
+	for n in pairs(names) do table.insert(label, n) end
+	label = table.concat(label, ", ")
+	setActivity("Fighting " .. label .. " in " .. fieldName)
+	log("info", "Monster in " .. fieldName .. " (" .. label .. "), fighting it")
+	local stand = fieldPoint(zone, 0, 0)
+	local t0, lastSeen = os.clock(), os.clock()
+	local cleared = false
+	while S.running and Config.AutoFarm and alive() and os.clock() - t0 < Config.MobTimeout * 2 do
+		list = S.fieldMobs(zone)
+		if #list == 0 then
+			if os.clock() - lastSeen > 1.5 then cleared = true break end -- gone for 1.5 s: dead
+		else
+			lastSeen = os.clock()
+		end
+		-- too hurt: go home to heal (same "Retreat below HP" setting as the Mobs tab)
+		local h = hum()
+		if h and h.MaxHealth > 0 and h.Health / h.MaxHealth * 100 < Config.MobRetreatHP then
+			log("warn", "Low HP fighting " .. label .. " in " .. fieldName .. ", retreating to the hive")
+			S.stopMoving()
+			local hive = myHive()
+			if hive and val(hive, "SpawnPos") then travelTo(val(hive, "SpawnPos").Position + Vector3.new(0, 3, 0)) end
+			return true
+		end
+		-- stay just outside the longest reach among them (bees attack while we move)
+		local reach = 0
+		for _, m in ipairs(list) do
+			local md = S.monsterData(monsterBase(m))
+			reach = math.max(reach, md and md.Stats and md.Stats.AttackRadius or 10)
+		end
+		if #list > 0 then dodge(stand, os.clock() - t0, list, math.max(KITE_DIST, reach + 15), zone, math.huge) end
+		task.wait(0.2)
+	end
+	S.stopMoving()
+	if cleared then
+		S.session.kills += 1
+		log("ok", "Defeated " .. label .. " in " .. fieldName)
+		collectTokens(zone, nil, 5) -- the loot drops where it died
+	else
+		log("warn", label .. " in " .. fieldName .. " not defeated in time, back to farming")
+	end
+	return true
+end
+-- Monster spawner in a zone you have opened? Checked at the spot we would fight from: the
+-- centre of its field, or inside its territory box (Tunnel Bear), else the spawner itself.
+-- Seen live (10-bee account): the Rose Field Scorpions are behind the closed 15 Bee Gate and the
+-- hunt still tried to walk there.
+function S.spawnerReachable(sp)
+	local terr = val(sp, "Territory")
+	local zone = terr and getField(terr.Name)
+	if not zone then
+		local zn = val(sp, "Zone")
+		zone = type(zn) == "string" and getField(zn) or nil
+	end
+	local spot
+	if zone then spot = fieldPoint(zone, 0, 0)
+	elseif terr and terr:IsA("BasePart") then spot = S.territoryStand(terr, sp.Position)
+	else spot = sp.Position end
+	return S.reachableFromHive("spawner:" .. sp.Name, spot, "Monster " .. tostring(val(sp, "MonsterType")) .. " (" .. sp.Name .. ")")
 end
 local function huntSpawner(sp)
 	local mt = val(sp, "MonsterType")
@@ -3083,6 +3893,16 @@ local function farmCycle()
 				break
 			end
 		end
+		-- a monster came at us: fight it first (standing in the pattern gets you killed)
+		if Config.FieldMobDefense and S.fightFieldMobs(zone, fieldName) then
+			setActivity("Farming " .. fieldName .. " [" .. reason .. "]")
+			continue
+		end
+		-- quest items (Magic Bean needs you on a field), checked every 10 s while farming
+		if Config.AutoQuest and os.clock() - (S.qItemLast or 0) > 10 then
+			S.qItemLast = os.clock()
+			pcall(S.questUseItems, S.onField(zone, 0))
+		end
 		if Config.CollectTokensInField then collectTokens(zone, nil, 4) end
 		if S.onField(zone, 0) then walkInField(nextPatternPoint(zone), 2.5) end -- off it: the check above handles it
 	end
@@ -3132,6 +3952,10 @@ local function brainStep()
 		blenderTick()
 	end
 	if Config.AutoFarm and S.goField then farmCycle() return end -- user just picked a field
+	-- quests: feed bee food a quest asks for (instant, no walking), then walk to the NPC
+	-- (open zones only) to hand in / take quests
+	if Config.AutoQuest then pcall(S.questFeed) pcall(S.questUseItems, false) end
+	if Config.AutoQuest and S.questVisit() then return end
 	if Config.AutoDispensers or Config.AutoQuest then
 		local toy = nextReadyToy()
 		if toy then S.swinging = false S.nowToy = toy.Name useToy(toy) S.nowToy = nil return end
@@ -3333,18 +4157,6 @@ maid:Give(task.spawn(function()
 			if not ok then S.itemsBusy = false log("err", "Items: " .. tostring(e)) end
 		end
 		task.wait(1)
-	end
-end))
-
--- Quest driver on its own thread: remote calls only, never moves the character,
--- so the farm loop keeps walking while quests are turned in / accepted.
-maid:Give(task.spawn(function()
-	while S.running do
-		if Config.AutoQuest then
-			local ok, e = pcall(questTick)
-			if not ok then log("err", "Quest: " .. tostring(e)) end
-		end
-		task.wait(8)
 	end
 end))
 
@@ -3675,7 +4487,7 @@ local VI = {
 	["tab:Webhook"] = "Webhook", ["tab:Accounts"] = "Tài khoản", ["tab:Performance"] = "Hiệu năng", ["tab:Settings"] = "Cài đặt", ["tab:Log"] = "Nhật ký",
 	-- Auto Farm
 	["Farming"] = "Farm", ["Auto Farm"] = "Tự động farm", ["Field"] = "Cánh đồng",
-	["Lock to selected field (quests won't move you; sprouts still do)"] = "Khoá cánh đồng đã chọn (nhiệm vụ không đổi chỗ; mầm cây vẫn đi)",
+	["Lock to selected field (quests and sprouts still move you)"] = "Khoá cánh đồng đã chọn (nhiệm vụ và mầm cây vẫn được ưu tiên)",
 	["Farming"] = "Farm", ["Tokens in the field"] = "Token trong cánh đồng", ["Convert & hive balloon"] = "Đổi mật & bóng bay ở tổ",
 	["Sprinkler & hive"] = "Vòi tưới & tổ", ["Discord"] = "Discord", ["Movement"] = "Di chuyển", ["Jump & Red Cannon"] = "Nhảy & Red Cannon",
 	["Frame rate"] = "Tốc độ khung hình", ["Disabled NPCs"] = "NPC bị bỏ qua", ["Blender"] = "Máy xay (Blender)",
@@ -3737,7 +4549,7 @@ local VI = {
 	["Auto craft & equip"] = "Tự chế tạo & trang bị", ["Auto craft & equip"] = "Tự chế tạo & trang bị",
 	["Pick an item. The script works out what you are missing, makes it in the Blender or buys it from the shops, then buys and equips the item."] =
 		"Chọn một món đồ. Script tự tính bạn còn thiếu gì, chế tạo bằng Blender hoặc mua ở shop, rồi mua và trang bị món đồ đó.",
-	["Item to get"] = "Món muốn lấy", ["Equip when owned"] = "Tự trang bị khi đã có", ["Wait until nothing is missing"] = "Chỉ chạy khi không còn thiếu gì",
+	["Item to get"] = "Món muốn lấy", ["Equip when owned"] = "Tự trang bị khi đã có", ["Fill a bought hive slot (egg + 1 Royal Jelly)"] = "Ô tổ vừa mua: đặt trứng + 1 Royal Jelly", ["Wait until nothing is missing"] = "Chỉ chạy khi không còn thiếu gì",
 	["Buy Tickets with honey (very expensive)"] = "Mua Ticket bằng honey (rất đắt)", ["Pick an item above."] = "Hãy chọn một món ở trên.",
 	["Calculating…"] = "Đang tính…", ["Not sold in any shop"] = "Không có shop nào bán", ["No price for this item"] = "Không đọc được giá món này",
 	["ItemPackages module unavailable"] = "Không đọc được module ItemPackages", ["Owned and equipped"] = "Đã có và đang trang bị",
@@ -3751,6 +4563,8 @@ local VI = {
 	["Press 📋 Choose items and tap the items in the order you want: the first tap becomes #1, the next #2, and so on. With 'Follow the route' and 'Auto craft & equip' on, the script makes #1, then #2... Items you already own are skipped. Use the up / down buttons to change the order, X to remove."] =
 		"Bấm 📋 Chọn món rồi chạm vào các món theo thứ tự bạn muốn: món chạm đầu tiên là số 1, tiếp theo là số 2, cứ thế. Bật 'Chạy theo lộ trình' và 'Tự chế tạo & trang bị' thì script làm số 1, xong tới số 2... Món đã có sẽ được bỏ qua. Dùng nút lên / xuống để đổi thứ tự, nút X để xoá.",
 	["📋 Choose items"] = "📋 Chọn món",
+	["Hive slots"] = "Ô tổ (Hive Slot)", ["Backpacks"] = "Balo", ["Tools"] = "Dụng cụ", ["Masks & hats"] = "Mặt nạ & mũ",
+	["Guards"] = "Giáp vai (Guard)", ["Belts"] = "Thắt lưng", ["Boots"] = "Giày", ["Other"] = "Khác",
 	["Tap an item to add it to the end of the route, tap it again to take it out. #1, #2... = its place in the route, ✅ = already owned (skipped)."] =
 		"Chạm vào món để thêm vào cuối lộ trình, chạm lại để bỏ ra. #1, #2... = vị trí trong lộ trình, ✅ = đã có (sẽ bỏ qua).",
 	["➕ Add selected item"] = "➕ Thêm món đang chọn", ["🗑 Clear route"] = "🗑 Xoá lộ trình",
@@ -3769,10 +4583,11 @@ local VI = {
 	["Report every (0 = off)"] = "Báo cáo mỗi (0 = tắt)", ["Send test"] = "Gửi thử",
 	["Share status with other accounts"] = "Chia sẻ trạng thái với tài khoản khác", ["Clear stale accounts (>10 min)"] = "Xoá tài khoản cũ (>10 phút)",
 	["No account files yet"] = "Chưa có tài khoản nào", ["ago"] = "trước", ["No active quests"] = "Không có nhiệm vụ",
-	["Full bag: use Micro-Converter"] = "Đầy balo: dùng Micro-Converter", ["Full bag: use Instant Converters (1 Ticket)"] = "Đầy balo: dùng máy Instant Converter (1 Ticket)",
+	["Full bag: use Micro-Converter"] = "Đầy balo: dùng Micro-Converter",
+	["Fight monsters that attack you while farming"] = "Đánh quái tấn công mình khi đang farm", ["Full bag: use Instant Converters (1 Ticket)"] = "Đầy balo: dùng máy Instant Converter (1 Ticket)",
 	["When the bag is full: a Micro-Converter is used first (right where you stand), then the nearest ready Instant Converter (A, B or C: 1 Ticket each, 15 min cooldown). If neither is ticked or available, you go home to the hive as usual."] =
 		"Khi đầy balo: dùng Micro-Converter trước (ngay tại chỗ), sau đó tới máy Instant Converter gần nhất đã hồi (A, B hoặc C: mỗi lần 1 Ticket, hồi 15 phút). Nếu không tích hoặc không có sẵn thì về tổ đổi như bình thường.",
-	["Accepted quests"] = "Nhiệm vụ đã nhận", ["Accepted"] = "Đã nhận", ["Doing now"] = "Đang làm", ["Done, hand in"] = "Xong, chờ nộp",
+	["Accepted quests"] = "Nhiệm vụ đã nhận", ["Pollen tasks, easiest first"] = "Nhiệm vụ phấn hoa, dễ trước", ["waiting its turn"] = "chờ lượt", ["Accepted"] = "Đã nhận", ["Doing now"] = "Đang làm", ["Done, hand in"] = "Xong, chờ nộp",
 	["FPS cap (0 = 60 default)"] = "Giới hạn FPS (0 = mặc định 60)", ["Disable 3D rendering"] = "Tắt hiển thị 3D",
 	["Disable particles/trails"] = "Tắt hiệu ứng hạt", ["Low quality + no shadows"] = "Đồ hoạ thấp + tắt bóng",
 	["Anti Lag"] = "Chống lag", ["Hide Tokens"] = "Ẩn token", ["Hide Particles"] = "Ẩn hiệu ứng hạt", ["Hide Bees"] = "Ẩn ong",
@@ -3944,7 +4759,7 @@ end
 local top = new("Frame", { Parent = main, Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.82, BorderSizePixel = 0 },
 	{ new("UIGradient", { Color = accentSeq() }) })
 new("TextLabel", { Parent = top, BackgroundTransparency = 1, Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0, 300, 1, 0),
-	Text = "🐝  BSS Ultimate", Font = FONT_B, TextSize = 16, TextColor3 = Color3.new(1, 1, 1), TextXAlignment = Enum.TextXAlignment.Left },
+	Text = "NECTRON", Font = FONT_B, TextSize = 16, TextColor3 = Color3.new(1, 1, 1), TextXAlignment = Enum.TextXAlignment.Left },
 	{ new("UIGradient", { Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, Color3.fromRGB(150, 210, 255)), ColorSequenceKeypoint.new(1, Theme.Accent) }) }) })
 new("TextLabel", { Parent = top, BackgroundTransparency = 1, Position = UDim2.fromOffset(150, 0), Size = UDim2.new(0, 200, 1, 0),
 	Text = "v" .. VERSION .. " • " .. lp.Name, Font = FONT, TextSize = 12, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left })
@@ -4298,8 +5113,8 @@ function Tab:Label(text)
 end
 
 -- ---------- Tabs ----------
+local tQuest  = newTab("Auto Quest") -- on top of Auto Farm (on request): quests come first
 local tFarm   = newTab("Auto Farm")
-local tQuest  = newTab("Auto Quest")
 local tCollect= newTab("Auto Collect")
 local tMob    = newTab("Mobs & Boss")
 local tItem   = newTab("Items & Craft")
@@ -4314,9 +5129,10 @@ local tLog    = newTab("Log")
 UI.grp = tFarm:Group("Farming", true)
 UI.grp:Toggle("Auto Farm", "AutoFarm")
 UI.grp:Dropdown("Field", "FarmField", fieldNames)
-UI.grp:Toggle("Lock to selected field (quests won't move you; sprouts still do)", "FieldLock")
+UI.grp:Toggle("Lock to selected field (quests and sprouts still move you)", "FieldLock")
 UI.grp:Dropdown("Pattern", "FarmPattern", { "Zigzag", "Circle", "Random" })
 UI.grp:Toggle("Auto Dig", "SwingTool")
+UI.grp:Toggle("Fight monsters that attack you while farming", "FieldMobDefense")
 UI.grp:Toggle("Auto Sprinkler", "PlaceSprinkler")
 UI.grp:Note("Places your equipped sprinkler set when you start farming a field, as many as that set has (Basic 1, Silver 2, Golden 3, Diamond 4, Supreme Saturator 1).")
 UI.grp = tFarm:Group("Tokens in the field", true)
@@ -4530,7 +5346,10 @@ gCraft:Dropdown("Item to get", "CraftTarget", function()
 	pcall(sortTargets)
 	local opts = {}
 	for _, name in ipairs(Shop.targetList) do
-		table.insert(opts, { name, name .. "  ·  🍯 " .. fmtNum(Shop.price[name] or 0) })
+		-- hive slots already unlocked are left out (nothing to get)
+		if not (Shop.targets[name].slot and S.craftOwnedMap[name]) then
+			table.insert(opts, { name, name .. "  ·  " .. fmtNum(Shop.price[name] or 0) })
+		end
 	end
 	return opts
 end, 235)
@@ -4538,6 +5357,7 @@ gCraft:Toggle("Auto craft & equip", "AutoCraft")
 gCraft:Toggle("Equip when owned", "CraftEquip")
 gCraft:Toggle("Wait until nothing is missing", "CraftWaitAll")
 gCraft:Toggle("Buy missing ingredients from shops", "CraftShopBuy")
+gCraft:Toggle("Fill a bought hive slot (egg + 1 Royal Jelly)", "CraftFillSlot")
 gCraft:Toggle("Buy Tickets with honey (very expensive)", "CraftBuyTickets")
 local setCraftInfo = gCraft:Label("…")
 -- Plan as readable lines: price check, what will be made/bought, what must be farmed
@@ -4562,7 +5382,7 @@ local function craftInfoText(P)
 	if P.locked then head ..= "\n<font color='#ed4245'>🔒 " .. T("Requirements not met") .. "</font>" end
 	table.insert(L, head)
 	local h = honey()
-	table.insert(L, string.format("%s 🍯 %s: <font color='%s'>%s / %s</font>", h >= P.honeyNeed and "✅" or "⬜", T("Honey"),
+	table.insert(L, string.format("%s %s: <font color='%s'>%s / %s</font>", h >= P.honeyNeed and "✅" or "⬜", T("Honey"),
 		h >= P.honeyNeed and "#57f287" or "#fec83c", fmtNum(h), fmtNum(P.honeyNeed)))
 	for _, r in ipairs(P.top) do
 		local ok = r.have >= r.need
@@ -4627,33 +5447,79 @@ renderPicker = function()
 		Text = T("Tap an item to add it to the end of the route, tap it again to take it out. #1, #2... = its place in the route, ✅ = already owned (skipped)."),
 		TextWrapped = true, Font = FONT, TextSize = 12, TextColor3 = Theme.Sub, TextXAlignment = Enum.TextXAlignment.Left },
 		{ new("UIPadding", { PaddingLeft = UDim.new(0, 6) }) })
-	-- two columns of tiles
-	local grid = new("Frame", { Parent = picker, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 },
-		{ new("UIGridLayout", { CellSize = UDim2.new(0.5, -4, 0, 30), CellPadding = UDim2.fromOffset(4, 4), SortOrder = Enum.SortOrder.LayoutOrder }) })
 	pcall(sortTargets)
 	local pos = {} -- item -> its number in the route
 	for i, n in ipairs(Config.CraftQueue) do pos[n] = i end
-	for i, name in ipairs(Shop.targetList) do
-		local idx, owned = pos[name], S.craftOwnedMap[name]
-		local tile = new("TextButton", { Parent = grid, LayoutOrder = i, Text = "", AutoButtonColor = true,
-			BackgroundColor3 = idx and Theme.Accent or Theme.Panel }, { corner(6) })
-		new("TextLabel", { Parent = tile, BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 1, 0),
-			Text = (idx and ("#" .. idx .. "  ") or (owned and "✅ " or "")) .. name .. "  ·  🍯 " .. fmtNum(Shop.price[name] or 0),
-			Font = idx and FONT_B or FONT, TextSize = 12, TextColor3 = idx and Theme.Bg or (owned and Theme.Good or Theme.Text),
-			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd })
-		tile.MouseButton1Click:Connect(function()
-			local q = Config.CraftQueue
-			if pos[name] then
-				table.remove(q, pos[name])
-			else
-				table.insert(q, name)
-				log("info", "Craft route: added #" .. #q .. " " .. name)
+	local st = stats()
+	-- items per group (cheapest first, as sorted); hive slots: only the ones not unlocked yet
+	local byGroup = {}
+	for _, name in ipairs(Shop.targetList) do
+		local t = Shop.targets[name]
+		if not (t.slot and st and (st.UnlockedCells or 0) >= t.slot) then
+			local g = Shop.groupOf(name)
+			byGroup[g] = byGroup[g] or {}
+			table.insert(byGroup[g], name)
+		end
+	end
+	-- hive slots in number order (26, 27, 28 ...)
+	if byGroup.HiveSlot then table.sort(byGroup.HiveSlot, function(a, b) return Shop.targets[a].slot < Shop.targets[b].slot end) end
+	-- the stacks sit in two columns (left / right, in group order); each stack is a header that
+	-- opens / closes, and its items scroll inside a box at most 5 rows tall
+	S.pickerOpenGroups = S.pickerOpenGroups or {}
+	local colsRow = new("Frame", { Parent = picker, LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 })
+	local cols = {}
+	for c = 1, 2 do
+		cols[c] = new("Frame", { Parent = colsRow, Position = UDim2.new((c - 1) * 0.5, c == 1 and 0 or 3, 0, 0), Size = UDim2.new(0.5, -3, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 },
+			{ new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }) })
+	end
+	local shown = 0
+	for gi, g in ipairs(Shop.GROUPS) do
+		local list = byGroup[g.key]
+		if list and #list > 0 then
+			shown += 1
+			local col = cols[(shown - 1) % 2 + 1]
+			local open = S.pickerOpenGroups[g.key] == true
+			local head = new("TextButton", { Parent = col, LayoutOrder = gi * 2, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Panel2,
+				Text = "", AutoButtonColor = true }, { corner(6) })
+			new("TextLabel", { Parent = head, BackgroundTransparency = 1, Position = UDim2.fromOffset(30, 0), Size = UDim2.new(1, -40, 1, 0),
+				Text = T(g.name) .. "  ·  " .. #list, Font = FONT_B, TextSize = 13, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Left,
+				TextTruncate = Enum.TextTruncate.AtEnd })
+			UI.icon(head, "chevron", Theme.Accent, 11, UDim2.new(0, 15, 0.5, 0)).Rotation = open and 0 or -90
+			head.MouseButton1Click:Connect(function()
+				S.pickerOpenGroups[g.key] = not S.pickerOpenGroups[g.key]
+				renderPicker()
+			end)
+			if open then
+				local box = new("ScrollingFrame", { Parent = col, LayoutOrder = gi * 2 + 1, Size = UDim2.new(1, 0, 0, math.min(#list, 5) * 34 + 4),
+					BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = Theme.Accent,
+					CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y },
+					{ new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }),
+					  new("UIPadding", { PaddingRight = UDim.new(0, 8) }) })
+				for i, name in ipairs(list) do
+					local idx, owned = pos[name], S.craftOwnedMap[name]
+					local tile = new("TextButton", { Parent = box, LayoutOrder = i, Size = UDim2.new(1, 0, 0, 30), Text = "", AutoButtonColor = true,
+						BackgroundColor3 = idx and Theme.Accent or Theme.Panel }, { corner(6) })
+					new("TextLabel", { Parent = tile, BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -16, 1, 0),
+						Text = (idx and ("#" .. idx .. "  ") or (owned and "✅ " or "")) .. name .. "  ·  " .. fmtNum(Shop.price[name] or 0),
+						Font = idx and FONT_B or FONT, TextSize = 12, TextColor3 = idx and Theme.Bg or (owned and Theme.Good or Theme.Text),
+						TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd })
+					tile.MouseButton1Click:Connect(function()
+						local q = Config.CraftQueue
+						if pos[name] then
+							table.remove(q, pos[name])
+						else
+							table.insert(q, name)
+							log("info", "Craft route: added #" .. #q .. " " .. name)
+						end
+						setConfig("CraftQueue", q)
+					end)
+				end
 			end
-			setConfig("CraftQueue", q)
-		end)
+		end
 	end
 	-- close button
-	local done = new("TextButton", { Parent = picker, LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Panel2,
+	local done = new("TextButton", { Parent = picker, LayoutOrder = 1000, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Panel2,
 		Text = T("Done"), Font = FONT_B, TextSize = 13, TextColor3 = Theme.Accent }, { corner(6) })
 	done.MouseButton1Click:Connect(function() pickerOpen = false renderPicker() end)
 end
@@ -4674,7 +5540,7 @@ local function routeEdit(i, delta)
 	end
 	setConfig("CraftQueue", q)
 end
--- one row per entry: "1.  Petal Wand  ·  🍯 1.50B  ·  crafting now"   [up][down][remove]
+-- one row per entry: "1.  Petal Wand  ·  1.50B  ·  crafting now"   [up][down][remove]
 local function renderRoute()
 	for _, c in ipairs(routeBox:GetChildren()) do if not c:IsA("UIListLayout") then c:Destroy() end end
 	local q = Config.CraftQueue
@@ -4692,7 +5558,7 @@ local function renderRoute()
 		elseif active then status, colour = T("crafting now"), Theme.Accent
 		else status, colour = "⏳ " .. T("waiting"), Theme.Sub end
 		new("TextLabel", { Parent = row, BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -116, 1, 0),
-			Text = string.format("%d.  %s  ·  🍯 %s  ·  %s", i, name, fmtNum(Shop.price[name] or 0), status),
+			Text = string.format("%d.  %s  ·  %s  ·  %s", i, name, fmtNum(Shop.price[name] or 0), status),
 			Font = active and FONT_B or FONT, TextSize = 13, TextColor3 = colour,
 			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd })
 		-- up / down / remove, drawn icons
@@ -5035,6 +5901,84 @@ UI.grp:Button("Reset config to defaults", function()
 end)
 UI.grp:Label("Files: <font color='#ffba26'>" .. ROOT .. "/</font> (script.lua, config.json)")
 
+-- Export / import config (on request): share settings between accounts as one line of text.
+-- Export = "NECTRON-CONFIG:" + the config as JSON, copied to the clipboard (setclipboard). Left out
+-- of the export: the webhook URL / ping (private; only with "Include webhook" on) and
+-- HiveFillPending (hive slots this account is still filling). Import accepts that line (or the
+-- bare JSON), pasted into the box below or read from the clipboard where the executor has
+-- getclipboard; each key is applied only if this script knows it and the type matches the
+-- default (same rule as loading config.json), through setConfig so the GUI and features update.
+-- (built inside its own function: the main chunk is at Luau's 200-register limit)
+;(function()
+	local PREFIX = "NECTRON-CONFIG:"
+	local PRIVATE = { WebhookURL = true, WebhookPing = true } -- only exported with the toggle on
+	local NEVER = { HiveFillPending = true, ExportWebhook = true } -- account state, never moved
+	VI["Export / import"] = "Xuất / nhập config"
+	VI["Export copies all settings as one line of text. On the other account paste it into the box and press Apply. The webhook stays out unless Include webhook is on."] =
+		"Xuất sẽ copy toàn bộ cài đặt thành một dòng chữ. Sang acc khác, dán vào ô bên dưới rồi bấm Áp dụng. Webhook không được xuất trừ khi bật 'Kèm webhook'."
+	VI["Include webhook in the export"] = "Kèm webhook khi xuất"
+	VI["📤 Export (copy)"] = "📤 Xuất (copy)"
+	VI["📥 Import from clipboard"] = "📥 Nhập từ clipboard"
+	VI["Paste config here"] = "Dán config vào đây"
+	VI["Apply pasted config"] = "Áp dụng config đã dán"
+	-- config -> text
+	local function exportText()
+		local out = {}
+		for k, v in pairs(Config) do
+			if Defaults[k] ~= nil and not NEVER[k] and (Config.ExportWebhook or not PRIVATE[k]) then out[k] = v end
+		end
+		return PREFIX .. HttpService:JSONEncode(out)
+	end
+	-- text -> applied keys; returns applied, skipped counts or nil, error
+	local function importText(text)
+		text = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if text:sub(1, #PREFIX) == PREFIX then text = text:sub(#PREFIX + 1) end
+		if text == "" then return nil, "empty" end
+		local ok, data = pcall(function() return HttpService:JSONDecode(text) end)
+		if not ok or type(data) ~= "table" then return nil, "not a NECTRON config" end
+		local applied, skipped = 0, 0
+		for k, v in pairs(data) do
+			if Defaults[k] ~= nil and not NEVER[k] and type(v) == type(Defaults[k]) then
+				setConfig(k, v)
+				applied += 1
+			else
+				skipped += 1 -- unknown key (other script version) or wrong type
+			end
+		end
+		return applied, skipped
+	end
+	local function report(applied, skippedOrErr)
+		if applied then log("ok", string.format("Config imported: %d settings applied, %d skipped", applied, skippedOrErr))
+		else log("warn", "Config import failed: " .. tostring(skippedOrErr)) end
+	end
+	local g = tHook:Group("Export / import", true)
+	g:Note("Export copies all settings as one line of text. On the other account paste it into the box and press Apply. The webhook stays out unless Include webhook is on.")
+	g:Toggle("Include webhook in the export", "ExportWebhook")
+	g:ButtonPair("📤 Export (copy)", function()
+		local text = exportText()
+		if setclipboard then
+			setclipboard(text)
+			log("ok", "Config copied to the clipboard (" .. #text .. " characters)")
+		else
+			log("warn", "This executor has no setclipboard; the config is in the box below, copy it from there")
+		end
+		UI.cfgBox.Text = text
+	end, "📥 Import from clipboard", function()
+		local get = getclipboard or (syn and syn.read_clipboard)
+		if not get then log("warn", "This executor can't read the clipboard: paste into the box and press Apply") return end
+		local okG, text = pcall(get)
+		if not okG then log("warn", "Reading the clipboard failed: " .. tostring(text)) return end
+		report(importText(text))
+	end)
+	-- paste box (its text is not stored in the config)
+	local r = g:Row(34)
+	UI.cfgBox = new("TextBox", { Parent = r, Position = UDim2.fromOffset(8, 5), Size = UDim2.new(1, -16, 0, 24), BackgroundColor3 = Theme.Panel2,
+		Text = "", PlaceholderText = T("Paste config here"), Font = FONT, TextSize = 12, TextColor3 = Theme.Text, PlaceholderColor3 = Theme.Sub,
+		ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = Enum.TextXAlignment.Left },
+		{ corner(5), new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }) })
+	g:Button("Apply pasted config", function() report(importText(UI.cfgBox.Text)) end)
+end)()
+
 -- Performance
 UI.grp = tPerf:Group("Anti Lag", true)
 UI.grp:Slider("FPS cap (0 = 60 default)", "PerfFps", 0, 240, 5)
@@ -5118,14 +6062,14 @@ do
 	for _, l in ipairs(S.log) do UI.AppendLog(l, "info") end
 end
 
-selectTab(tFarm)
+selectTab(tQuest) -- the top tab opens first
 
 -- ---------- Live info refresh (1s) ----------
 maid:Give(task.spawn(function()
 	while S.running do
 		pcall(function()
-			local bagPct = capacity() > 0 and math.floor(pollen() / capacity() * 100) or 0
-			statusRight.Text = string.format("🎒 %d%%  •  🍯 %s/h", bagPct, fmtNum(honeyPerHour()))
+			-- bottom-right corner: honey per hour only (icons and bag % removed on request)
+			statusRight.Text = string.format("Honey: %s/h", fmtNum(honeyPerHour()))
 		end)
 		task.wait(1)
 	end
@@ -5143,12 +6087,12 @@ maid:Give(task.spawn(function()
 				local rows = {}
 				for _, a in ipairs(st.Quests.Active or {}) do
 					local def = G.Quests:Get(a.Name)
-					if S.questSkipped(a.Name, def) then continue end -- Beesmas quest while hidden
+					if not S.questVisible(a.Name, def) then continue end -- not in the game's own quest menu
 					local prog = def and questProgress(a.Name, st) or {}
 					local tasks = (def and type(def.Tasks) == "table") and def.Tasks or {} -- some quests build tasks with a function
 					local sum, n = 0, 0
 					for _, v in ipairs(prog) do sum += math.min(1, v[1] or 0) n += 1 end
-					local row = { name = a.Name, npc = def and def.NPC, pct = n > 0 and math.floor(sum / n * 100) or nil, state = 3 }
+					local row = { name = (def and def.DisplayName) or a.Name, npc = def and def.NPC, pct = n > 0 and math.floor(sum / n * 100) or nil, state = 3 }
 					if questDone(prog) then
 						row.state = 2
 					else
@@ -5176,6 +6120,19 @@ maid:Give(task.spawn(function()
 					table.insert(lines, string.format("<font color='%s'><b>[%s]</b></font>  <b>%s</b> <font color='#9696a8'>(%s)</font>%s",
 						tag[2], T(tag[1]), r.name, tostring(r.npc or "?"), r.pct and ("  " .. r.pct .. "%") or ""))
 					if r.task then table.insert(lines, "      <font color='#57f287'>- " .. r.task .. "</font>") end
+				end
+			end
+			-- the field planner's order (easiest first) for the pollen tasks, top 6
+			if Config.AutoQuest and Config.QuestGuidedFarm and #(S.questPlan or {}) > 0 then
+				table.insert(lines, "")
+				table.insert(lines, "<b>" .. T("Pollen tasks, easiest first") .. "</b>")
+				for i = 1, math.min(6, #S.questPlan) do
+					local e = S.questPlan[i]
+					local resting = (S.qfRest[e.field] or 0) > os.clock()
+					table.insert(lines, string.format("%s%d. %s  <font color='#9696a8'>(%s)</font>  ·  %s  ·  %s %s%s",
+						(S.qfPick == e) and "<font color='#57f287'>▶</font> " or "   ", i, e.field, e.quest,
+						e.left and fmtNum(e.left) or "?", T("left"), e.eta and ("· ~" .. fmtTime(e.eta)) or "",
+						resting and ("  <font color='#9696a8'>(" .. T("waiting its turn") .. ")</font>") or ""))
 				end
 			end
 			setQuestInfo(#lines > 0 and table.concat(lines, "\n") or T("No active quests"))
@@ -5265,6 +6222,6 @@ genv.BSSU = {
 	end,
 }
 
-log("ok", "BSS Ultimate " .. VERSION .. " loaded")
+log("ok", "NECTRON " .. VERSION .. " loaded")
 if not G.Events then log("err", "Events module missing — remotes disabled") end
 if not G.Quests then log("warn", "Quests module missing — Auto Quest disabled") end
