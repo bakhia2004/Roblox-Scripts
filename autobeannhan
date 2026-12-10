@@ -76,6 +76,7 @@ local CONFIG = {
     WalkSpeedMax = 100,       -- thanh kéo Walk: cao nhất
     SettleTime = 1,           -- chờ thêm (giây) sau khi game tải xong rồi mới farm
     LoadTimeout = 10,         -- thấy sprout mà sau X giây game vẫn chưa load xong -> vẫn tiếp tục farm
+    HideLoadingScreen = true, -- ẩn màn loading xanh của game (chỉ là lớp phủ hình ảnh)
     ScanTime = 3,             -- game đã load xong mà thêm X giây vẫn không thấy sprout -> server không có sprout
     MaxFarmTime = 900,        -- tối đa 15 phút cho 1 sprout, quá thì bỏ qua (tránh kẹt ở sprout quá lớn)
     SweepDuration = 15,       -- sau khi sprout nổ: nhặt token đúng X giây (tính từ lúc nổ) rồi làm việc tiếp theo
@@ -331,6 +332,45 @@ end
 local function setActivity(text)
     State.Activity = text
 end
+
+---------------------------------------------------------------------
+-- 4b. ẨN MÀN LOADING XANH CỦA GAME
+---------------------------------------------------------------------
+-- Màn loading là ScreenGui "LoadingScreenGui" trong PlayerGui (module ReplicatedFirst.LoadingGui của game
+-- clone ra lúc vào server). Game chỉ bật/tắt LoadingMessage.Visible và làm mờ dần, KHÔNG đụng tới
+-- ScreenGui.Enabled -> tắt Enabled là ẩn hẳn. Nó chỉ là lớp phủ hình ảnh, ẩn đi không ảnh hưởng logic game.
+local HiddenLoadingGuis = {} -- các màn loading đã ẩn (bật lại khi huỷ script)
+
+local function hideLoadingGui(gui)
+    if not CONFIG.HideLoadingScreen or not gui:IsA("ScreenGui") or gui.Name ~= "LoadingScreenGui" then
+        return
+    end
+    if HiddenLoadingGuis[gui] then
+        return
+    end
+    HiddenLoadingGuis[gui] = true
+    gui.Enabled = false
+    -- Nếu có gì bật lại thì tắt tiếp
+    table.insert(State.Connections, gui:GetPropertyChangedSignal("Enabled"):Connect(function()
+        if State.Alive and gui.Enabled then
+            gui.Enabled = false
+        end
+    end))
+end
+
+-- Chạy ngay khi script bắt đầu (cả lúc game còn loading sau khi hop)
+task.spawn(function()
+    local playerGui = LocalPlayer:WaitForChild("PlayerGui", 30)
+    if not playerGui or not State.Alive then
+        return
+    end
+    for _, child in ipairs(playerGui:GetChildren()) do
+        pcall(hideLoadingGui, child)
+    end
+    table.insert(State.Connections, playerGui.ChildAdded:Connect(function(child)
+        pcall(hideLoadingGui, child)
+    end))
+end)
 
 ---------------------------------------------------------------------
 -- 5. THAM CHIẾU GAME (đã kiểm tra trong game, xem đầu file)
@@ -2526,6 +2566,18 @@ local function destroy()
     commitActiveTime()
     State.SegmentStart = nil
     writeJson(SESSION_PATH, Session) -- giữ nguyên Session.Running để bản mới tự chạy tiếp nếu cần
+    -- Ngắt connection trước rồi mới bật lại màn loading của game (để không bị tắt lại)
+    for _, c in ipairs(State.Connections) do
+        pcall(function()
+            c:Disconnect()
+        end)
+    end
+    for gui in pairs(HiddenLoadingGuis) do
+        pcall(function()
+            gui.Enabled = true
+        end)
+    end
+    table.clear(HiddenLoadingGuis)
     for _, c in ipairs(State.Connections) do
         pcall(function()
             c:Disconnect()
