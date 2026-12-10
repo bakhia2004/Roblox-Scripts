@@ -1,0 +1,2570 @@
+--[[
+    NECTRON – Magic Bean Farmer
+    Bee Swarm Simulator (PlaceId 1537690962)
+
+    Chức năng:
+      A. Auto Server Hop   : tìm server public chưa ghé, teleport, tự chạy lại script ở server mới
+      B. Auto Sprout Farm  : tìm sprout trong workspace.Sprouts, bay tới field, đào pollen cho sprout lớn,
+                             ưu tiên nhặt token (Magic Bean trước), sprout nổ thì vét token rồi chuyển server
+      C. Token & Bean Tracker : đọc số liệu thật từ ClientStatCache của game (không đoán)
+      D. Discord Webhook   : gom sự kiện, gửi theo đợt (không spam từng token)
+
+    Tất cả tên object / module / stat trong file này đã được kiểm tra trực tiếp trong game:
+      workspace.Sprouts (MeshPart "Sprout"), workspace.FlowerZones (Part theo tên field),
+      workspace.Collectibles (token "C" + FrontDecal), workspace.HivePlatforms (Model Platform: Hive, PlayerRef, Platform),
+      ReplicatedStorage.ClientStatCache, ReplicatedStorage.Collectors.LocalCollect,
+      ReplicatedStorage.Activatables.Hives, ReplicatedStorage.EggTypes,
+      LocalPlayer.CoreStats (Pollen, Capacity), LocalPlayer.Honeycomb,
+      stat: Totals.EggsReceived.MagicBean, Eggs.MagicBean, Totals.Collectibles["Sprout"], ["<Loại> Sprout"], ["Magic Bean"]
+
+    File trong executor:
+      NECTRON_MagicBean/script.lua    – chính file này (được queue_on_teleport đọc lại ở server mới)
+      NECTRON_MagicBean/session.json  – thống kê phiên + cài đặt (giữ qua các lần hop)
+      NECTRON_MagicBean/visited.json  – các server đã kiểm tra (không quay lại)
+]]
+
+---------------------------------------------------------------------
+-- 0. CHỈ CHẠY 1 BẢN: nếu script đã chạy trước đó thì tắt bản cũ
+---------------------------------------------------------------------
+local genv = (type(getgenv) == "function" and getgenv()) or _G
+if type(genv.NECTRON_MBF) == "table" and type(genv.NECTRON_MBF.Destroy) == "function" then
+    pcall(genv.NECTRON_MBF.Destroy)
+end
+
+-- KHÔNG chờ game.Loaded ở đây: script chạy ngay khi vào server mới để quét sprout
+-- trong lúc game còn đang loading (xem scanFor ở phần BRAIN).
+
+---------------------------------------------------------------------
+-- 1. SERVICE + HÀM CỦA EXECUTOR (dò lúc chạy, không giả định có sẵn)
+---------------------------------------------------------------------
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+local GuiService = game:GetService("GuiService")
+local UserInputService = game:GetService("UserInputService")
+
+-- Hàm gửi HTTP (để gọi API danh sách server và Discord webhook)
+local httpRequest = (type(request) == "function" and request)
+    or (type(http_request) == "function" and http_request)
+    or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+    or nil
+
+-- Hàm xếp code chạy lại sau khi teleport
+local queueTeleport = (type(queue_on_teleport) == "function" and queue_on_teleport)
+    or (type(syn) == "table" and type(syn.queue_on_teleport) == "function" and syn.queue_on_teleport)
+    or nil
+
+-- Có đủ hàm đọc/ghi file không (để lưu thống kê qua các server)
+local HAS_FS = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    task.wait()
+    LocalPlayer = Players.LocalPlayer
+end
+
+---------------------------------------------------------------------
+-- 2. CÀI ĐẶT (chỉnh ở đây)
+---------------------------------------------------------------------
+local CONFIG = {
+    TweenSpeedMin = 10,       -- thanh kéo Tween: thấp nhất (studs/giây)
+    TweenSpeedMax = 100,      -- thanh kéo Tween: cao nhất
+    WalkSpeedMin = 16,        -- thanh kéo Walk: thấp nhất (16 = tốc độ gốc của Roblox)
+    WalkSpeedMax = 100,       -- thanh kéo Walk: cao nhất
+    SettleTime = 1,           -- chờ thêm (giây) sau khi game tải xong rồi mới farm
+    LoadTimeout = 10,         -- thấy sprout mà sau X giây game vẫn chưa load xong -> vẫn tiếp tục farm
+    ScanTime = 3,             -- game đã load xong mà thêm X giây vẫn không thấy sprout -> server không có sprout
+    MaxFarmTime = 900,        -- tối đa 15 phút cho 1 sprout, quá thì bỏ qua (tránh kẹt ở sprout quá lớn)
+    SweepDuration = 15,       -- sau khi sprout nổ: nhặt token đúng X giây (tính từ lúc nổ) rồi làm việc tiếp theo
+    -- Thứ hạng token sau khi sprout nổ: hạng 1 nhặt trước hết, rồi hạng 2, hạng 3.
+    -- Cùng hạng thì token gần trước. Item không có trong 3 hạng vẫn nhặt nhưng sau cùng (hạng 4).
+    -- Tên là tên item nội bộ trong EggTypes của game (đã kiểm tra khớp tên hiển thị trong game).
+    TokenTiers = {
+        -- Hạng 1 – VIP (ưu tiên tuyệt đối)
+        {
+            -- Trứng: Star, Diamond, Gifted Diamond, Mythic, Gifted Mythic, Choose-A-Mythic, Gold, Gifted Gold, Silver, Gifted Silver, Plastic
+            "Star", "Diamond", "GiftedDiamond", "Mythic", "GiftedMythic", "Choose-A-Mythic",
+            "Gold", "GiftedGold", "Silver", "GiftedSilver", "PlasticEgg",
+            -- Treat & thức uống
+            "StarTreat", "StarJelly", "AtomicTreat", "SuperSmoothie", "PurplePotion", "TropicalDrink",
+            -- Đậu & chuông
+            "MagicBean", "FestiveBean", "NightBell",
+            -- Wax & Turpentine
+            "Turpentine", "CausticWax", "SwirledWax", "DebugWax",
+            -- Khác
+            "MarshmallowBee", "GingerbreadBear", "SpiritPetal", "Present",
+        },
+        -- Hạng 2 – Hiếm
+        {
+            -- Thường gặp
+            "Ticket", "Stinger", "Glitter", "Glue", "Oil", "Enzymes", "Gumdrops", "JellyBeans", "MoonCharm", "Snowflake",
+            -- Extract
+            "RedExtract", "BlueExtract",
+            -- Dice
+            "FieldDice", "SmoothDice", "LoadedDice",
+            -- Wax
+            "HardWax", "SoftWax",
+            -- Vật phẩm Robo
+            "Micro-Converter", "Honeysuckle", "Whirligig",
+            -- Drive
+            "GlitchedDrive", "BlueDrive", "RedDrive", "WhiteDrive", "BrokenDrive",
+            -- Vial
+            "CloudVial", "ComfortingVial", "InvigoratingVial", "MotivatingVial", "RefreshingVial",
+            "SatisfyingVial", "NectarShowerVial",
+        },
+        -- Hạng 3 – Trung bình & trái cây
+        {
+            "RoyalJelly", "Neonberry", "Bitterberry", "Pineapple", "Strawberry", "Blueberry", "SunflowerSeed", "Coconut",
+        },
+    },
+    -- Item KHÔNG nhặt sau khi sprout nổ (ngoài token honey và token kỹ năng của ong, luôn bỏ qua)
+    SkipSweepItems = { "Treat" },
+    FarmRadiusMin = 8,        -- bán kính đi lòng vòng quanh sprout khi đào pollen (min)
+    FarmRadiusMax = 30,       -- (max)
+    EdgeMargin = 6,           -- chừa mép field để không đi ra ngoài
+    ConvertAt = 0.97,         -- túi đầy >= 97% thì về tổ đổi mật
+    ResetWhenFull = true,     -- túi đầy: reset nhân vật (hồi sinh ngay tại tổ) thay vì bay về tổ
+    ConvertTimeout = 150,     -- tối đa thời gian đứng ở tổ đổi mật
+    StatPollInterval = 12,    -- giây giữa 2 lần đọc stat thật từ server
+    WebhookFlushInterval = 6, -- giây giữa 2 lần gửi webhook (gom nhiều sự kiện vào 1 lần gửi)
+    BeanBatchInterval = 45,   -- gom Magic Bean nhặt được trong X giây rồi mới báo 1 lần
+    ErrorWebhookCooldown = 60,-- cùng 1 lỗi chỉ báo webhook 1 lần mỗi X giây
+    HopPages = 4,             -- số trang (100 server/trang) đọc từ API khi tìm server
+    HopPickTop = 25,          -- chọn ngẫu nhiên trong X server đông nhất còn chỗ
+    LowPopPickTop = 5,        -- nút LOW POP bật: chọn ngẫu nhiên trong X server ít người nhất
+    HopRetryDelay = 6,        -- chờ trước khi thử hop lại khi thất bại
+    TeleportTimeout = 25,     -- quá X giây vẫn chưa rời server thì coi như teleport hỏng
+    VisitedTTL = 6 * 3600,    -- nhớ server đã ghé trong 6 giờ
+    ResumeWindow = 240,       -- script được tự chạy lại sau hop: nếu lần hop gần nhất < X giây thì tự START
+    HistoryMax = 100,         -- số dòng lịch sử lưu trong session.json
+    SprinklerRing = 10,       -- khoảng cách từ sprout tới mỗi vòi nước khi đặt (studs)
+    SprinklerPlaceWait = 2.5, -- chờ tối đa X giây để vòi vừa đặt xuất hiện trong workspace.Gadgets
+    SprinklerCooldown = 1.1,  -- Sprinkler Builder có hồi chiêu 1 giây (đọc từ PlayerActives của game)
+    PermanentTokenAge = 120,  -- token nằm trên map lâu hơn X giây = token thưởng cố định (treasure) -> không nhặt
+    StuckTokenIgnore = 120,   -- tới sát token 3 lần mà vẫn không nhặt được -> bỏ qua token đó X giây
+    TokenReach = 2.5,         -- cách token <= X studs là coi như chạm (server nhặt trong bán kính 5 studs)
+    TokenPendingTime = 1.0,   -- vừa chạm token thì đi tiếp ngay, token đó tạm bỏ qua X giây chờ server xác nhận
+}
+
+-- Đường dẫn file
+local FOLDER = "NECTRON_MagicBean"
+local SCRIPT_PATH = FOLDER .. "/script.lua"
+local SESSION_PATH = FOLDER .. "/session.json"
+local VISITED_PATH = FOLDER .. "/visited.json"
+
+-- Code được queue_on_teleport chạy ở server mới: đọc lại file script này rồi chạy
+local RESUME_LOADER = [[
+local ok, src = pcall(readfile, "NECTRON_MagicBean/script.lua")
+if ok and type(src) == "string" and #src > 0 then
+    local fn = loadstring(src)
+    if fn then task.spawn(fn) end
+end
+]]
+
+-- Icon Magic Bean dự phòng (giá trị thật lấy từ EggTypes.Get("MagicBean").Icon lúc chạy)
+local MAGIC_BEAN_ICON_FALLBACK = "rbxassetid://2529092020"
+
+-- Ngưỡng nhận biết token (theo cách CollectiblesAnimator của game vẽ token):
+-- Game đặt 0.7 nhưng Decal.Transparency lưu dạng float32 = 0.699999988, nên so >= 0.65
+local TOKEN_DECAL_USED = 0.65  -- decal mờ ~0.7 = token thưởng (treasure) đã nhận rồi
+local TOKEN_COLLECT_TILT = 30  -- token đang bị nhặt thì game xoay 90° quanh trục Z
+
+---------------------------------------------------------------------
+-- 3. ĐỌC / GHI FILE JSON
+---------------------------------------------------------------------
+-- Đọc 1 file JSON, trả về table hoặc nil
+local function readJson(path)
+    if not HAS_FS then
+        return nil
+    end
+    local okExists, exists = pcall(isfile, path)
+    if not okExists or not exists then
+        return nil
+    end
+    local ok, data = pcall(function()
+        return HttpService:JSONDecode(readfile(path))
+    end)
+    if ok and type(data) == "table" then
+        return data
+    end
+    return nil
+end
+
+-- Ghi 1 table ra file JSON (tạo thư mục nếu chưa có)
+local function writeJson(path, data)
+    if not HAS_FS then
+        return
+    end
+    pcall(function()
+        if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(FOLDER) then
+            makefolder(FOLDER)
+        end
+        writefile(path, HttpService:JSONEncode(data))
+    end)
+end
+
+---------------------------------------------------------------------
+-- 4. SESSION (cài đặt + thống kê, giữ qua các server)
+---------------------------------------------------------------------
+-- Giá trị mặc định của 1 phiên mới
+local function defaultStats()
+    return {
+        ServersVisited = 0,  -- số server đã vào khi đang chạy
+        SproutsFound = 0,    -- số sprout đã phát hiện
+        SproutsFarmed = 0,   -- số sprout đã farm tới lúc nổ
+        BeansCollected = 0,  -- Magic Bean nhận được (Totals.EggsReceived.MagicBean tăng)
+        BeanTokens = 0,      -- token Magic Bean nhặt trên map (Totals.Collectibles["Magic Bean"] tăng)
+        SproutTokens = 0,    -- token rơi ra từ sprout (Totals.Collectibles["Sprout"] tăng)
+        ActiveSeconds = 0,   -- thời gian hoạt động cộng dồn
+    }
+end
+
+local function defaultSession()
+    return {
+        Running = false,
+        AutoHop = true,
+        AutoFarm = true,
+        Webhook = false,
+        WebhookUrl = "",
+        LowPop = false,         -- nút LOW POP: bật = ưu tiên hop server ít người, tắt = như cũ (đông người trước)
+        MoveMode = "TweenWalk", -- "TweenWalk": tween tới nơi + đi bộ khi farm token | "Tween": tween hoàn toàn
+        TweenSpeed = 45,        -- tốc độ Tween (thanh kéo, tối đa 100)
+        WalkSpeed = 32,         -- tốc độ Walk khi farm (thanh kéo, tối đa 100)
+        LastHopAt = 0,          -- os.time() lúc teleport gần nhất (để tự START lại ở server mới)
+        LastCountedJob = "",    -- JobId server đã được đếm vào ServersVisited
+        Stats = defaultStats(),
+        History = {},           -- lịch sử thu thập { t = os.time(), text = "..." }
+    }
+end
+
+-- Đọc session cũ, bổ sung khoá còn thiếu bằng giá trị mặc định
+local Session = defaultSession()
+do
+    local saved = readJson(SESSION_PATH)
+    if saved then
+        for k, v in pairs(saved) do
+            if Session[k] ~= nil and type(v) == type(Session[k]) then
+                Session[k] = v
+            end
+        end
+        local stats = defaultStats()
+        for k, v in pairs(type(saved.Stats) == "table" and saved.Stats or {}) do
+            if type(v) == "number" and stats[k] ~= nil then
+                stats[k] = v
+            end
+        end
+        Session.Stats = stats
+    end
+end
+
+-- Trạng thái chỉ sống trong server hiện tại
+local State = {
+    Token = 0,               -- mỗi lần START/STOP tăng lên -> mọi vòng lặp cũ tự thoát
+    Running = false,
+    Phase = "Idle",          -- Idle / Loading / Scanning / Travel / Farm / Sweep / Convert / Hop
+    Activity = "Chưa chạy",  -- dòng mô tả việc đang làm (hiện trên GUI)
+    SegmentStart = nil,      -- os.clock() bắt đầu đoạn chạy hiện tại (cộng vào ActiveSeconds)
+    CollectorActive = false, -- bật = vòng đào pollen chạy LocalCollect.Run
+    ActiveTween = nil,       -- tween đang chạy (huỷ khi STOP / chết)
+    LastSnap = nil,          -- lần đọc stat gần nhất (để tính phần tăng thêm)
+    PollBusy = false,        -- đang đọc stat (tránh gọi chồng)
+    FarmTypeDelta = nil,     -- phần tăng của Totals.Collectibles["<Loại> Sprout"] trong lần farm hiện tại
+    PendingBeans = 0,        -- bean chưa báo webhook
+    PendingBeanTokens = 0,
+    PendingSince = 0,
+    -- Các bảng dưới dùng Instance làm khoá. KHÔNG dùng weak table: Roblox có thể thu gom
+    -- userdata của Instance còn sống -> mất dữ liệu. Vòng dịch vụ tự dọn Instance đã bị xoá.
+    Found = {},              -- sprout đã đếm "tìm thấy"
+    Skipped = {},            -- sprout bỏ qua (quá thời gian / lỗi)
+    IgnoredTokens = {},      -- token không tới được -> bỏ qua 1 lúc
+    TokenTries = {},         -- số lần đã chạm token mà nó chưa biến mất
+    MySprinklers = {},       -- vòi nước mình đã đặt (Model trong workspace.Gadgets)
+    CurrentTarget = nil,     -- sprout đang farm (để hiện pollen còn lại)
+    PollenRate = nil,        -- { Sprout, Time, Value, Rate } để ước lượng thời gian sprout nổ
+    ServerReady = false,     -- đã chờ load + lấy mốc stat ở server này chưa
+    Queued = false,          -- đã queue_on_teleport ở server này chưa
+    TeleportFailed = nil,    -- lý do teleport hỏng (TeleportInitFailed)
+    LastEvent = "—",         -- sự kiện gần nhất (hiện ở chân GUI)
+    Connections = {},        -- mọi connection để ngắt khi Destroy
+    Alive = true,            -- false = script đã bị huỷ
+}
+
+-- Lưu session ra file (cộng dồn thời gian chạy trước khi lưu)
+local function commitActiveTime()
+    if State.SegmentStart then
+        local now = os.clock()
+        Session.Stats.ActiveSeconds += now - State.SegmentStart
+        State.SegmentStart = now
+    end
+end
+
+local function saveSession()
+    commitActiveTime()
+    writeJson(SESSION_PATH, Session)
+end
+
+-- Thời gian hoạt động hiện tại (giây)
+local function activeSeconds()
+    local extra = State.SegmentStart and (os.clock() - State.SegmentStart) or 0
+    return Session.Stats.ActiveSeconds + extra
+end
+
+-- Định dạng giây -> hh:mm:ss
+local function formatTime(sec)
+    sec = math.max(0, math.floor(sec))
+    return string.format("%02d:%02d:%02d", sec // 3600, (sec % 3600) // 60, sec % 60)
+end
+
+-- Ghi 1 dòng lịch sử (giữ tối đa HistoryMax dòng)
+local function addHistory(text)
+    table.insert(Session.History, { t = os.time(), text = text })
+    while #Session.History > CONFIG.HistoryMax do
+        table.remove(Session.History, 1)
+    end
+    State.LastEvent = os.date("%H:%M:%S") .. "  " .. text
+end
+
+-- Đặt dòng hoạt động trên GUI + in ra console
+local function setActivity(text)
+    State.Activity = text
+end
+
+---------------------------------------------------------------------
+-- 5. THAM CHIẾU GAME (đã kiểm tra trong game, xem đầu file)
+---------------------------------------------------------------------
+local Sprouts = workspace:WaitForChild("Sprouts", 30)
+local FlowerZones = workspace:WaitForChild("FlowerZones", 30)
+local Collectibles = workspace:WaitForChild("Collectibles", 30)
+local HivePlatforms = workspace:WaitForChild("HivePlatforms", 30)
+
+-- require module của game an toàn (nil nếu lỗi)
+local function safeRequire(parent, ...)
+    local inst = parent
+    for _, name in ipairs({ ... }) do
+        inst = inst and inst:WaitForChild(name, 15)
+    end
+    if not inst then
+        return nil
+    end
+    local ok, mod = pcall(require, inst)
+    return ok and mod or nil
+end
+
+local ClientStatCache = safeRequire(ReplicatedStorage, "ClientStatCache")       -- dữ liệu người chơi phía client
+local LocalCollect = safeRequire(ReplicatedStorage, "Collectors", "LocalCollect") -- hàm đào pollen của game
+local HiveActivatable = safeRequire(ReplicatedStorage, "Activatables", "Hives")   -- nút Claim Hive / Make Honey
+local EggTypes = safeRequire(ReplicatedStorage, "EggTypes")                       -- định nghĩa item (lấy icon Magic Bean)
+local SprinklerDefs = safeRequire(ReplicatedStorage, "Sprinklers")               -- bảng vòi nước của game (Count từng loại)
+local PlayerActives = safeRequire(ReplicatedStorage, "PlayerActives")            -- item dùng được (Sprinkler Builder)
+
+-- Item "Sprinkler Builder": dùng khi đứng trên hoa sẽ đặt 1 vòi nước (cách game tự đặt khi bấm item)
+local SprinklerActive = nil
+if PlayerActives and type(PlayerActives.Get) == "function" then
+    local ok, act = pcall(PlayerActives.Get, "Sprinkler Builder")
+    if ok and type(act) == "table" and type(act.ClientActivate) == "function" then
+        SprinklerActive = act
+    end
+end
+
+-- Icon token Magic Bean: lấy đúng icon game dùng để vẽ token
+local MAGIC_BEAN_ICON = MAGIC_BEAN_ICON_FALLBACK
+if EggTypes and type(EggTypes.Get) == "function" then
+    local ok, def = pcall(EggTypes.Get, "MagicBean")
+    if ok and type(def) == "table" and type(def.Icon) == "string" then
+        MAGIC_BEAN_ICON = def.Icon
+    end
+end
+
+-- Thiếu thành phần bắt buộc thì báo rõ và dừng
+local missing = {}
+if not Sprouts then table.insert(missing, "workspace.Sprouts") end
+if not FlowerZones then table.insert(missing, "workspace.FlowerZones") end
+if not Collectibles then table.insert(missing, "workspace.Collectibles") end
+if not HivePlatforms then table.insert(missing, "workspace.HivePlatforms") end
+if not ClientStatCache then table.insert(missing, "ReplicatedStorage.ClientStatCache") end
+if #missing > 0 then
+    warn("[NECTRON] Thiếu thành phần game: " .. table.concat(missing, ", ") .. " – dừng.")
+    return
+end
+
+---------------------------------------------------------------------
+-- 6. WEBHOOK DISCORD (gom sự kiện, gửi theo đợt)
+---------------------------------------------------------------------
+local WebhookQueue = {}       -- danh sách embed chờ gửi
+local LastFlush = 0
+local ErrorSentAt = {}        -- lỗi -> lần báo gần nhất
+
+-- URL hợp lệ: webhook của discord.com / discordapp.com (kể cả ptb, canary)
+local function isWebhookUrl(url)
+    if type(url) ~= "string" then
+        return false
+    end
+    return url:match("^https://discord%.com/api/webhooks/%d+/[%w_%-]+$") ~= nil
+        or url:match("^https://discordapp%.com/api/webhooks/%d+/[%w_%-]+$") ~= nil
+        or url:match("^https://ptb%.discord%.com/api/webhooks/%d+/[%w_%-]+$") ~= nil
+        or url:match("^https://canary%.discord%.com/api/webhooks/%d+/[%w_%-]+$") ~= nil
+end
+
+-- Gửi 1 payload JSON tới webhook, trả về status code (hoặc nil + lỗi)
+local function postWebhook(url, payload)
+    if not httpRequest then
+        return nil, "executor không có hàm request"
+    end
+    local ok, res = pcall(httpRequest, {
+        Url = url,
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = HttpService:JSONEncode(payload),
+    })
+    if not ok then
+        return nil, tostring(res)
+    end
+    if type(res) ~= "table" then
+        return nil, "không có phản hồi"
+    end
+    return res.StatusCode, res.Body
+end
+
+-- Tóm tắt tổng phiên (dùng trong mọi embed)
+local function sessionSummary()
+    local s = Session.Stats
+    return string.format(
+        "Server: **%d** • Sprout: **%d** tìm / **%d** farm\nMagic Bean: **%d** (từ token: %d) • Token sprout: **%d**\nThời gian: **%s**",
+        s.ServersVisited, s.SproutsFound, s.SproutsFarmed, s.BeansCollected, s.BeanTokens, s.SproutTokens,
+        formatTime(activeSeconds())
+    )
+end
+
+-- Thêm 1 sự kiện vào hàng chờ webhook
+-- info: { Sprout = "...", Field = "...", Beans = n, Tokens = n, Note = "..." }
+local function pushEvent(title, info, color)
+    if not Session.Webhook or not isWebhookUrl(Session.WebhookUrl) then
+        return
+    end
+    info = info or {}
+    local fields = {}
+    local function add(name, value, inline)
+        if value ~= nil and value ~= "" then
+            table.insert(fields, { name = name, value = tostring(value), inline = inline ~= false })
+        end
+    end
+    add("Sprout", info.Sprout)
+    add("Field", info.Field)
+    add("Magic Bean", info.Beans)
+    add("Token", info.Tokens)
+    add("Ghi chú", info.Note, false)
+    add("Server ID", "`" .. game.JobId .. "`", false)
+    add("Tổng phiên", sessionSummary(), false)
+    table.insert(WebhookQueue, {
+        title = "NECTRON • " .. title,
+        color = color or 0xFFFFFF,
+        fields = fields,
+        timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+        footer = { text = "NECTRON – Magic Bean Farmer" },
+    })
+end
+
+-- Gửi hết hàng chờ (tối đa 10 embed / tin – giới hạn của Discord)
+local function flushWebhook()
+    if #WebhookQueue == 0 then
+        return
+    end
+    if not Session.Webhook or not isWebhookUrl(Session.WebhookUrl) then
+        table.clear(WebhookQueue)
+        return
+    end
+    while #WebhookQueue > 0 do
+        local batch = {}
+        for _ = 1, math.min(10, #WebhookQueue) do
+            table.insert(batch, table.remove(WebhookQueue, 1))
+        end
+        local status = postWebhook(Session.WebhookUrl, { username = "NECTRON", embeds = batch })
+        if status == 429 then
+            -- Bị giới hạn tốc độ: trả lại hàng chờ, lần sau gửi tiếp
+            for i = #batch, 1, -1 do
+                table.insert(WebhookQueue, 1, batch[i])
+            end
+            break
+        end
+    end
+    LastFlush = os.clock()
+end
+
+-- Báo lỗi: in console + webhook (cùng lỗi không báo lại trong ErrorWebhookCooldown giây)
+local function reportError(where, err)
+    local msg = tostring(where) .. ": " .. tostring(err)
+    warn("[NECTRON] " .. msg)
+    addHistory("Lỗi – " .. msg)
+    local last = ErrorSentAt[msg]
+    if not last or os.clock() - last >= CONFIG.ErrorWebhookCooldown then
+        ErrorSentAt[msg] = os.clock()
+        pushEvent("Lỗi script", { Note = msg:sub(1, 900) }, 0xFF4444)
+    end
+end
+
+---------------------------------------------------------------------
+-- 7. ĐỌC STAT THẬT (Token & Bean Tracker)
+---------------------------------------------------------------------
+-- Lấy 1 giá trị stat mới nhất từ server qua ClientStatCache:Update(path)
+-- (ClientStatCache.Update(self, path) gọi RetrievePlayerStat của game rồi cập nhật cache)
+local function fetchStat(path)
+    local ok, v = pcall(function()
+        return ClientStatCache:Update(path)
+    end)
+    if ok then
+        return v
+    end
+    return nil
+end
+
+-- Đọc 1 lượt stat: số bean đã nhận, bean trong túi, các bộ đếm token
+local function readStats()
+    local beans = fetchStat({ "Totals", "EggsReceived", "MagicBean" })
+    local inv = fetchStat({ "Eggs", "MagicBean" })
+    local coll = fetchStat({ "Totals", "Collectibles" })
+    if type(coll) ~= "table" then
+        return nil
+    end
+    local snap = {
+        Beans = tonumber(beans) or 0,              -- tổng Magic Bean đã nhận (mọi nguồn)
+        Inventory = tonumber(inv) or 0,            -- Magic Bean đang có trong túi
+        BeanTokens = tonumber(coll["Magic Bean"]) or 0, -- số token Magic Bean đã nhặt trên map
+        SproutTokens = tonumber(coll["Sprout"]) or 0,   -- số token rơi từ sprout đã nhặt
+        Types = {},                                -- "<Loại> Sprout" -> số token theo loại sprout
+    }
+    for k, v in pairs(coll) do
+        if type(k) == "string" and type(v) == "number" and k ~= "Sprout" and k:sub(-7) == " Sprout" then
+            snap.Types[k:sub(1, -8)] = v
+        end
+    end
+    return snap
+end
+
+-- Đọc stat rồi cộng phần tăng thêm vào thống kê phiên
+-- Lần đầu ở 1 server chỉ lấy mốc (không cộng), nên dữ liệu cũ không bị đếm trùng
+local function pollStats()
+    if State.PollBusy then
+        return
+    end
+    State.PollBusy = true
+    local ok, err = pcall(function()
+        local snap = readStats()
+        if not snap then
+            return
+        end
+        local last = State.LastSnap
+        State.Inventory = snap.Inventory
+        if last then
+            local s = Session.Stats
+            local dBeans = math.max(0, snap.Beans - last.Beans)
+            local dBeanTok = math.max(0, snap.BeanTokens - last.BeanTokens)
+            local dSprTok = math.max(0, snap.SproutTokens - last.SproutTokens)
+            s.BeansCollected += dBeans
+            s.BeanTokens += dBeanTok
+            s.SproutTokens += dSprTok
+            -- Loại sprout đang farm: loại nào có token tăng thì là loại đó
+            if State.FarmTypeDelta then
+                for name, value in pairs(snap.Types) do
+                    local d = value - (last.Types[name] or 0)
+                    if d > 0 then
+                        State.FarmTypeDelta[name] = (State.FarmTypeDelta[name] or 0) + d
+                    end
+                end
+            end
+            -- Bean mới: ghi lịch sử, gom lại để báo webhook theo đợt
+            if dBeans > 0 then
+                addHistory(string.format("+%d Magic Bean (token: %d) – túi: %d", dBeans, dBeanTok, snap.Inventory))
+                if State.PendingBeans == 0 then
+                    State.PendingSince = os.clock()
+                end
+                State.PendingBeans += dBeans
+                State.PendingBeanTokens += dBeanTok
+            end
+        end
+        State.LastSnap = snap
+    end)
+    State.PollBusy = false
+    if not ok then
+        reportError("Đọc stat", err)
+    end
+end
+
+-- Báo webhook số bean đã gom (gọi định kỳ hoặc khi farm xong)
+local function flushBeanBatch(force)
+    if State.PendingBeans <= 0 then
+        return
+    end
+    if force or os.clock() - State.PendingSince >= CONFIG.BeanBatchInterval then
+        pushEvent("Thu thập Magic Bean", {
+            Beans = string.format("+%d (từ token: %d) • túi: %d", State.PendingBeans, State.PendingBeanTokens, State.Inventory or 0),
+        }, 0x7CFC9A)
+        State.PendingBeans = 0
+        State.PendingBeanTokens = 0
+    end
+end
+
+---------------------------------------------------------------------
+-- 8. NHÂN VẬT + DI CHUYỂN (chỉ vòng Brain gọi các hàm này)
+---------------------------------------------------------------------
+-- Trả về character, humanoid, rootpart nếu nhân vật còn sống
+local function getCharacter()
+    local char = LocalPlayer.Character
+    if not char then
+        return nil
+    end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not hum or not root or hum.Health <= 0 then
+        return nil
+    end
+    return char, hum, root
+end
+
+-- Khoảng cách chỉ theo mặt phẳng XZ
+local function flatDistance(a, b)
+    return Vector2.new(a.X - b.X, a.Z - b.Z).Magnitude
+end
+
+-- Độ cao từ mặt đất tới tâm HumanoidRootPart khi đứng
+local function standHeight(hum, root)
+    return math.max(hum.HipHeight + root.Size.Y / 2, 3)
+end
+
+-- Tốc độ Tween / Walk hiện tại (kẹp trong giới hạn của thanh kéo)
+local function tweenSpeed()
+    return math.clamp(tonumber(Session.TweenSpeed) or CONFIG.TweenSpeedMax, CONFIG.TweenSpeedMin, CONFIG.TweenSpeedMax)
+end
+local function walkSpeed()
+    return math.clamp(tonumber(Session.WalkSpeed) or CONFIG.WalkSpeedMin, CONFIG.WalkSpeedMin, CONFIG.WalkSpeedMax)
+end
+
+-- Đặt WalkSpeed theo thanh kéo (nhớ giá trị gốc của game để trả lại khi STOP)
+local function applyWalkSpeed(hum)
+    if State.OrigWalkSpeed == nil then
+        State.OrigWalkSpeed = hum.WalkSpeed
+    end
+    local v = walkSpeed()
+    if hum.WalkSpeed ~= v then
+        hum.WalkSpeed = v
+    end
+end
+
+-- Trả WalkSpeed về giá trị gốc
+local function restoreWalkSpeed()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum and State.OrigWalkSpeed ~= nil then
+        hum.WalkSpeed = State.OrigWalkSpeed
+    end
+    State.OrigWalkSpeed = nil
+end
+
+-- Huỷ tween đang chạy
+local function cancelTween()
+    local tween = State.ActiveTween
+    State.ActiveTween = nil
+    if tween then
+        pcall(function()
+            tween:Cancel()
+        end)
+    end
+end
+
+-- Bay (tween HumanoidRootPart) tới 1 điểm, giữ vận tốc = 0 để không rơi
+-- stopFn (tuỳ chọn): trả về true thì dừng sớm và coi như xong (vd. token đã bị nhặt)
+-- Trả về true nếu tới nơi; false nếu bị STOP / chết / lỗi
+local function tweenTo(goal, token, stopFn)
+    local _, _, root = getCharacter()
+    if not root then
+        return false
+    end
+    cancelTween()
+    local dist = (root.Position - goal).Magnitude
+    if dist < 1 then
+        return true
+    end
+    local duration = dist / tweenSpeed()
+    local tween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
+        CFrame = CFrame.new(goal) * (root.CFrame - root.Position),
+    })
+    State.ActiveTween = tween
+    -- Mỗi frame triệt tiêu vận tốc để trọng lực không kéo nhân vật lệch
+    local hold = RunService.Heartbeat:Connect(function()
+        if root.Parent then
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end
+    end)
+    tween:Play()
+    local t0 = os.clock()
+    local finished = false
+    while os.clock() - t0 < duration + 2 do
+        if token ~= State.Token or State.ActiveTween ~= tween or not getCharacter() then
+            break
+        end
+        if tween.PlaybackState == Enum.PlaybackState.Completed then
+            finished = true
+            break
+        end
+        if stopFn and stopFn() then
+            pcall(function()
+                tween:Cancel()
+            end)
+            finished = true
+            break
+        end
+        task.wait() -- kiểm tra mỗi frame để dừng/chuyển hướng ngay khi chạm token
+    end
+    hold:Disconnect()
+    if State.ActiveTween == tween then
+        State.ActiveTween = nil
+    end
+    if not finished then
+        pcall(function()
+            tween:Cancel()
+        end)
+    end
+    return finished
+end
+
+-- Đi bộ tới 1 điểm (dùng trong field, khoảng ngắn). Tự nhảy khi kẹt.
+-- stopFn (tuỳ chọn): trả về true thì dừng sớm (vd. token đã bị nhặt)
+local function walkTo(goal, token, timeout, stopFn)
+    local _, hum, root = getCharacter()
+    if not hum then
+        return false
+    end
+    applyWalkSpeed(hum)
+    hum:MoveTo(goal)
+    local t0, lastMove = os.clock(), os.clock()
+    local lastPos = root.Position
+    while os.clock() - t0 < timeout do
+        if token ~= State.Token then
+            return false
+        end
+        _, hum, root = getCharacter()
+        if not root then
+            return false
+        end
+        applyWalkSpeed(hum) -- game có thể đặt lại WalkSpeed -> giữ theo thanh kéo
+        if flatDistance(root.Position, goal) <= 3 or (stopFn and stopFn()) then
+            return true
+        end
+        -- Không nhúc nhích -> nhảy và ra lệnh đi lại
+        if (root.Position - lastPos).Magnitude > 0.5 then
+            lastPos = root.Position
+            lastMove = os.clock()
+        elseif os.clock() - lastMove > 1.2 then
+            hum.Jump = true
+            hum:MoveTo(goal)
+            lastMove = os.clock()
+        end
+        task.wait(0.1)
+    end
+    return false
+end
+
+-- Dừng đi bộ tại chỗ
+local function stopWalking()
+    local _, hum, root = getCharacter()
+    if hum and root then
+        hum:MoveTo(root.Position)
+    end
+end
+
+-- Di chuyển trong field khi farm, theo chế độ người dùng chọn:
+--  "TweenWalk": đi bộ (Walk)  |  "Tween": tween hoàn toàn
+local function moveInField(goal, token, timeout, stopFn)
+    if Session.MoveMode == "Tween" then
+        return tweenTo(goal, token, stopFn)
+    end
+    return walkTo(goal, token, timeout, stopFn)
+end
+
+-- Chờ nhân vật hồi sinh (khi chết)
+local function waitForCharacter(token, timeout)
+    local t0 = os.clock()
+    while token == State.Token and os.clock() - t0 < (timeout or 30) do
+        if getCharacter() then
+            return true
+        end
+        task.wait(0.5)
+    end
+    return getCharacter() ~= nil
+end
+
+---------------------------------------------------------------------
+-- 9. FIELD (workspace.FlowerZones: Part hình hộp, mặt trên = mặt field)
+---------------------------------------------------------------------
+-- Độ cao mặt trên của field
+local function fieldTop(zone)
+    return zone.Position.Y + zone.Size.Y / 2
+end
+
+-- Vị trí có nằm trong field không (XZ trong hộp, Y trong khoảng [top-below, top+above])
+local function inField(zone, pos, below, above, margin)
+    local lp = zone.CFrame:PointToObjectSpace(pos)
+    local top = zone.Size.Y / 2
+    if lp.Y < top - below or lp.Y > top + above then
+        return false
+    end
+    margin = margin or 0
+    return math.abs(lp.X) <= zone.Size.X / 2 + margin and math.abs(lp.Z) <= zone.Size.Z / 2 + margin
+end
+
+-- Tìm field chứa vị trí (sprout nằm thấp hơn mặt field ~10 studs nên cho phép below = 30)
+local function fieldOf(pos)
+    for _, zone in ipairs(FlowerZones:GetChildren()) do
+        if zone:IsA("BasePart") and inField(zone, pos, 30, 40) then
+            return zone
+        end
+    end
+    return nil
+end
+
+-- Kẹp 1 điểm vào trong field (chừa mép) và đặt lên mặt field
+local function clampToField(zone, pos)
+    local lp = zone.CFrame:PointToObjectSpace(pos)
+    local hx = math.max(zone.Size.X / 2 - CONFIG.EdgeMargin, 0)
+    local hz = math.max(zone.Size.Z / 2 - CONFIG.EdgeMargin, 0)
+    return zone.CFrame:PointToWorldSpace(Vector3.new(
+        math.clamp(lp.X, -hx, hx),
+        zone.Size.Y / 2,
+        math.clamp(lp.Z, -hz, hz)
+    ))
+end
+
+-- Điểm đứng (độ cao HumanoidRootPart) tại 1 vị trí trên mặt field
+local function standPoint(zone, pos)
+    local _, hum, root = getCharacter()
+    local ground = clampToField(zone, pos)
+    local h = (hum and root) and standHeight(hum, root) or 3
+    return ground + Vector3.new(0, h, 0)
+end
+
+-- Điểm ngẫu nhiên quanh sprout (vành khăn FarmRadiusMin..Max) để đi đào pollen
+local function randomFarmPoint(target)
+    local center = target.Sprout.Position
+    local angle = math.random() * math.pi * 2
+    local r = CONFIG.FarmRadiusMin + math.random() * (CONFIG.FarmRadiusMax - CONFIG.FarmRadiusMin)
+    return standPoint(target.Field, center + Vector3.new(math.cos(angle) * r, 0, math.sin(angle) * r))
+end
+
+---------------------------------------------------------------------
+-- 10. TỔ ONG (nhận tổ khi vào server mới, đổi mật khi túi đầy)
+---------------------------------------------------------------------
+-- Đã có tổ chưa (game tạo LocalPlayer.Honeycomb khi nhận tổ)
+local function hasHive()
+    local hc = LocalPlayer:FindFirstChild("Honeycomb")
+    return hc ~= nil and hc.Value ~= nil
+end
+
+-- Bục tổ (Model trong workspace.HivePlatforms) của mình
+local function myPlatform()
+    for _, model in ipairs(HivePlatforms:GetChildren()) do
+        local ref = model:FindFirstChild("PlayerRef")
+        if ref and ref.Value == LocalPlayer then
+            return model
+        end
+    end
+    return nil
+end
+
+-- Điểm đứng trên bục tổ (nút của game chỉ hiện khi đứng trong 10 studs phía trên bục)
+local function platformStandPoint(model)
+    local part = model:FindFirstChild("Platform")
+    local _, hum, root = getCharacter()
+    if not part or not hum then
+        return nil
+    end
+    return part.Position + Vector3.new(0, part.Size.Y / 2 + standHeight(hum, root), 0)
+end
+
+-- Chữ trên nút E của tổ (dùng đúng hàm của game: "Claim Hive", "Make Honey", ...)
+local function hiveButtonText(model)
+    if not HiveActivatable or type(HiveActivatable.ButtonText) ~= "function" then
+        return nil
+    end
+    local ok, text = pcall(HiveActivatable.ButtonText, LocalPlayer, model)
+    return ok and text or nil
+end
+
+-- Bấm nút E của tổ (hàm ButtonEffect của game; chạy luồng riêng vì có thể chờ server)
+local function pressHiveButton(model)
+    if HiveActivatable and type(HiveActivatable.ButtonEffect) == "function" then
+        task.spawn(pcall, HiveActivatable.ButtonEffect, LocalPlayer, model)
+        return true
+    end
+    return false
+end
+
+-- Nhận tổ trống gần nhất (cần tổ để ong ra đồng và đổi mật)
+local function claimHive(token)
+    if hasHive() then
+        return true
+    end
+    local _, _, root = getCharacter()
+    if not root then
+        return false
+    end
+    -- Danh sách bục trống, gần trước
+    local free = {}
+    for _, model in ipairs(HivePlatforms:GetChildren()) do
+        local ref = model:FindFirstChild("PlayerRef")
+        local part = model:FindFirstChild("Platform")
+        if ref and part and ref.Value == nil then
+            table.insert(free, { Model = model, Dist = (part.Position - root.Position).Magnitude })
+        end
+    end
+    table.sort(free, function(a, b)
+        return a.Dist < b.Dist
+    end)
+    if #free == 0 then
+        addHistory("Server hết tổ trống – farm không có ong")
+        return false
+    end
+    for _, entry in ipairs(free) do
+        if token ~= State.Token or hasHive() then
+            break
+        end
+        setActivity("Đang nhận tổ ong...")
+        local goal = platformStandPoint(entry.Model)
+        if goal and tweenTo(goal, token) then
+            -- Chờ nút "Claim Hive" hiện ra rồi bấm
+            local t0 = os.clock()
+            while os.clock() - t0 < 3 and token == State.Token and hiveButtonText(entry.Model) ~= "Claim Hive" do
+                task.wait(0.1)
+            end
+            if hiveButtonText(entry.Model) == "Claim Hive" then
+                pressHiveButton(entry.Model)
+                local t1 = os.clock()
+                while os.clock() - t1 < 6 and token == State.Token and not hasHive() do
+                    task.wait(0.2)
+                end
+            end
+        end
+    end
+    if hasHive() then
+        addHistory("Đã nhận tổ ong")
+        return true
+    end
+    return false
+end
+
+-- Túi pollen gần đầy chưa (đọc LocalPlayer.CoreStats.Pollen / Capacity)
+local function bagFull()
+    local stats = LocalPlayer:FindFirstChild("CoreStats")
+    local pollen = stats and stats:FindFirstChild("Pollen")
+    local cap = stats and stats:FindFirstChild("Capacity")
+    if not pollen or not cap or cap.Value <= 0 then
+        return false
+    end
+    return pollen.Value >= cap.Value * CONFIG.ConvertAt
+end
+
+-- Pollen hiện tại trong túi
+local function bagPollen()
+    local stats = LocalPlayer:FindFirstChild("CoreStats")
+    local pollen = stats and stats:FindFirstChild("Pollen")
+    return pollen and pollen.Value or 0
+end
+
+-- Về tổ đổi mật, chờ tới khi túi trống
+local function convertHoney(token)
+    local model = myPlatform()
+    if not model then
+        return false
+    end
+    State.Phase = "Convert"
+    if CONFIG.ResetWhenFull then
+        -- Reset nhân vật: game cho hồi sinh ngay tại tổ, nhanh hơn bay về.
+        -- (Đã test: reset KHÔNG làm mất pollen trong túi, nên vẫn phải bấm Make Honey để làm trống túi.)
+        setActivity("Túi đầy – reset nhân vật về tổ...")
+        cancelTween()
+        local oldChar = LocalPlayer.Character
+        local _, hum = getCharacter()
+        if hum then
+            hum.Health = 0
+        end
+        -- Chờ nhân vật mới xuất hiện và sống
+        local t0 = os.clock()
+        while token == State.Token and os.clock() - t0 < 30 do
+            if LocalPlayer.Character ~= oldChar and getCharacter() then
+                break
+            end
+            task.wait(0.2)
+        end
+        if token ~= State.Token or not getCharacter() then
+            return false
+        end
+        task.wait(0.5) -- cho nhân vật đứng vững
+    end
+    setActivity("Túi đầy – đổi mật ở tổ...")
+    local goal = platformStandPoint(model)
+    if not goal or not tweenTo(goal, token) then
+        return false
+    end
+    task.wait(0.3)
+    if hiveButtonText(model) == "Make Honey" then
+        pressHiveButton(model)
+    end
+    local t0 = os.clock()
+    while token == State.Token and os.clock() - t0 < CONFIG.ConvertTimeout do
+        if not getCharacter() then
+            return false
+        end
+        if bagPollen() <= 0 then
+            break
+        end
+        -- Bị đẩy ra khỏi bục -> quay lại
+        local _, _, root = getCharacter()
+        if root and flatDistance(root.Position, goal) > 8 then
+            tweenTo(goal, token)
+        end
+        task.wait(0.5)
+    end
+    return token == State.Token
+end
+
+---------------------------------------------------------------------
+-- 10b. VÒI NƯỚC (SPRINKLER) – đặt đủ số lượng quanh sprout khi farm
+---------------------------------------------------------------------
+-- Vòi người chơi đang trang bị + số vòi được đặt
+-- (ClientStatCache.EquippedSprinkler, Count lấy từ module Sprinklers của game:
+--  Basic Sprinkler 1, Silver Soakers 2, Golden Gushers 3, Diamond Drenchers 4, The Supreme Saturator 1)
+local function equippedSprinkler()
+    local ok, data = pcall(function()
+        return ClientStatCache:Get()
+    end)
+    local name = ok and type(data) == "table" and data.EquippedSprinkler or nil
+    if type(name) ~= "string" or name == "None" or not SprinklerDefs then
+        return nil, 0
+    end
+    local okCount, count = pcall(SprinklerDefs.GetStat, name, "Count")
+    return name, (okCount and tonumber(count)) or 0
+end
+
+-- Số vòi của mình đang có trong field
+local function mySprinklersIn(zone)
+    local n = 0
+    for model in pairs(State.MySprinklers) do
+        if model.Parent and inField(zone, model:GetPivot().Position, 15, 30) then
+            n += 1
+        end
+    end
+    return n
+end
+
+-- Đặt đủ số vòi quanh sprout (mỗi vòi 1 góc trên vòng tròn bán kính SprinklerRing)
+-- Server tự xoá vòi cũ của mình ở field khác khi đặt quá số lượng cho phép.
+local function placeSprinklers(target, token)
+    if not SprinklerActive then
+        return
+    end
+    local name, count = equippedSprinkler()
+    if not name or count <= 0 then
+        return
+    end
+    if mySprinklersIn(target.Field) >= count then
+        return -- field này đã đủ vòi
+    end
+    local gadgets = workspace:FindFirstChild("Gadgets")
+    if not gadgets then
+        return
+    end
+    State.Phase = "Sprinkler"
+    local placed = 0
+    local offset = math.random() * math.pi * 2 -- xoay ngẫu nhiên để vòi không trùng chỗ người khác
+    for i = 1, count do
+        if token ~= State.Token then
+            return
+        end
+        setActivity(string.format("Đặt vòi %s (%d/%d)...", name, i, count))
+        local angle = offset + (i - 1) / count * math.pi * 2
+        local center = target.Sprout.Position
+        local spot = standPoint(target.Field, center + Vector3.new(
+            math.cos(angle) * CONFIG.SprinklerRing, 0, math.sin(angle) * CONFIG.SprinklerRing))
+        if tweenTo(spot, token) then
+            task.wait(0.2) -- cho nhân vật đứng yên trên hoa
+            -- Nhớ các vòi đang có để nhận ra vòi mới của mình
+            local before = {}
+            for _, c in ipairs(gadgets:GetChildren()) do
+                before[c] = true
+            end
+            pcall(SprinklerActive.ClientActivate, SprinklerActive)
+            local t0 = os.clock()
+            local newModel
+            while not newModel and token == State.Token and os.clock() - t0 < CONFIG.SprinklerPlaceWait do
+                for _, c in ipairs(gadgets:GetChildren()) do
+                    if not before[c] and c.Name == name then
+                        newModel = c
+                        break
+                    end
+                end
+                task.wait(0.1)
+            end
+            if newModel then
+                State.MySprinklers[newModel] = true
+                placed += 1
+            end
+            -- Hồi chiêu của Sprinkler Builder trước khi đặt vòi tiếp theo
+            local wait = CONFIG.SprinklerCooldown - (os.clock() - t0)
+            if wait > 0 and i < count then
+                task.wait(wait)
+            end
+        end
+    end
+    addHistory(string.format("Đặt %d/%d vòi %s ở %s", placed, count, name, target.Field.Name))
+end
+
+---------------------------------------------------------------------
+-- 11. SPROUT
+---------------------------------------------------------------------
+-- Chữ trên bảng của sprout (thông tin thô từ game, chỉ để hiển thị)
+local function sproutBoardText(sprout)
+    local guiPos = sprout:FindFirstChild("GuiPos")
+    local gui = guiPos and guiPos:FindFirstChild("Gui")
+    if not gui then
+        return ""
+    end
+    local parts = {}
+    for _, d in ipairs(gui:GetDescendants()) do
+        if d:IsA("TextLabel") and d.Text ~= "" then
+            table.insert(parts, d.Text)
+        end
+    end
+    return table.concat(parts, " | ")
+end
+
+-- Số pollen còn lại trên bảng sprout (game hiện dạng "🌸380,626"): bóc chữ số ra. nil nếu không đọc được
+local function parsePollen(text)
+    local digits = string.gsub(text or "", "%D", "")
+    if digits == "" then
+        return nil
+    end
+    return tonumber(digits)
+end
+
+-- Pollen còn lại của 1 sprout (đọc TextLabel đầu tiên có số trên bảng GuiPos.Gui)
+local function sproutPollenLeft(sprout)
+    local guiPos = sprout and sprout:FindFirstChild("GuiPos")
+    local gui = guiPos and guiPos:FindFirstChild("Gui")
+    if not gui then
+        return nil
+    end
+    for _, d in ipairs(gui:GetDescendants()) do
+        if d:IsA("TextLabel") then
+            local n = parsePollen(d.Text)
+            if n then
+                return n
+            end
+        end
+    end
+    return nil
+end
+
+-- Số có dấu phẩy ngăn cách hàng nghìn: 380626 -> "380,626"
+local function formatNumber(n)
+    local s = tostring(math.floor(n))
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+    return (out:gsub("^,", ""))
+end
+
+-- Danh sách sprout hiện có (chỉ MeshPart/BasePart tên "Sprout" nằm trong 1 field)
+local function listSprouts()
+    local list = {}
+    for _, child in ipairs(Sprouts:GetChildren()) do
+        if child.Name == "Sprout" and child:IsA("BasePart") and not State.Skipped[child] then
+            local zone = fieldOf(child.Position)
+            if zone then
+                table.insert(list, { Sprout = child, Field = zone })
+            end
+        end
+    end
+    -- Gần nhân vật trước
+    local _, _, root = getCharacter()
+    if root then
+        table.sort(list, function(a, b)
+            return flatDistance(a.Sprout.Position, root.Position) < flatDistance(b.Sprout.Position, root.Position)
+        end)
+    end
+    return list
+end
+
+-- Sprout còn tồn tại không
+local function sproutAlive(target)
+    return target.Sprout.Parent == Sprouts
+end
+
+-- Đếm "tìm thấy" + báo webhook cho sprout mới
+local function registerFound(list)
+    for _, entry in ipairs(list) do
+        if not State.Found[entry.Sprout] then
+            State.Found[entry.Sprout] = true
+            Session.Stats.SproutsFound += 1
+            local board = sproutBoardText(entry.Sprout)
+            addHistory("Tìm thấy sprout ở " .. entry.Field.Name)
+            pushEvent("Tìm thấy Sprout", {
+                Sprout = "Loại xác định khi nhặt token đầu tiên",
+                Field = entry.Field.Name,
+                Note = board ~= "" and ("Bảng sprout: " .. board:sub(1, 200)) or nil,
+            }, 0xFFFFFF)
+        end
+    end
+end
+
+-- Loại sprout đang farm (loại có nhiều token tăng nhất trong lần farm này)
+local function farmSproutType()
+    local best, bestN = nil, 0
+    for name, n in pairs(State.FarmTypeDelta or {}) do
+        if n > bestN then
+            best, bestN = name, n
+        end
+    end
+    return best and (best .. " Sprout") or "Chưa xác định"
+end
+
+---------------------------------------------------------------------
+-- 12. TOKEN
+---------------------------------------------------------------------
+-- Ghi lại lúc mỗi token xuất hiện để biết tuổi token.
+-- Token thường của game có thời hạn (mặc định 10 giây, token sprout cũng tự biến mất),
+-- còn token thưởng cố định quanh map (treasure, Permanent) nằm mãi -> tuổi lớn = token thưởng.
+local TokenSeenAt = {} -- token -> os.clock() lúc xuất hiện (vòng dịch vụ dọn token đã mất)
+for _, tok in ipairs(Collectibles:GetChildren()) do
+    TokenSeenAt[tok] = os.clock() -- token có sẵn lúc chạy script: tính tuổi từ bây giờ
+end
+table.insert(State.Connections, Collectibles.ChildAdded:Connect(function(tok)
+    TokenSeenAt[tok] = os.clock()
+end))
+
+-- Token thưởng cố định quanh map? (không nhặt lúc farm, vì đứng trên nó sẽ bị kẹt)
+--  * decal mờ ~0.7: token thưởng đã nhận rồi (game làm mờ theo danh sách Treasures của người chơi)
+--  * tồn tại quá PermanentTokenAge giây: token cố định chưa nhận
+local function isRewardToken(tok)
+    local decal = tok:FindFirstChild("FrontDecal")
+    if decal and decal:IsA("Decal") and decal.Transparency >= TOKEN_DECAL_USED then
+        return true
+    end
+    local seen = TokenSeenAt[tok]
+    return seen ~= nil and os.clock() - seen > CONFIG.PermanentTokenAge
+end
+
+-- Token còn nhặt được không (bỏ qua token thưởng cố định)
+local function tokenValid(tok)
+    if tok.Parent ~= Collectibles or not tok:IsA("BasePart") then
+        return false
+    end
+    if isRewardToken(tok) then
+        return false
+    end
+    if math.abs(tok.Orientation.Z) > TOKEN_COLLECT_TILT then
+        return false
+    end
+    return true
+end
+
+-- Token Magic Bean? (so icon với icon game dùng cho Magic Bean)
+local function isBeanToken(tok)
+    local decal = tok:FindFirstChild("FrontDecal")
+    return decal ~= nil and decal:IsA("Decal") and decal.Texture == MAGIC_BEAN_ICON
+end
+
+-- Nhận diện token theo icon (lấy đúng icon game dùng để vẽ token):
+--  * token item: icon trùng icon của 1 item trong EggTypes (Treat, Blueberry, Star Jelly, ...)
+--  * token honey: icon của Collectibles.GetVisuals({Item = {Category = "Honey"}})
+--  * còn lại: token kỹ năng của ong (Haste, Focus, Bomb, ...) và loại khác
+local ItemIconNames = {} -- icon -> { tên item, ... } (nhiều item có thể dùng chung icon, vd. các loại Jelly)
+if EggTypes and type(EggTypes.GetTypes) == "function" then
+    local ok, types = pcall(EggTypes.GetTypes)
+    if ok and type(types) == "table" then
+        for name, def in pairs(types) do
+            if type(name) == "string" and type(def) == "table" and type(def.Icon) == "string" then
+                ItemIconNames[def.Icon] = ItemIconNames[def.Icon] or {}
+                table.insert(ItemIconNames[def.Icon], name)
+            end
+        end
+    end
+end
+
+local HONEY_ICON = "rbxassetid://1472135114" -- dự phòng; giá trị thật lấy từ game bên dưới
+do
+    local CollectiblesModule = safeRequire(ReplicatedStorage, "Collectibles")
+    if CollectiblesModule and type(CollectiblesModule.GetVisuals) == "function" then
+        local ok, _, icon = pcall(CollectiblesModule.GetVisuals, { Item = { Category = "Honey", Amount = 1 } })
+        if ok and type(icon) == "string" then
+            HONEY_ICON = icon
+        end
+    end
+end
+
+-- Hạng của từng item (1 = VIP, 2 = Hiếm, 3 = Trung bình) và danh sách item bỏ qua, lấy từ CONFIG
+local RareRank, SkipItem = {}, {}
+for tier, names in ipairs(CONFIG.TokenTiers) do
+    for _, name in ipairs(names) do
+        if RareRank[name] == nil or tier < RareRank[name] then
+            RareRank[name] = tier
+        end
+    end
+end
+for _, name in ipairs(CONFIG.SkipSweepItems) do
+    SkipItem[name] = true
+end
+local NORMAL_RANK = #CONFIG.TokenTiers + 1 -- item không có trong 3 hạng: nhặt sau cùng
+
+-- Hạng của token sau khi sprout nổ: số nhỏ = nhặt trước; nil = KHÔNG nhặt
+-- (bỏ token honey, token Treat và token kỹ năng của ong)
+local function sweepRank(tok)
+    local decal = tok:FindFirstChild("FrontDecal")
+    local icon = decal and decal:IsA("Decal") and decal.Texture or nil
+    if not icon or icon == HONEY_ICON then
+        return nil
+    end
+    local names = ItemIconNames[icon]
+    if not names then
+        return nil -- không phải token item -> token kỹ năng của ong / loại khác
+    end
+    local rank
+    for _, name in ipairs(names) do
+        if RareRank[name] then
+            rank = math.min(rank or math.huge, RareRank[name])
+        elseif not SkipItem[name] then
+            rank = math.min(rank or math.huge, NORMAL_RANK)
+        end
+    end
+    return rank
+end
+
+-- Token tốt nhất trong field
+--  sweep = false (đang farm): Magic Bean trước, sau đó gần nhất, nhặt mọi token
+--  sweep = true (sprout đã nổ): chỉ token item, hạng cao trước (theo TokenTiers), cùng hạng thì gần trước
+local function bestToken(zone, sweep)
+    local _, _, root = getCharacter()
+    if not root then
+        return nil
+    end
+    local best, bestScore = nil, math.huge
+    local now = os.clock()
+    for _, tok in ipairs(Collectibles:GetChildren()) do
+        local ignoreUntil = State.IgnoredTokens[tok]
+        if (not ignoreUntil or now >= ignoreUntil) and tokenValid(tok) and inField(zone, tok.Position, 10, 25) then
+            local score = flatDistance(tok.Position, root.Position)
+            if sweep then
+                local rank = sweepRank(tok)
+                score = rank and (rank * 10000 + score) or math.huge -- nil = không nhặt
+            elseif isBeanToken(tok) then
+                score -= 10000
+            end
+            if score < bestScore then
+                best, bestScore = tok, score
+            end
+        end
+    end
+    return best
+end
+
+-- Đi nhặt 1 token (server tính đã nhặt khi nhân vật cách token < 5 studs)
+-- deadline (tuỳ chọn): os.clock() phải dừng (dùng cho 15 giây sau khi sprout nổ)
+local function collectToken(zone, tok, token, deadline)
+    local goal = standPoint(zone, tok.Position)
+    -- Dừng ngay khi token biến mất, đã tới đủ gần (không cần tới đúng tâm token) hoặc hết giờ
+    local reached = moveInField(goal, token, 4, function()
+        if not tokenValid(tok) or (deadline and os.clock() >= deadline) then
+            return true
+        end
+        local _, _, root = getCharacter()
+        return root ~= nil and flatDistance(root.Position, tok.Position) <= CONFIG.TokenReach
+    end)
+    if not tokenValid(tok) then
+        return -- đã nhặt xong
+    end
+    if deadline and os.clock() >= deadline then
+        return -- hết giờ, không tính là đã chạm token
+    end
+    if not reached then
+        -- Không tới được -> bỏ qua token này 8 giây
+        State.IgnoredTokens[tok] = os.clock() + 8
+        return
+    end
+    -- Đã chạm token: KHÔNG đứng chờ server xác nhận, đi tiếp sang token khác ngay.
+    -- Token này tạm bỏ qua TokenPendingTime giây; chạm 3 lần vẫn còn -> token không nhặt được, bỏ qua lâu.
+    local tries = (State.TokenTries[tok] or 0) + 1
+    State.TokenTries[tok] = tries
+    if tries >= 3 then
+        State.IgnoredTokens[tok] = os.clock() + CONFIG.StuckTokenIgnore
+    else
+        State.IgnoredTokens[tok] = os.clock() + CONFIG.TokenPendingTime
+    end
+end
+
+---------------------------------------------------------------------
+-- 13. FARM 1 SPROUT
+---------------------------------------------------------------------
+local function farmSprout(target, token)
+    local s = Session.Stats
+    local before = { Beans = s.BeansCollected, BeanTokens = s.BeanTokens, SproutTokens = s.SproutTokens }
+
+    -- Mốc stat + bắt đầu theo dõi loại sprout
+    pollStats()
+    State.FarmTypeDelta = {}
+
+    addHistory("Bắt đầu farm sprout ở " .. target.Field.Name)
+    local left = sproutPollenLeft(target.Sprout)
+    pushEvent("Bắt đầu farm", {
+        Field = target.Field.Name,
+        Note = left and ("Pollen còn lại tới khi nổ: " .. formatNumber(left)) or nil,
+    }, 0xDDDDDD)
+
+    State.Phase = "Travel"
+    State.CurrentTarget = target
+    setActivity("Bay tới " .. target.Field.Name .. "...")
+    tweenTo(randomFarmPoint(target), token)
+
+    -- Đặt đủ vòi nước quanh sprout (theo loại vòi đang trang bị)
+    placeSprinklers(target, token)
+
+    local t0 = os.clock()
+    local popped, timedOut = false, false
+    local poppedAt = nil -- os.clock() lúc phát hiện sprout nổ
+    State.Phase = "Farm"
+    State.CollectorActive = true
+
+    while token == State.Token do
+        -- Chết: chờ hồi sinh rồi bay lại
+        if not getCharacter() then
+            State.CollectorActive = false
+            setActivity("Nhân vật chết – chờ hồi sinh...")
+            if not waitForCharacter(token, 30) then
+                break
+            end
+            tweenTo(randomFarmPoint(target), token)
+            State.CollectorActive = true
+        end
+
+        -- Sprout biến mất: kiểm tra có sprout thay thế cùng field không, nếu không là đã nổ
+        if not sproutAlive(target) then
+            poppedAt = os.clock()
+            task.wait(1.5)
+            local replacement
+            for _, entry in ipairs(listSprouts()) do
+                if entry.Field == target.Field then
+                    replacement = entry
+                    break
+                end
+            end
+            if replacement then
+                target.Sprout = replacement.Sprout
+                State.Found[replacement.Sprout] = true
+            else
+                popped = true
+                break
+            end
+        end
+
+        -- Quá thời gian cho phép
+        if os.clock() - t0 > CONFIG.MaxFarmTime then
+            timedOut = true
+            State.Skipped[target.Sprout] = true
+            break
+        end
+
+        -- Túi đầy: về tổ đổi mật rồi quay lại
+        if bagFull() then
+            State.CollectorActive = false
+            if not convertHoney(token) then
+                if token ~= State.Token then
+                    break
+                end
+            end
+            State.Phase = "Farm"
+            tweenTo(randomFarmPoint(target), token)
+            State.CollectorActive = true
+        end
+
+        local _, _, root = getCharacter()
+        if root and not inField(target.Field, root.Position, 15, 30) then
+            -- Lạc khỏi field -> bay lại
+            tweenTo(randomFarmPoint(target), token)
+        else
+            -- Ưu tiên token trong field, không có thì đi lòng vòng quanh sprout để đào pollen
+            local tok = bestToken(target.Field)
+            if tok then
+                setActivity(string.format("Farm %s – nhặt token (%s)", target.Field.Name, formatTime(os.clock() - t0)))
+                collectToken(target.Field, tok, token)
+            else
+                setActivity(string.format("Farm %s – đào pollen (%s)", target.Field.Name, formatTime(os.clock() - t0)))
+                moveInField(randomFarmPoint(target), token, 4)
+            end
+        end
+        task.wait()
+    end
+
+    -- Sprout đã nổ: nhặt token đúng SweepDuration giây tính từ lúc nổ, rồi sang việc tiếp theo
+    -- Chỉ nhặt token item, rare trước; bỏ token honey, Treat và token kỹ năng của ong
+    if popped and token == State.Token then
+        State.Phase = "Sweep"
+        local sweepEnd = (poppedAt or os.clock()) + CONFIG.SweepDuration
+        while token == State.Token and os.clock() < sweepEnd do
+            if not getCharacter() then
+                if not waitForCharacter(token, 30) then
+                    break
+                end
+                tweenTo(standPoint(target.Field, target.Sprout.Position), token)
+            end
+            setActivity(string.format("Sprout đã nổ – nhặt token rare (còn %ds)", math.max(0, math.ceil(sweepEnd - os.clock()))))
+            local tok = bestToken(target.Field, true)
+            if tok then
+                collectToken(target.Field, tok, token, sweepEnd)
+            else
+                task.wait(0.1) -- chưa có token cần nhặt: chờ token rơi xuống
+            end
+        end
+    end
+
+    State.CollectorActive = false
+    State.CurrentTarget = nil
+    stopWalking()
+
+    -- Chờ server ghi nhận rồi đọc stat lần cuối
+    task.wait(1)
+    pollStats()
+    local sproutType = farmSproutType()
+    State.FarmTypeDelta = nil
+
+    local dBeans = s.BeansCollected - before.Beans
+    local dBeanTok = s.BeanTokens - before.BeanTokens
+    local dTokens = s.SproutTokens - before.SproutTokens
+    if popped then
+        s.SproutsFarmed += 1
+    end
+
+    local result = popped and "Hoàn thành" or (timedOut and "Quá thời gian – bỏ qua" or "Đã dừng")
+    addHistory(string.format("%s farm %s ở %s: +%d bean, +%d token", result, sproutType, target.Field.Name, dBeans, dTokens))
+    flushBeanBatch(true)
+    pushEvent(popped and "Hoàn thành farm" or ("Kết thúc farm – " .. result), {
+        Sprout = sproutType,
+        Field = target.Field.Name,
+        Beans = string.format("+%d (từ token: %d)", dBeans, dBeanTok),
+        Tokens = string.format("+%d token sprout", dTokens),
+        Note = "Thời gian farm: " .. formatTime(os.clock() - t0),
+    }, popped and 0x7CFC9A or 0xFFB347)
+    saveSession()
+end
+
+---------------------------------------------------------------------
+-- 14. SERVER HOP
+---------------------------------------------------------------------
+-- Danh sách server đã ghé (jobId -> os.time), bỏ mục quá cũ
+local function loadVisited()
+    local data = readJson(VISITED_PATH) or {}
+    local now = os.time()
+    local clean = {}
+    for id, t in pairs(data) do
+        if type(id) == "string" and type(t) == "number" and now - t < CONFIG.VisitedTTL then
+            clean[id] = t
+        end
+    end
+    return clean
+end
+
+local function markVisited(jobId)
+    if jobId == nil or jobId == "" then
+        return
+    end
+    local data = loadVisited()
+    data[jobId] = os.time()
+    writeJson(VISITED_PATH, data)
+end
+
+-- Gọi API danh sách server public (games.roblox.com), lọc server chưa ghé và còn chỗ
+local function fetchServerCandidates()
+    if not httpRequest then
+        return {}, "executor không có hàm request"
+    end
+    local visited = loadVisited()
+    local list, cursor = {}, nil
+    for _ = 1, CONFIG.HopPages do
+        local url = string.format(
+            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&excludeFullGames=true&limit=100",
+            game.PlaceId,
+            Session.LowPop and "Asc" or "Desc" -- LOW POP bật: API trả server ít người trước
+        )
+        if cursor then
+            url ..= "&cursor=" .. HttpService:UrlEncode(cursor)
+        end
+        local res
+        for attempt = 1, 3 do
+            local ok, r = pcall(httpRequest, { Url = url, Method = "GET" })
+            res = ok and r or nil
+            if res and res.StatusCode == 429 then
+                task.wait(4 * attempt) -- bị giới hạn tốc độ, chờ rồi thử lại
+            else
+                break
+            end
+        end
+        if not res or res.StatusCode ~= 200 then
+            break
+        end
+        local ok, data = pcall(HttpService.JSONDecode, HttpService, res.Body)
+        if not ok or type(data) ~= "table" or type(data.data) ~= "table" then
+            break
+        end
+        for _, srv in ipairs(data.data) do
+            if type(srv) == "table" and type(srv.id) == "string" and srv.id ~= game.JobId and not visited[srv.id]
+                and tonumber(srv.playing) and tonumber(srv.maxPlayers) and srv.playing < srv.maxPlayers then
+                table.insert(list, srv)
+            end
+        end
+        cursor = data.nextPageCursor
+        if not cursor or #list >= 60 then
+            break
+        end
+    end
+    return list
+end
+
+-- Xếp script chạy lại ở server mới (1 lần mỗi server)
+local function queueResume()
+    if State.Queued or not queueTeleport then
+        return
+    end
+    if pcall(queueTeleport, RESUME_LOADER) then
+        State.Queued = true
+    end
+end
+
+-- Chuyển sang server khác. Trả về false nếu chưa teleport được (Brain sẽ thử lại)
+local function serverHop(token, reason)
+    State.Phase = "Hop"
+    State.CollectorActive = false
+    cancelTween()
+    stopWalking()
+    markVisited(game.JobId)
+    setActivity("Đang tìm server mới...")
+
+    local candidates = fetchServerCandidates()
+    if token ~= State.Token then
+        return false
+    end
+    if #candidates == 0 then
+        setActivity("Không tìm thấy server phù hợp – thử lại sau")
+        task.wait(CONFIG.HopRetryDelay)
+        return false
+    end
+
+    -- LOW POP bật: ít người trước, chọn ngẫu nhiên trong LowPopPickTop server ít người nhất
+    -- LOW POP tắt: đông người trước (như cũ), chọn ngẫu nhiên trong HopPickTop server đông nhất
+    table.sort(candidates, function(a, b)
+        if Session.LowPop then
+            return a.playing < b.playing
+        end
+        return a.playing > b.playing
+    end)
+    local pickTop = Session.LowPop and CONFIG.LowPopPickTop or CONFIG.HopPickTop
+    local pick = candidates[math.random(1, math.min(pickTop, #candidates))]
+    markVisited(pick.id)
+
+    -- Lưu trạng thái + báo webhook trước khi rời server
+    -- (chỉ đọc stat nếu server này đã có mốc; hop sớm lúc loading thì bỏ qua cho nhanh)
+    if State.ServerReady then
+        pollStats()
+    end
+    flushBeanBatch(true)
+    Session.LastHopAt = os.time()
+    addHistory(string.format("Chuyển server (%s) -> %s (%d/%d)", reason or "", pick.id:sub(1, 8), pick.playing, pick.maxPlayers))
+    pushEvent("Chuyển server", {
+        Note = string.format("%s\nServer mới: `%s` (%d/%d người)", reason or "", pick.id, pick.playing, pick.maxPlayers),
+    }, 0x9AA0A6)
+    flushWebhook()
+    saveSession()
+    queueResume()
+
+    setActivity("Teleport tới " .. pick.id:sub(1, 8) .. "...")
+    State.TeleportFailed = nil
+    local ok, err = pcall(TeleportService.TeleportToPlaceInstance, TeleportService, game.PlaceId, pick.id, LocalPlayer)
+    if not ok then
+        reportError("Teleport", err)
+        task.wait(CONFIG.HopRetryDelay)
+        return false
+    end
+    -- Chờ rời server; quá thời gian hoặc TeleportInitFailed thì thử server khác
+    local t0 = os.clock()
+    while token == State.Token and os.clock() - t0 < CONFIG.TeleportTimeout do
+        if State.TeleportFailed then
+            reportError("Teleport thất bại", State.TeleportFailed)
+            break
+        end
+        task.wait(0.5)
+    end
+    task.wait(CONFIG.HopRetryDelay)
+    return false
+end
+
+---------------------------------------------------------------------
+-- 15. CHỜ GAME TẢI XONG Ở SERVER
+---------------------------------------------------------------------
+local function waitGameReady(token)
+    State.Phase = "Loading"
+    local deadline = os.clock() + CONFIG.LoadTimeout
+    -- Đọc dữ liệu người chơi ở luồng riêng: ClientStatCache:Get() có thể đứng chờ server,
+    -- không để nó làm treo vòng chờ (nếu không sẽ vượt quá LoadTimeout)
+    local cacheReady = false
+    task.spawn(function()
+        local ok, data = pcall(function()
+            return ClientStatCache:Get()
+        end)
+        cacheReady = ok and type(data) == "table"
+    end)
+    -- Chờ nhân vật + CoreStats + dữ liệu người chơi, tối đa LoadTimeout giây
+    while token == State.Token do
+        local stats = LocalPlayer:FindFirstChild("CoreStats")
+        if getCharacter() and stats and stats:FindFirstChild("Pollen") and cacheReady then
+            break
+        end
+        local left = deadline - os.clock()
+        if left <= 0 then
+            -- Quá thời gian: không chờ nữa, vẫn tiếp tục công việc
+            -- (farm tự chờ nhân vật nếu nhân vật chưa xuất hiện)
+            addHistory(string.format("Game chưa load xong sau %ds – vẫn tiếp tục", CONFIG.LoadTimeout))
+            return token == State.Token
+        end
+        setActivity(string.format("Chờ game tải... (%ds)", math.ceil(left)))
+        task.wait(0.25)
+    end
+    if token ~= State.Token then
+        return false
+    end
+    task.wait(CONFIG.SettleTime)
+    return token == State.Token
+end
+
+-- Đếm server + đánh dấu đã ghé (làm ngay khi vào, không cần chờ game load)
+local function countServer()
+    if Session.LastCountedJob ~= game.JobId then
+        Session.LastCountedJob = game.JobId
+        Session.Stats.ServersVisited += 1
+        addHistory("Vào server " .. game.JobId:sub(1, 8))
+        saveSession()
+    end
+    markVisited(game.JobId)
+end
+
+-- Vào server để farm: chờ game load xong (nhân vật, stat), lấy mốc stat
+local function enterServer(token)
+    if State.ServerReady then
+        return true
+    end
+    if not waitGameReady(token) then
+        return false
+    end
+    State.LastSnap = nil
+    pollStats() -- lần đầu chỉ lấy mốc
+    State.ServerReady = true
+    saveSession()
+    return true
+end
+
+---------------------------------------------------------------------
+-- 16. BRAIN – vòng lặp duy nhất điều khiển nhân vật
+---------------------------------------------------------------------
+-- Quét sprout ngay cả khi game còn đang loading:
+--  * thấy sprout -> trả về luôn
+--  * chưa thấy: tiếp tục quét tới khi game load xong (game.Loaded) + thêm `seconds` giây
+--    (chưa load xong thì sprout có thể chưa replicate, nên chưa kết luận "không có")
+local function scanFor(seconds, token)
+    local loadedAt = game:IsLoaded() and os.clock() or nil
+    while token == State.Token do
+        local list = listSprouts()
+        if #list > 0 then
+            return list
+        end
+        if not loadedAt and game:IsLoaded() then
+            loadedAt = os.clock()
+        end
+        if loadedAt and os.clock() - loadedAt >= seconds then
+            return list
+        end
+        task.wait(0.25)
+    end
+    return {}
+end
+
+local function brain(token)
+    while token == State.Token and State.Alive do
+        local ok, err = pcall(function()
+            countServer()
+
+            -- 1. Quét sprout NGAY (không chờ loading, chưa nhận tổ), không có thì hop luôn
+            State.Phase = "Scanning"
+            setActivity(game:IsLoaded() and "Đang quét sprout..." or "Đang quét sprout (game đang loading)...")
+            local list = scanFor(CONFIG.ScanTime, token)
+            if token ~= State.Token then
+                return
+            end
+            registerFound(list)
+
+            if #list > 0 and Session.AutoFarm then
+                -- Có sprout: lúc này mới chờ game load xong (nhân vật + stat) để farm
+                if not enterServer(token) then
+                    return
+                end
+                -- 2. Có sprout mới nhận tổ (để ong đi đào cùng và đổi mật khi túi đầy)
+                if not hasHive() then
+                    claimHive(token)
+                    if token ~= State.Token then
+                        return
+                    end
+                end
+                -- 3. Farm sprout gần nhất; xong thì vòng sau quét lại server này
+                farmSprout(list[1], token)
+                return
+            end
+
+            if Session.AutoHop then
+                serverHop(token, #list > 0 and "Đã báo sprout (Auto Farm tắt)" or "Không có sprout")
+            else
+                -- Không hop: đứng chờ sprout mới ở server này
+                State.Phase = "Idle"
+                setActivity("Auto Hop tắt – chờ sprout mới ở server này...")
+                local t0 = os.clock()
+                while token == State.Token and os.clock() - t0 < 10 do
+                    if #listSprouts() > 0 then
+                        break
+                    end
+                    task.wait(0.5)
+                end
+            end
+        end)
+        if not ok then
+            State.CollectorActive = false
+            reportError("Brain", err)
+            task.wait(3)
+        end
+        task.wait()
+    end
+end
+
+-- Vòng đào pollen: chỉ gọi hàm LocalCollect.Run của game (không di chuyển nhân vật)
+local function collectorLoop(token)
+    while token == State.Token and State.Alive do
+        if State.CollectorActive and LocalCollect and getCharacter() then
+            pcall(LocalCollect.Run)
+            local okCd, cd = pcall(LocalCollect.GetCooldownNow)
+            task.wait(math.max(okCd and tonumber(cd) or 0.2, 0.05))
+        else
+            task.wait(0.2)
+        end
+    end
+end
+
+---------------------------------------------------------------------
+-- 17. START / STOP
+---------------------------------------------------------------------
+local refreshGui -- khai báo trước, định nghĩa ở phần GUI
+
+local function startScript()
+    if State.Running then
+        return
+    end
+    State.Running = true
+    Session.Running = true
+    State.Token += 1
+    State.SegmentStart = os.clock()
+    State.ServerReady = false
+    local token = State.Token
+    addHistory("START")
+    saveSession()
+    task.spawn(brain, token)
+    task.spawn(collectorLoop, token)
+    if refreshGui then
+        refreshGui()
+    end
+end
+
+local function stopScript()
+    if not State.Running then
+        return
+    end
+    State.Token += 1          -- mọi vòng lặp cũ tự thoát
+    State.Running = false
+    Session.Running = false   -- server sau sẽ không tự START lại
+    State.CollectorActive = false
+    State.Phase = "Idle"
+    cancelTween()
+    stopWalking()
+    restoreWalkSpeed()
+    commitActiveTime()
+    State.SegmentStart = nil
+    setActivity("Đã dừng")
+    addHistory("STOP")
+    flushBeanBatch(true)
+    saveSession()
+    if refreshGui then
+        refreshGui()
+    end
+end
+
+-- Xoá thống kê phiên (giữ cài đặt + webhook)
+local function resetStats()
+    commitActiveTime()
+    Session.Stats = defaultStats()
+    Session.History = {}
+    Session.LastCountedJob = State.Running and game.JobId or ""
+    if State.Running then
+        Session.Stats.ServersVisited = 1
+        State.SegmentStart = os.clock()
+    end
+    State.LastSnap = nil
+    task.spawn(pollStats)
+    addHistory("Đã reset thống kê")
+    saveSession()
+end
+
+---------------------------------------------------------------------
+-- 18. GUI – NECTRON (đen trắng, tối giản)
+---------------------------------------------------------------------
+-- Tạo instance nhanh với bảng thuộc tính
+local function new(class, props, parent)
+    local obj = Instance.new(class)
+    for k, v in pairs(props) do
+        obj[k] = v
+    end
+    obj.Parent = parent
+    return obj
+end
+
+-- Bo góc + viền
+local function corner(obj, r)
+    new("UICorner", { CornerRadius = UDim.new(0, r or 6) }, obj)
+end
+local function stroke(obj, color, thickness)
+    new("UIStroke", { Color = color, Thickness = thickness or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, obj)
+end
+
+-- Màu
+local C_BG = Color3.fromRGB(8, 8, 8)
+local C_PANEL = Color3.fromRGB(18, 18, 18)
+local C_LINE = Color3.fromRGB(48, 48, 48)
+local C_TEXT = Color3.fromRGB(240, 240, 240)
+local C_SUB = Color3.fromRGB(140, 140, 140)
+local C_WHITE = Color3.fromRGB(255, 255, 255)
+local C_BLACK = Color3.fromRGB(0, 0, 0)
+
+local Gui = new("ScreenGui", {
+    Name = "NECTRON_MBF",
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    DisplayOrder = 50,
+}, nil)
+
+-- Chỗ đặt GUI: thử lần lượt gethui (ẩn khỏi game) -> CoreGui -> PlayerGui.
+-- Mỗi lần thử bọc pcall: tuỳ luồng chạy (vd. chạy lại sau teleport) executor có thể
+-- không cho đặt vào gethui/CoreGui ("lacking capability Plugin") -> chuyển sang chỗ kế tiếp.
+do
+    local candidates = {}
+    if type(gethui) == "function" then
+        local ok, h = pcall(gethui)
+        if ok and typeof(h) == "Instance" then
+            table.insert(candidates, h)
+        end
+    end
+    pcall(function()
+        table.insert(candidates, game:GetService("CoreGui"))
+    end)
+    table.insert(candidates, LocalPlayer:WaitForChild("PlayerGui"))
+    for _, parent in ipairs(candidates) do
+        if pcall(function()
+            Gui.Parent = parent
+        end) and Gui.Parent == parent then
+            break
+        end
+    end
+end
+
+-- Khung chính
+local Main = new("Frame", {
+    Size = UDim2.fromOffset(300, 560),
+    Position = UDim2.new(0, 24, 0.5, -280),
+    BackgroundColor3 = C_BG,
+    BorderSizePixel = 0,
+}, Gui)
+corner(Main, 10)
+stroke(Main, C_LINE, 1)
+
+-- Thanh tiêu đề (kéo để di chuyển)
+local Header = new("Frame", { Size = UDim2.new(1, 0, 0, 52), BackgroundTransparency = 1 }, Main)
+
+-- Logo NT
+local Logo = new("Frame", {
+    Size = UDim2.fromOffset(34, 34),
+    Position = UDim2.fromOffset(12, 9),
+    BackgroundColor3 = C_BLACK,
+}, Header)
+corner(Logo, 6)
+stroke(Logo, C_WHITE, 2)
+new("TextLabel", {
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    Text = "NT",
+    Font = Enum.Font.GothamBlack,
+    TextSize = 16,
+    TextColor3 = C_WHITE,
+}, Logo)
+
+new("TextLabel", {
+    Size = UDim2.new(1, -110, 0, 20),
+    Position = UDim2.fromOffset(56, 9),
+    BackgroundTransparency = 1,
+    Text = "NECTRON",
+    Font = Enum.Font.GothamBlack,
+    TextSize = 17,
+    TextColor3 = C_TEXT,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, Header)
+new("TextLabel", {
+    Size = UDim2.new(1, -110, 0, 14),
+    Position = UDim2.fromOffset(56, 29),
+    BackgroundTransparency = 1,
+    Text = "MAGIC BEAN FARMER",
+    Font = Enum.Font.GothamMedium,
+    TextSize = 10,
+    TextColor3 = C_SUB,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, Header)
+
+-- Nút thu nhỏ
+local MinBtn = new("TextButton", {
+    Size = UDim2.fromOffset(26, 26),
+    Position = UDim2.new(1, -38, 0, 13),
+    BackgroundColor3 = C_PANEL,
+    Text = "–",
+    Font = Enum.Font.GothamBold,
+    TextSize = 16,
+    TextColor3 = C_TEXT,
+    AutoButtonColor = false,
+}, Header)
+corner(MinBtn, 6)
+stroke(MinBtn, C_LINE)
+
+-- Thân (ẩn khi thu nhỏ)
+local Body = new("Frame", {
+    Size = UDim2.new(1, -24, 1, -60),
+    Position = UDim2.fromOffset(12, 54),
+    BackgroundTransparency = 1,
+}, Main)
+
+-- Bảng thống kê
+local StatsPanel = new("Frame", {
+    Size = UDim2.new(1, 0, 0, 230),
+    BackgroundColor3 = C_PANEL,
+}, Body)
+corner(StatsPanel, 8)
+stroke(StatsPanel, C_LINE)
+new("UIListLayout", { Padding = UDim.new(0, 0), SortOrder = Enum.SortOrder.LayoutOrder }, StatsPanel)
+new("UIPadding", {
+    PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+    PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
+}, StatsPanel)
+
+-- 1 dòng thống kê: nhãn bên trái, giá trị bên phải
+local function statRow(label, order)
+    local row = new("Frame", { Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, LayoutOrder = order }, StatsPanel)
+    new("TextLabel", {
+        Size = UDim2.new(0.5, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Text = label,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 12,
+        TextColor3 = C_SUB,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    return new("TextLabel", {
+        Size = UDim2.new(0.5, 0, 1, 0),
+        Position = UDim2.fromScale(0.5, 0),
+        BackgroundTransparency = 1,
+        Text = "—",
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = C_TEXT,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, row)
+end
+
+local V_Status = statRow("Script Status", 1)
+local V_Server = statRow("Current Server", 2)
+local V_Visited = statRow("Servers Visited", 3)
+local V_Sprouts = statRow("Sprouts Found", 4)
+local V_Beans = statRow("Magic Beans Collected", 5)
+local V_Tokens = statRow("Tokens Collected", 6)
+local V_Time = statRow("Farm Time", 7)
+local V_Pollen = statRow("Sprout Pollen", 8)   -- pollen còn lại tới khi sprout nổ
+local V_Activity = statRow("Activity", 9)
+
+-- Nút cơ bản
+local function makeButton(text, pos, size)
+    local b = new("TextButton", {
+        Size = size,
+        Position = pos,
+        BackgroundColor3 = C_PANEL,
+        Text = text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = C_TEXT,
+        AutoButtonColor = false,
+    }, Body)
+    corner(b, 6)
+    stroke(b, C_LINE)
+    return b
+end
+
+-- Hàng START / STOP
+local StartBtn = makeButton("START", UDim2.fromOffset(0, 240), UDim2.new(0.5, -4, 0, 34))
+local StopBtn = makeButton("STOP", UDim2.new(0.5, 4, 0, 240), UDim2.new(0.5, -4, 0, 34))
+
+-- Hàng 3 nút bật/tắt
+local HopBtn = makeButton("AUTO HOP", UDim2.fromOffset(0, 282), UDim2.new(1 / 3, -4, 0, 30))
+local FarmBtn = makeButton("AUTO FARM", UDim2.new(1 / 3, 2, 0, 282), UDim2.new(1 / 3, -4, 0, 30))
+local HookBtn = makeButton("WEBHOOK", UDim2.new(2 / 3, 4, 0, 282), UDim2.new(1 / 3, -4, 0, 30))
+for _, b in ipairs({ HopBtn, FarmBtn, HookBtn }) do
+    b.TextSize = 11
+end
+
+-- Nút chọn chế độ di chuyển: TWEEN + WALK / TWEEN
+local ModeBtn = makeButton("MOVE", UDim2.fromOffset(0, 318), UDim2.new(1, -104, 0, 28))
+
+-- Nút LOW POP: bật = ưu tiên hop server ít người
+local LowBtn = makeButton("LOW POP", UDim2.new(1, -96, 0, 318), UDim2.fromOffset(96, 28))
+LowBtn.TextSize = 11
+LowBtn.MouseButton1Click:Connect(function()
+    Session.LowPop = not Session.LowPop
+    saveSession()
+    refreshGui()
+end)
+ModeBtn.TextSize = 11
+ModeBtn.MouseButton1Click:Connect(function()
+    Session.MoveMode = (Session.MoveMode == "Tween") and "TweenWalk" or "Tween"
+    saveSession()
+    refreshGui()
+end)
+
+-- Thanh kéo: chữ + thanh trượt; kéo để đổi giá trị (số nguyên), thả chuột thì lưu session
+local function makeSlider(y, label, key, minV, maxV)
+    local frame = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 28),
+        Position = UDim2.fromOffset(0, y),
+        BackgroundTransparency = 1,
+        Active = true,
+    }, Body)
+    local text = new("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 14),
+        BackgroundTransparency = 1,
+        Text = "",
+        Font = Enum.Font.GothamMedium,
+        TextSize = 11,
+        TextColor3 = C_SUB,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, frame)
+    local track = new("Frame", {
+        Size = UDim2.new(1, -12, 0, 6),
+        Position = UDim2.fromOffset(6, 18),
+        BackgroundColor3 = C_PANEL,
+        BorderSizePixel = 0,
+    }, frame)
+    corner(track, 3)
+    stroke(track, C_LINE)
+    local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = C_WHITE, BorderSizePixel = 0 }, track)
+    corner(fill, 3)
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(12, 12),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0, 0.5),
+        BackgroundColor3 = C_WHITE,
+        BorderSizePixel = 0,
+    }, track)
+    corner(knob, 6)
+
+    -- Vẽ lại theo giá trị đang lưu
+    local function render()
+        local v = math.clamp(tonumber(Session[key]) or minV, minV, maxV)
+        local a = (v - minV) / (maxV - minV)
+        fill.Size = UDim2.fromScale(a, 1)
+        knob.Position = UDim2.fromScale(a, 0.5)
+        text.Text = string.format("%s: %d  (%d–%d)", label, v, minV, maxV)
+    end
+
+    -- Đổi giá trị theo vị trí chuột trên thanh
+    local function setFromX(x)
+        local a = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+        Session[key] = math.floor(minV + a * (maxV - minV) + 0.5)
+        render()
+    end
+
+    local dragging = false
+    local function isPress(input)
+        return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+    end
+    table.insert(State.Connections, frame.InputBegan:Connect(function(input)
+        if isPress(input) then
+            dragging = true
+            setFromX(input.Position.X)
+        end
+    end))
+    table.insert(State.Connections, UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            setFromX(input.Position.X)
+        end
+    end))
+    table.insert(State.Connections, UserInputService.InputEnded:Connect(function(input)
+        if dragging and isPress(input) then
+            dragging = false
+            saveSession()
+        end
+    end))
+    render()
+    return render
+end
+
+local renderTweenSlider = makeSlider(350, "Tween speed", "TweenSpeed", CONFIG.TweenSpeedMin, CONFIG.TweenSpeedMax)
+local renderWalkSlider = makeSlider(380, "Walk speed", "WalkSpeed", CONFIG.WalkSpeedMin, CONFIG.WalkSpeedMax)
+
+-- Ô nhập webhook + nút kiểm tra
+local UrlBox = new("TextBox", {
+    Size = UDim2.new(1, -70, 0, 30),
+    Position = UDim2.fromOffset(0, 414),
+    BackgroundColor3 = C_PANEL,
+    Text = Session.WebhookUrl,
+    PlaceholderText = "Discord Webhook URL",
+    PlaceholderColor3 = C_SUB,
+    Font = Enum.Font.Gotham,
+    TextSize = 11,
+    TextColor3 = C_TEXT,
+    ClearTextOnFocus = false,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+}, Body)
+corner(UrlBox, 6)
+stroke(UrlBox, C_LINE)
+new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, UrlBox)
+local TestBtn = makeButton("TEST", UDim2.new(1, -62, 0, 414), UDim2.fromOffset(62, 30))
+
+-- Dòng sự kiện gần nhất + nút reset
+local EventLabel = new("TextLabel", {
+    Size = UDim2.new(1, -64, 0, 40),
+    Position = UDim2.fromOffset(0, 452),
+    BackgroundTransparency = 1,
+    Text = "—",
+    Font = Enum.Font.Gotham,
+    TextSize = 11,
+    TextColor3 = C_SUB,
+    TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Top,
+}, Body)
+local ResetBtn = makeButton("RESET", UDim2.new(1, -56, 0, 454), UDim2.fromOffset(56, 22))
+ResetBtn.TextSize = 10
+ResetBtn.TextColor3 = C_SUB
+
+-- Tô màu nút bật/tắt: bật = nền trắng chữ đen
+local function paintToggle(btn, on, label)
+    btn.Text = label .. (on and " ON" or " OFF")
+    btn.BackgroundColor3 = on and C_WHITE or C_PANEL
+    btn.TextColor3 = on and C_BLACK or C_TEXT
+end
+
+-- Chữ "Sprout Pollen": pollen còn lại của sprout đang farm (hoặc sprout gần nhất)
+-- kèm thời gian ước tính tới khi nổ (từ tốc độ giảm pollen đo được)
+local function sproutPollenText()
+    local sprout
+    local target = State.CurrentTarget
+    if target and target.Sprout and target.Sprout.Parent == Sprouts then
+        sprout = target.Sprout
+    else
+        local list = listSprouts()
+        sprout = list[1] and list[1].Sprout
+    end
+    if not sprout then
+        State.PollenRate = nil
+        return "—"
+    end
+    local left = sproutPollenLeft(sprout)
+    if not left then
+        return "?"
+    end
+    -- Đo tốc độ giảm pollen (lấy mẫu mỗi >= 3 giây, làm mượt)
+    local now = os.clock()
+    local pr = State.PollenRate
+    if not pr or pr.Sprout ~= sprout then
+        State.PollenRate = { Sprout = sprout, Time = now, Value = left, Rate = nil }
+    elseif now - pr.Time >= 3 then
+        local r = (pr.Value - left) / (now - pr.Time)
+        if r >= 0 then
+            pr.Rate = pr.Rate and (pr.Rate * 0.6 + r * 0.4) or r
+        end
+        pr.Time, pr.Value = now, left
+    end
+    pr = State.PollenRate
+    if pr.Rate and pr.Rate > 0 then
+        return string.format("%s (~%s)", formatNumber(left), formatTime(left / pr.Rate))
+    end
+    return formatNumber(left)
+end
+
+-- Cập nhật toàn bộ chữ trên GUI
+refreshGui = function()
+    local s = Session.Stats
+    V_Status.Text = State.Running and "Running" or "Stopped"
+    V_Status.TextColor3 = State.Running and C_WHITE or C_SUB
+    V_Server.Text = string.format("%s (%d/%d)", game.JobId ~= "" and game.JobId:sub(1, 8) or "Studio",
+        #Players:GetPlayers(), Players.MaxPlayers)
+    V_Visited.Text = tostring(s.ServersVisited)
+    V_Sprouts.Text = string.format("%d (farm %d)", s.SproutsFound, s.SproutsFarmed)
+    V_Beans.Text = string.format("%d (túi %s)", s.BeansCollected, State.Inventory and tostring(State.Inventory) or "?")
+    V_Tokens.Text = string.format("%d sprout • %d bean", s.SproutTokens, s.BeanTokens)
+    V_Time.Text = formatTime(activeSeconds())
+    V_Pollen.Text = sproutPollenText()
+    V_Activity.Text = State.Activity
+    EventLabel.Text = State.LastEvent
+    paintToggle(HopBtn, Session.AutoHop, "HOP")
+    paintToggle(FarmBtn, Session.AutoFarm, "FARM")
+    paintToggle(HookBtn, Session.Webhook, "HOOK")
+    ModeBtn.Text = Session.MoveMode == "Tween" and "MOVE: TWEEN" or "MOVE: TWEEN + WALK"
+    paintToggle(LowBtn, Session.LowPop, "LOW POP")
+    StartBtn.BackgroundColor3 = State.Running and C_WHITE or C_PANEL
+    StartBtn.TextColor3 = State.Running and C_BLACK or C_TEXT
+end
+
+-- Kéo cửa sổ bằng thanh tiêu đề
+do
+    local dragging, dragStart, startPos
+    table.insert(State.Connections, Header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging, dragStart, startPos = true, input.Position, Main.Position
+        end
+    end))
+    table.insert(State.Connections, UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end))
+    table.insert(State.Connections, UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+end
+
+-- Thu nhỏ / mở rộng
+local minimized = false
+MinBtn.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    Body.Visible = not minimized
+    Main.Size = minimized and UDim2.fromOffset(300, 52) or UDim2.fromOffset(300, 560)
+    MinBtn.Text = minimized and "+" or "–"
+end)
+
+-- Nút START / STOP
+StartBtn.MouseButton1Click:Connect(startScript)
+StopBtn.MouseButton1Click:Connect(stopScript)
+
+-- Nút bật/tắt (lưu ngay vào session)
+HopBtn.MouseButton1Click:Connect(function()
+    Session.AutoHop = not Session.AutoHop
+    saveSession()
+    refreshGui()
+end)
+FarmBtn.MouseButton1Click:Connect(function()
+    Session.AutoFarm = not Session.AutoFarm
+    saveSession()
+    refreshGui()
+end)
+HookBtn.MouseButton1Click:Connect(function()
+    Session.Webhook = not Session.Webhook
+    saveSession()
+    refreshGui()
+end)
+
+-- Lưu URL khi rời ô nhập
+UrlBox.FocusLost:Connect(function()
+    Session.WebhookUrl = (UrlBox.Text or ""):gsub("%s", "")
+    UrlBox.Text = Session.WebhookUrl
+    saveSession()
+end)
+
+-- Nút TEST: gửi 1 tin thử, hiện kết quả trên nút (Discord trả 204 = thành công)
+local testing = false
+TestBtn.MouseButton1Click:Connect(function()
+    if testing then
+        return
+    end
+    testing = true
+    Session.WebhookUrl = (UrlBox.Text or ""):gsub("%s", "")
+    saveSession()
+    if not isWebhookUrl(Session.WebhookUrl) then
+        TestBtn.Text = "SAI URL"
+    else
+        TestBtn.Text = "..."
+        local status, body = postWebhook(Session.WebhookUrl, {
+            username = "NECTRON",
+            embeds = { {
+                title = "NECTRON • Kiểm tra kết nối",
+                description = "Webhook hoạt động.",
+                color = 0xFFFFFF,
+                fields = {
+                    { name = "Server ID", value = "`" .. game.JobId .. "`", inline = false },
+                    { name = "Tổng phiên", value = sessionSummary(), inline = false },
+                },
+                timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+            } },
+        })
+        if status == 204 or status == 200 then
+            TestBtn.Text = "OK"
+        else
+            TestBtn.Text = "LỖI " .. tostring(status or "")
+            warn("[NECTRON] Test webhook lỗi: " .. tostring(status) .. " " .. tostring(body))
+        end
+    end
+    task.wait(2.5)
+    TestBtn.Text = "TEST"
+    testing = false
+end)
+
+ResetBtn.MouseButton1Click:Connect(function()
+    resetStats()
+    refreshGui()
+end)
+
+---------------------------------------------------------------------
+-- 19. VÒNG DỊCH VỤ: cập nhật GUI, đọc stat, gửi webhook, lưu file
+---------------------------------------------------------------------
+task.spawn(function()
+    local lastPoll, lastSave, lastPrune = 0, os.clock(), os.clock()
+    while State.Alive do
+        pcall(refreshGui)
+        local now = os.clock()
+        if State.Running and State.ServerReady and now - lastPoll >= CONFIG.StatPollInterval then
+            lastPoll = now
+            task.spawn(pollStats)
+        end
+        flushBeanBatch(false)
+        if now - LastFlush >= CONFIG.WebhookFlushInterval then
+            task.spawn(flushWebhook)
+            LastFlush = now
+        end
+        -- Dọn các bảng theo dõi: bỏ Instance đã bị xoá khỏi game (mỗi 10 giây)
+        if now - lastPrune >= 10 then
+            lastPrune = now
+            for _, t in ipairs({ State.Found, State.Skipped, State.IgnoredTokens, State.TokenTries, State.MySprinklers, TokenSeenAt }) do
+                for inst in pairs(t) do
+                    if not inst.Parent then
+                        t[inst] = nil
+                    end
+                end
+            end
+        end
+        if State.Running and now - lastSave >= 20 then
+            lastSave = now
+            saveSession()
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- Teleport hỏng (server đầy / đóng ...) -> Brain thử server khác
+pcall(function()
+    table.insert(State.Connections, TeleportService.TeleportInitFailed:Connect(function(player, result, message)
+        if player == LocalPlayer then
+            State.TeleportFailed = tostring(result) .. " " .. tostring(message)
+        end
+    end))
+end)
+
+-- Mất kết nối / bị kick: báo lỗi rồi teleport sang server ngẫu nhiên, script tự chạy lại
+pcall(function()
+    table.insert(State.Connections, GuiService.ErrorMessageChanged:Connect(function()
+        local msg = GuiService:GetErrorMessage()
+        if not State.Running or msg == nil or msg == "" then
+            return
+        end
+        reportError("Mất kết nối", msg)
+        flushWebhook()
+        Session.LastHopAt = os.time()
+        saveSession()
+        queueResume()
+        task.wait(3)
+        pcall(TeleportService.Teleport, TeleportService, game.PlaceId, LocalPlayer)
+    end))
+end)
+
+-- Có sprout mới thì ghi nhận ngay (đếm + webhook), Brain sẽ farm ở lượt quét kế tiếp
+table.insert(State.Connections, Sprouts.ChildAdded:Connect(function(child)
+    if State.Running and child.Name == "Sprout" then
+        task.wait(0.5)
+        if child.Parent == Sprouts and child:IsA("BasePart") then
+            local zone = fieldOf(child.Position)
+            if zone then
+                registerFound({ { Sprout = child, Field = zone } })
+            end
+        end
+    end
+end))
+
+---------------------------------------------------------------------
+-- 20. HUỶ SCRIPT (khi chạy lại bản mới)
+---------------------------------------------------------------------
+local function destroy()
+    State.Alive = false
+    State.Token += 1
+    State.CollectorActive = false
+    cancelTween()
+    stopWalking()
+    restoreWalkSpeed()
+    commitActiveTime()
+    State.SegmentStart = nil
+    writeJson(SESSION_PATH, Session) -- giữ nguyên Session.Running để bản mới tự chạy tiếp nếu cần
+    for _, c in ipairs(State.Connections) do
+        pcall(function()
+            c:Disconnect()
+        end)
+    end
+    table.clear(State.Connections)
+    pcall(function()
+        Gui:Destroy()
+    end)
+end
+
+genv.NECTRON_MBF = {
+    Destroy = destroy,
+    Start = startScript,
+    Stop = stopScript,
+    Session = Session,
+    State = State,
+    ListSprouts = listSprouts,
+    ReadStats = readStats,
+    FetchServers = fetchServerCandidates,
+}
+
+---------------------------------------------------------------------
+-- 21. KHỞI ĐỘNG: tự START lại nếu vừa hop sang server này
+---------------------------------------------------------------------
+pcall(function()
+    if not HAS_FS then
+        return
+    end
+    local exists = isfile(SCRIPT_PATH)
+    if not exists then
+        warn("[NECTRON] Không thấy " .. SCRIPT_PATH .. " – Auto Hop sẽ không tự chạy lại script ở server mới.")
+    end
+end)
+
+refreshGui()
+if Session.Running and os.time() - (Session.LastHopAt or 0) <= CONFIG.ResumeWindow then
+    startScript()
+else
+    Session.Running = false
+    saveSession()
+end
