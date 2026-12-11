@@ -1,0 +1,606 @@
+--[[
+    BEAN POP COLLECTOR – Bee Swarm Simulator (PlaceId 1537690962)
+    ------------------------------------------------------------------
+    Bảng phụ, KHÔNG có nút bật/tắt: chạy kèm bảng farm khác.
+    Việc duy nhất: khi đậu (sprout) nổ ở field nhân vật đang đứng,
+    tự Tween đi nhặt token rơi ra theo thứ hạng 1 -> 2 -> 3, xong thì trả lại quyền điều khiển.
+
+    Cách hoạt động (đã kiểm tra trên game thật):
+      * Sprout = BasePart tên "Sprout" trong workspace.Sprouts -> biến mất = nổ
+      * Field = các Part trong workspace.FlowerZones
+      * Token = Part trong workspace.Collectibles, có Decal "FrontDecal"
+      * Icon FrontDecal = Icon của item trong ReplicatedStorage.EggTypes
+        -> tra tên hiển thị (vd "Star Egg") ra Icon rồi so với FrontDecal.Texture
+
+    Tốc độ Tween chỉnh ngay trên bảng (thanh trượt / nút - +), tự lưu vào BeanPopCollector/settings.json.
+    Thời gian / bán kính chỉnh ở mục 2 (CẤU HÌNH).
+    Chạy lại script = tự huỷ bản cũ.
+    Chuyển server: tự chạy lại ở server mới (queue_on_teleport), không cần bật lại.
+]]
+
+---------------------------------------------------------------------
+-- 0. CHẠY LẠI = HUỶ BẢN CŨ TRƯỚC
+---------------------------------------------------------------------
+local env = getgenv and getgenv() or _G
+if env.BeanPopCollector and type(env.BeanPopCollector.Destroy) == "function" then
+    pcall(env.BeanPopCollector.Destroy)
+end
+
+---------------------------------------------------------------------
+-- 1. SERVICE & ĐỐI TƯỢNG GAME
+---------------------------------------------------------------------
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+
+local LocalPlayer = Players.LocalPlayer
+local Collectibles = workspace:WaitForChild("Collectibles", 10) -- nơi game đặt token
+local Sprouts = workspace:WaitForChild("Sprouts", 10)           -- nơi game đặt sprout
+local FlowerZones = workspace:WaitForChild("FlowerZones", 10)   -- vùng của từng field
+
+if not (Collectibles and Sprouts and FlowerZones) then
+    warn("[BeanPop] Thiếu workspace.Collectibles / Sprouts / FlowerZones – dừng.")
+    return
+end
+
+---------------------------------------------------------------------
+-- 2. CẤU HÌNH
+---------------------------------------------------------------------
+local DEFAULT_SPEED = 70      -- tốc độ Tween mặc định (studs/giây), chỉnh trên bảng
+local SPEED_MIN, SPEED_MAX = 16, 200 -- giới hạn thanh tốc độ
+local SPEED_STEP = 5          -- mỗi lần bấm nút - / + đổi X studs/giây
+local SETTINGS_PATH = "BeanPopCollector/settings.json" -- nơi lưu tốc độ (giữ qua server mới)
+local SWEEP_TIME = 30         -- sau khi đậu nổ, nhặt tối đa X giây
+local EMPTY_STOP = 4          -- không còn token cần nhặt trong X giây liên tiếp -> dừng sớm
+local NEAR_FIELD = 30         -- nhân vật phải ở trong field đậu nổ (lề X studs) thì mới đi nhặt
+local TOUCH_RANGE = 3.5       -- cách token <= X studs là đã chạm -> bay sang token kế tiếp ngay (server nhặt trong ~5 studs)
+local PICKUP_RANGE = 6        -- token mất khi mình từng cách <= X studs = tính là mình nhặt
+local PENDING_TIME = 0.75     -- chạm rồi thì bỏ qua token X giây chờ server xoá (còn thì quay lại nhặt)
+local USED_DECAL_ALPHA = 0.65 -- FrontDecal mờ >= X = token thưởng đã nhận -> bỏ qua
+local COLLECT_TILT = 30       -- token đang bị nhặt thì game xoay nghiêng -> bỏ qua
+local FIELD_MARGIN = 10       -- token cách mép field <= X studs vẫn tính là trong field
+local TIER3_RADIUS = 35       -- Hạng 3 chỉ nhặt token cách nhân vật <= X studs (gần nhất trước); math.huge = nhặt hết
+local MAX_TOKEN_AGE = 120     -- token nằm trên map quá X giây = token đứng yên không nhặt được -> bỏ
+
+-- Thứ hạng ưu tiên khi đậu nổ (đúng tên hiển thị trong game)
+local TIERS = {
+    -- Hạng 1 – VIP (ưu tiên tuyệt đối)
+    {
+        "Star Egg", "Diamond Egg", "Gifted Diamond Egg", "Mythic Egg", "Gifted Mythic Egg",
+        "Choose-A-Mythic Egg", "Gold Egg", "Gifted Gold Egg", "Silver Egg", "Gifted Silver Egg", "Plastic Egg",
+        "Star Treat", "Star Jelly", "Atomic Treat", "Super Smoothie", "Purple Potion", "Tropical Drink",
+        "Magic Bean", "Festive Bean", "Night Bell",
+        "Turpentine", "Caustic Wax", "Swirled Wax", "Debug Wax",
+        "Marshmallow Bee", "Gingerbread Bear", "Spirit Petal", "Present",
+    },
+    -- Hạng 2 – Hiếm
+    {
+        "Ticket", "Stinger", "Glitter", "Glue", "Oil", "Enzymes", "Gumdrops", "Jelly Beans", "Moon Charm", "Snowflake",
+        "Red Extract", "Blue Extract",
+        "Field Dice", "Smooth Dice", "Loaded Dice",
+        "Hard Wax", "Soft Wax",
+        "Micro-Converter", "Honeysuckle", "Whirligig",
+        "Glitched Drive", "Blue Drive", "Red Drive", "White Drive", "Broken Drive",
+        "Cloud Vial", "Comforting Vial", "Invigorating Vial", "Motivating Vial", "Refreshing Vial",
+        "Satisfying Vial", "Nectar Shower Vial",
+    },
+    -- Hạng 3 – Trung bình & trái cây
+    {
+        "Royal Jelly", "Neonberry", "Bitterberry", "Pineapple", "Strawberry", "Blueberry", "Sunflower Seed", "Coconut",
+    },
+}
+
+---------------------------------------------------------------------
+-- 3. BẢNG ICON -> HẠNG (lấy icon thật từ EggTypes của game)
+---------------------------------------------------------------------
+local IconRank = {} -- icon -> hạng (1/2/3)
+local IconName = {} -- icon -> tên hiển thị (ghi lên bảng)
+
+do
+    local okReq, EggTypes = pcall(require, ReplicatedStorage:FindFirstChild("EggTypes"))
+    local okTypes, types = false, nil
+    if okReq and type(EggTypes) == "table" and type(EggTypes.GetTypes) == "function" then
+        okTypes, types = pcall(EggTypes.GetTypes)
+    end
+    if not okTypes or type(types) ~= "table" then
+        warn("[BeanPop] Không đọc được EggTypes – dừng.")
+        return
+    end
+
+    -- Tên hiển thị -> Icon
+    local nameToIcon = {}
+    for key, def in pairs(types) do
+        if type(def) == "table" and type(def.Icon) == "string" then
+            nameToIcon[def.DisplayName or key] = def.Icon
+        end
+    end
+
+    -- Gán hạng cho icon (icon dùng chung thì giữ hạng cao nhất = số nhỏ nhất)
+    local missing = {}
+    for tier, names in ipairs(TIERS) do
+        for _, name in ipairs(names) do
+            local icon = nameToIcon[name]
+            if icon then
+                if IconRank[icon] == nil or tier < IconRank[icon] then
+                    IconRank[icon] = tier
+                    IconName[icon] = name
+                end
+            else
+                table.insert(missing, name)
+            end
+        end
+    end
+    if #missing > 0 then
+        warn("[BeanPop] Không tìm thấy icon cho: " .. table.concat(missing, ", "))
+    end
+end
+
+---------------------------------------------------------------------
+-- 4. TRẠNG THÁI
+---------------------------------------------------------------------
+local State = {
+    Alive = true,           -- false khi đã huỷ script
+    Connections = {},       -- mọi kết nối sự kiện (ngắt khi huỷ)
+    PopQueue = {},          -- field có đậu vừa nổ, chờ đi nhặt
+    Ignored = {},           -- token -> bỏ qua tới thời điểm này
+    SeenAt = {},            -- token -> thời điểm xuất hiện (os.clock)
+    Tries = {},             -- token -> số lần đã chạm mà vẫn còn
+    Touched = {},           -- token -> hạng: đã vào tầm nhặt (biến mất = mình nhặt được)
+    Status = "Chờ đậu nổ…",
+    Collected = { 0, 0, 0 }, -- số token đã nhặt theo hạng
+    Pops = 0,               -- số lần đậu nổ đã xử lý
+    Speed = DEFAULT_SPEED,  -- tốc độ Tween hiện tại (người dùng chỉnh trên bảng)
+}
+
+-- Đọc tốc độ đã lưu (nếu có), kẹp vào giới hạn hợp lệ
+pcall(function()
+    if isfile and isfile(SETTINGS_PATH) then
+        local data = HttpService:JSONDecode(readfile(SETTINGS_PATH))
+        if type(data) == "table" and type(data.Speed) == "number" then
+            State.Speed = math.clamp(math.floor(data.Speed + 0.5), SPEED_MIN, SPEED_MAX)
+        end
+    end
+end)
+
+-- Lưu tốc độ ra file
+local function saveSpeed()
+    pcall(function()
+        if isfolder and makefolder and not isfolder("BeanPopCollector") then makefolder("BeanPopCollector") end
+        writefile(SETTINGS_PATH, HttpService:JSONEncode({ Speed = State.Speed }))
+    end)
+end
+
+-- Token có sẵn lúc chạy script = token cũ (đã test: có token đứng yên nhiều phút không nhặt được) -> bỏ
+for _, tok in ipairs(Collectibles:GetChildren()) do
+    State.SeenAt[tok] = -math.huge
+end
+-- Token mới xuất hiện -> ghi thời điểm
+table.insert(State.Connections, Collectibles.ChildAdded:Connect(function(tok)
+    State.SeenAt[tok] = os.clock()
+end))
+-- Token biến mất -> xoá khỏi các bảng theo dõi (tránh rò bộ nhớ)
+table.insert(State.Connections, Collectibles.ChildRemoved:Connect(function(tok)
+    State.Ignored[tok] = nil
+    State.SeenAt[tok] = nil
+    State.Tries[tok] = nil
+    -- Token mình đã chạm vừa biến mất = nhặt được -> cộng thống kê
+    local tier = State.Touched[tok]
+    if tier then
+        State.Collected[tier] += 1
+        State.Touched[tok] = nil
+    end
+end))
+
+---------------------------------------------------------------------
+-- 5. HÀM TIỆN ÍCH
+---------------------------------------------------------------------
+-- HumanoidRootPart nếu nhân vật còn sống
+local function getRoot()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not hum or not root or hum.Health <= 0 then return nil end
+    return root
+end
+
+-- Điểm pos có nằm trong field zone không (theo khung toạ độ của zone, có lề)
+local function inZone(zone, pos, margin)
+    local p = zone.CFrame:PointToObjectSpace(pos)
+    local half = zone.Size / 2
+    return math.abs(p.X) <= half.X + margin
+        and math.abs(p.Z) <= half.Z + margin
+        and math.abs(p.Y) <= 40 -- token bay hơi cao hơn mặt field
+end
+
+-- Field chứa điểm pos (nil nếu ngoài mọi field)
+local function fieldOf(pos)
+    for _, zone in ipairs(FlowerZones:GetChildren()) do
+        if zone:IsA("BasePart") and inZone(zone, pos, 5) then
+            return zone
+        end
+    end
+    return nil
+end
+
+-- Icon + decal của token
+local function tokenIcon(tok)
+    local decal = tok:FindFirstChild("FrontDecal")
+    if decal and decal:IsA("Decal") then
+        return decal.Texture, decal
+    end
+    return nil
+end
+
+-- Token còn nhặt được không
+local function tokenValid(tok)
+    if tok.Parent ~= Collectibles or not tok:IsA("BasePart") then return false end
+    local _, decal = tokenIcon(tok)
+    if not decal or decal.Transparency >= USED_DECAL_ALPHA then return false end -- token thưởng đã nhận
+    if math.abs(tok.Orientation.Z) > COLLECT_TILT then return false end           -- đang bị nhặt
+    local seen = State.SeenAt[tok]
+    if not seen or os.clock() - seen > MAX_TOKEN_AGE then return false end         -- token cũ / đứng yên
+    return true
+end
+
+-- Token tốt nhất trong field: hạng nhỏ trước, cùng hạng thì gần trước
+-- Hạng 3: chỉ lấy token ở gần nhân vật (trong TIER3_RADIUS), không bay xa chỉ vì trái cây
+local function bestToken(zone)
+    local root = getRoot()
+    if not root then return nil end
+    local now = os.clock()
+    local best, bestScore, bestTier = nil, math.huge, nil
+    for _, tok in ipairs(Collectibles:GetChildren()) do
+        local ignoreUntil = State.Ignored[tok]
+        if (not ignoreUntil or now >= ignoreUntil) and tokenValid(tok) and inZone(zone, tok.Position, FIELD_MARGIN) then
+            local tier = IconRank[(tokenIcon(tok))]
+            local dist = (tok.Position - root.Position).Magnitude
+            if tier and (tier < 3 or dist <= TIER3_RADIUS) then
+                local score = tier * 100000 + dist
+                if score < bestScore then
+                    best, bestScore, bestTier = tok, score, tier
+                end
+            end
+        end
+    end
+    return best, bestTier
+end
+
+---------------------------------------------------------------------
+-- 6. BAY LIÊN TỤC GIỮA CÁC TOKEN (1 vòng Heartbeat cho cả lượt nhặt, đổi mục tiêu ngay trong frame)
+---------------------------------------------------------------------
+-- Xoá vận tốc để nhân vật không rơi / trượt
+local function freeze(root)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+end
+
+-- Noclip: chỉ bật khi đang bay tới token; tắt bay thì bật lại va chạm đúng các part đã tắt
+local NoclipParts = {} -- part -> true: những part mình đã tắt va chạm
+local function applyNoclip()
+    local char = LocalPlayer.Character
+    if not char then return end
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") and part.CanCollide then
+            part.CanCollide = false
+            NoclipParts[part] = true
+        end
+    end
+end
+local function restoreCollision()
+    for part in pairs(NoclipParts) do
+        if part.Parent then part.CanCollide = true end
+    end
+    table.clear(NoclipParts)
+end
+
+---------------------------------------------------------------------
+-- 7. NHẶT TOKEN SAU KHI ĐẬU NỔ
+---------------------------------------------------------------------
+-- Vét token trong field đậu vừa nổ.
+-- Nhanh hơn bản cũ vì:
+--   * không đứng chờ server xác nhận: vào tầm nhặt là bay sang token kế tiếp ngay trong frame đó
+--   * không tạo / huỷ kết nối cho từng token: 1 vòng Heartbeat chạy suốt lượt nhặt
+--   * mỗi frame chọn lại token tốt nhất -> token hạng cao vừa rơi ra là đổi hướng bay ngay
+local function sweep(zone)
+    State.Pops += 1
+    local deadline = os.clock() + SWEEP_TIME
+    local emptySince = nil  -- thời điểm bắt đầu không còn token cần nhặt
+    local flying = false    -- đang bay (đang bật noclip)
+    local done = false
+
+    -- Trước mỗi bước vật lý: đang bay thì tắt va chạm (xuyên tường / núi)
+    local noclipConn = RunService.Stepped:Connect(function()
+        if flying then applyNoclip() end
+    end)
+
+    local moveConn = RunService.Heartbeat:Connect(function(dt)
+        if done then return end
+        if not State.Alive or os.clock() > deadline then
+            done = true
+            return
+        end
+        local root = getRoot()
+        if not root then return end -- nhân vật đang hồi sinh: chờ
+
+        -- Chọn token tốt nhất ngay lúc này
+        local tok, tier = bestToken(zone)
+        if not tok then
+            -- Hết token: thôi bay, trả va chạm để đứng trên đất, chờ token rơi thêm
+            if flying then
+                flying = false
+                restoreCollision()
+            end
+            emptySince = emptySince or os.clock()
+            if os.clock() - emptySince >= EMPTY_STOP then
+                done = true
+            else
+                State.Status = "Đậu nổ ở " .. zone.Name .. " – chờ token…"
+            end
+            return
+        end
+        emptySince = nil
+        flying = true
+        State.Status = string.format("→ %s (hạng %d)", IconName[(tokenIcon(tok))] or "?", tier)
+
+        local offset = tok.Position - root.Position
+        local dist = offset.Magnitude
+
+        -- Vào tầm nhặt: ghi lại để đếm khi token biến mất, rồi chuyển token khác luôn (không đứng chờ)
+        if dist <= PICKUP_RANGE then
+            State.Touched[tok] = tier
+        end
+        if dist <= TOUCH_RANGE then
+            local tries = (State.Tries[tok] or 0) + 1
+            State.Tries[tok] = tries
+            -- Tạm bỏ qua chờ server xoá token; chạm 3 lần vẫn còn = không nhặt được -> bỏ qua 60 giây
+            State.Ignored[tok] = os.clock() + (tries >= 3 and 60 or PENDING_TIME)
+            freeze(root)
+            return
+        end
+
+        -- Bước bay trong frame này = tốc độ * thời gian frame (không vượt quá token)
+        local step = math.min(dist, State.Speed * dt)
+        root.CFrame = CFrame.new(root.Position + offset.Unit * step) * (root.CFrame - root.CFrame.Position)
+        freeze(root)
+    end)
+
+    while not done do
+        task.wait()
+    end
+    moveConn:Disconnect()
+    noclipConn:Disconnect()
+    restoreCollision()
+    State.Status = "Chờ đậu nổ…"
+end
+
+-- Đậu nổ (sprout biến mất): chỉ xếp hàng nếu nhân vật đang ở field đó
+table.insert(State.Connections, Sprouts.ChildRemoved:Connect(function(child)
+    if child.Name ~= "Sprout" or not child:IsA("BasePart") then return end
+    local zone = fieldOf(child.Position)
+    local root = getRoot()
+    if zone and root and inZone(zone, root.Position, NEAR_FIELD) then
+        table.insert(State.PopQueue, zone)
+    end
+end))
+
+-- Luồng chính: chờ đậu nổ rồi vét token
+task.spawn(function()
+    while State.Alive do
+        local zone = table.remove(State.PopQueue, 1)
+        if zone then
+            sweep(zone)
+        else
+            task.wait(0.1)
+        end
+    end
+end)
+
+---------------------------------------------------------------------
+-- 8. BẢNG TRẠNG THÁI (không có nút, kéo được)
+---------------------------------------------------------------------
+local function guiParent()
+    if gethui then
+        local ok, h = pcall(gethui)
+        if ok and h then return h end
+    end
+    local ok, core = pcall(game.GetService, game, "CoreGui")
+    if ok and core then return core end
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local Gui = Instance.new("ScreenGui")
+Gui.Name = "BeanPopCollector"
+Gui.ResetOnSpawn = false
+Gui.Parent = guiParent()
+
+local Main = Instance.new("Frame")
+Main.Size = UDim2.fromOffset(250, 150)
+Main.Position = UDim2.new(0, 40, 0.5, -46)
+Main.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+Main.BorderSizePixel = 0
+Main.Active = true
+Main.Parent = Gui
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 10)
+local stroke = Instance.new("UIStroke", Main)
+stroke.Color = Color3.fromRGB(255, 190, 60)
+stroke.Transparency = 0.6
+
+-- Tạo 1 dòng chữ ở vị trí y
+local function line(y, size, color, bold)
+    local l = Instance.new("TextLabel")
+    l.BackgroundTransparency = 1
+    l.Position = UDim2.fromOffset(12, y)
+    l.Size = UDim2.new(1, -24, 0, size + 6)
+    l.Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium
+    l.TextSize = size
+    l.TextColor3 = color
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.TextTruncate = Enum.TextTruncate.AtEnd
+    l.Parent = Main
+    return l
+end
+
+local Title = line(8, 15, Color3.fromRGB(255, 190, 60), true)
+Title.Text = "🫘  Bean Pop Collector"
+local StatusLabel = line(34, 13, Color3.fromRGB(235, 235, 240))
+local StatsLabel = line(56, 12, Color3.fromRGB(160, 160, 175))
+
+-- Dòng tốc độ Tween: chữ + thanh trượt + nút - / +
+local SpeedLabel = line(82, 13, Color3.fromRGB(235, 235, 240))
+local sliding = false -- đang kéo thanh tốc độ (để không kéo luôn cả bảng)
+
+-- Tạo nút nhỏ - / +
+local function smallButton(text, x)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(26, 22)
+    b.Position = UDim2.new(0, x, 0, 110)
+    b.BackgroundColor3 = Color3.fromRGB(44, 44, 54)
+    b.Text = text
+    b.TextColor3 = Color3.fromRGB(235, 235, 240)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 14
+    b.AutoButtonColor = true
+    b.Parent = Main
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    return b
+end
+local MinusBtn = smallButton("-", 12)
+local PlusBtn = smallButton("+", 212)
+
+-- Thanh trượt giữa 2 nút
+local Bar = Instance.new("Frame")
+Bar.Position = UDim2.new(0, 46, 0, 117)
+Bar.Size = UDim2.fromOffset(158, 8)
+Bar.BackgroundColor3 = Color3.fromRGB(90, 90, 100)
+Bar.BorderSizePixel = 0
+Bar.Active = true
+Bar.Parent = Main
+Instance.new("UICorner", Bar).CornerRadius = UDim.new(1, 0)
+local Fill = Instance.new("Frame")
+Fill.BackgroundColor3 = Color3.fromRGB(255, 190, 60)
+Fill.BorderSizePixel = 0
+Fill.Parent = Bar
+Instance.new("UICorner", Fill).CornerRadius = UDim.new(1, 0)
+
+-- Vẽ lại chữ + độ dài thanh theo tốc độ hiện tại
+local function refreshSpeed()
+    SpeedLabel.Text = string.format("Tốc độ Tween: %d studs/s", State.Speed)
+    Fill.Size = UDim2.new((State.Speed - SPEED_MIN) / (SPEED_MAX - SPEED_MIN), 0, 1, 0)
+end
+refreshSpeed()
+
+-- Đặt tốc độ mới (kẹp giới hạn), có lưu file hay không
+local function setSpeed(value, save)
+    State.Speed = math.clamp(math.floor(value + 0.5), SPEED_MIN, SPEED_MAX)
+    refreshSpeed()
+    if save then saveSpeed() end
+end
+
+-- Nút - / +
+table.insert(State.Connections, MinusBtn.MouseButton1Click:Connect(function()
+    setSpeed(State.Speed - SPEED_STEP, true)
+end))
+table.insert(State.Connections, PlusBtn.MouseButton1Click:Connect(function()
+    setSpeed(State.Speed + SPEED_STEP, true)
+end))
+
+-- Kéo thanh trượt: đổi tốc độ theo vị trí chuột, thả chuột thì lưu
+local function speedFromX(x)
+    local alpha = math.clamp((x - Bar.AbsolutePosition.X) / Bar.AbsoluteSize.X, 0, 1)
+    setSpeed(SPEED_MIN + (SPEED_MAX - SPEED_MIN) * alpha, false)
+end
+table.insert(State.Connections, Bar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        sliding = true
+        speedFromX(input.Position.X)
+    end
+end))
+table.insert(State.Connections, UserInputService.InputChanged:Connect(function(input)
+    if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        speedFromX(input.Position.X)
+    end
+end))
+table.insert(State.Connections, UserInputService.InputEnded:Connect(function(input)
+    if sliding and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+        sliding = false
+        saveSpeed()
+    end
+end))
+
+-- Cập nhật chữ 5 lần/giây
+task.spawn(function()
+    while State.Alive do
+        StatusLabel.Text = State.Status
+        StatsLabel.Text = string.format("Nổ: %d  •  H1: %d  H2: %d  H3: %d",
+            State.Pops, State.Collected[1], State.Collected[2], State.Collected[3])
+        task.wait(0.2)
+    end
+end)
+
+-- Kéo bảng
+do
+    local dragging, dragStart, startPos
+    table.insert(State.Connections, Main.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging, dragStart, startPos = true, input.Position, Main.Position
+        end
+    end))
+    table.insert(State.Connections, UserInputService.InputChanged:Connect(function(input)
+        if dragging and not sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end))
+    table.insert(State.Connections, UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+end
+
+---------------------------------------------------------------------
+-- 9. HUỶ (khi chạy lại bản mới)
+---------------------------------------------------------------------
+local function destroy()
+    if not State.Alive then return end
+    State.Alive = false -- dừng vòng lặp, tween và cập nhật bảng
+    for _, c in ipairs(State.Connections) do
+        pcall(function() c:Disconnect() end)
+    end
+    table.clear(State.Connections)
+    pcall(function() Gui:Destroy() end)
+end
+
+env.BeanPopCollector = { Destroy = destroy, State = State, Sweep = sweep }
+---------------------------------------------------------------------
+-- 10. TỰ CHẠY LẠI KHI CHUYỂN SERVER
+---------------------------------------------------------------------
+-- Đoạn code này được executor giữ lại và chạy ở server mới sau khi teleport:
+-- chờ game tải xong, đúng game Bee Swarm thì đọc lại file script này rồi chạy.
+local RESUME_LOADER = [[
+if not game:IsLoaded() then game.Loaded:Wait() end
+if game.PlaceId ~= 1537690962 then return end
+local ok, src = pcall(readfile, "BeanPopCollector/script.lua")
+if ok and type(src) == "string" and #src > 0 then
+    local fn = loadstring(src)
+    if fn then task.spawn(fn) end
+end
+]]
+
+-- Hàm queue của executor (tên khác nhau tuỳ executor)
+local queueTeleport = queue_on_teleport or queueonteleport
+    or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+
+if type(queueTeleport) == "function" then
+    -- Chỉ queue 1 lần mỗi server (chạy lại script nhiều lần cũng không bị chạy trùng ở server mới)
+    if env._BeanPopQueuedJob ~= game.JobId then
+        local ok = pcall(queueTeleport, RESUME_LOADER)
+        if ok then
+            env._BeanPopQueuedJob = game.JobId
+        end
+    end
+else
+    warn("[BeanPop] Executor không có queue_on_teleport – chuyển server phải chạy lại tay.")
+end
