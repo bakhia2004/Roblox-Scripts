@@ -1,75 +1,52 @@
-
-
----------------------------------------------------------------------------------------------------------------------
--- CAI DAT (sua o day)
----------------------------------------------------------------------------------------------------------------------
+--[[
+    AUTO HIVE SLOT  v9 LITE  |  by: Tuan
+    Ban nhe: chi con nut AUTO + so tien + 1 dong trang thai. Khong hieu ung, khong hook game, khong giam lag.
+    Du lieu game (doc truc tiep tren client, 2026-12-16):
+      - Shop workspace.Shops.Mountaintop, mon "Hive Slot" (ItemCategory "HiveSlot"), san shop = Mountaintop.Floor.Value.
+      - Gia that: ReplicatedStorage.ItemPackages.GetCost(pack, stats). Honey = ClientStatCache:Get().Honey. Slot = stats.UnlockedCells (toi da 50).
+      - Lenh mua: ReplicatedStorage.Events.ClientCall("ItemPackageEvent", "Purchase", pack). DA KIEM CHUNG: mua slot #43 thanh cong (42 -> 43).
+      - Ban hack kia keo nhan vat bang AlignPosition/AlignOrientation trong HumanoidRootPart: luc di mua cac bo keo do bi tat tam, mua xong tra lai.
+]]
 local SETTINGS = {
-    -- TU DONG: mac dinh BAT, nho trong AutoHiveSlot/config_v8.json. Script KHONG BAO GIO tu tat; chi khi ban bam cong tac moi tat.
-    FLY_SPEED = 140,          -- studs/giay khi bay. CHUA CHINH: neu bi keo nguoc thi giam, neu muon nhanh thi tang tu tu
-    ARRIVE_PAD = 3.2,         -- do cao dung tren mat san shop (studs)
-    FLY_TIMEOUT_PAD = 5,      -- giay cong them vao thoi gian bay du kien truoc khi bo cuoc
-    ENTER_WAIT = 6,           -- giay cho game nhan ra minh da o trong shop (van khoa trong luc cho)
-    VERIFY_SECONDS = 7,       -- giay cho so slot tang sau khi gui lenh mua
-    BUY_TRIES = 3,            -- so lan gui lenh mua trong luc VAN KHOA o trong shop, truoc khi chiu bay ve
-    CHAIN_BUYS = true,        -- che do TU DONG: mua xong ma van du tien slot tiep thi mua luon, khong bay ve roi bay len lai
-    RETRY_COOLDOWN = 25,      -- giay nghi sau mot lan that bai truoc khi TU DONG thu lai
-    TICK = 0.25,              -- giay giua hai lan doc gia / Honey
-    RATE_WINDOW = 300,        -- giay du lieu dung de tinh Honey/phut (uoc tinh thoi gian con lai)
-    RATE_MIN_SPAN = 30,       -- can it nhat bay nhieu giay du lieu moi hien thoi gian con lai
+    FLY_SPEED = 140,        -- studs/giay
+    ARRIVE_PAD = 3.2,       -- do cao dung tren san shop
+    FLY_TIMEOUT_PAD = 5,    -- giay cong them truoc khi bo chuyen bay
+    ENTER_WAIT = 6,         -- giay cho game nhan minh da o trong shop (van khoa)
+    VERIFY_SECONDS = 7,     -- giay cho slot tang sau lenh mua
+    BUY_TRIES = 3,          -- so lan thu mua trong luc van khoa o shop
+    CHAIN_BUYS = true,      -- con du tien slot tiep thi mua luon
+    RETRY_COOLDOWN = 25,    -- giay nghi sau mot lan that bai
+    TICK = 0.5,             -- giay giua hai lan doc Honey / gia
     TOGGLE_KEY = Enum.KeyCode.RightShift,
-    UI_SCALE = 0.82,          -- co cua so (1 = co goc v8). Muon nho nua thi giam, to lai thi tang
 }
+local FOLDER, SHOP_NAME, SLOT_CATEGORY, HIVE_MAX = "AutoHiveSlot", "Mountaintop", "HiveSlot", 50
+local CONFIG_PATH = FOLDER .. "/config_v8.json"   -- giu file cu: TU DONG nho dung lua chon cua ban
 
-local FOLDER = "AutoHiveSlot"
-local CONFIG_PATH = FOLDER .. "/config_v8.json"   -- file moi cho v8: TU DONG bat dau o BAT, sau do chi doi khi ban bam
-local SHOP_NAME = "Mountaintop"            -- VERIFIED: workspace.Shops.Mountaintop ban "Hive Slot"
-local SLOT_CATEGORY = "HiveSlot"           -- VERIFIED: ItemCategory cua Part "Hive Slot"
-local HIVE_MAX = 50                        -- VERIFIED (BAS shop.lua): ItemPackages.HiveSlot.CanGive cho toi UnlockedCells + Amount <= 50
-local FALLBACK_SPOT = Vector3.new(-17, 176, -140)   -- toa do shop trong ban v6 cua ban, chi dung khi khong doc duoc FloorPart
-
----------------------------------------------------------------------------------------------------------------------
--- DICH VU + DON INSTANCE CU
----------------------------------------------------------------------------------------------------------------------
-local function svc(name)
-    local s = game:GetService(name)
-    if typeof(cloneref) == "function" then
-        local ok, r = pcall(cloneref, s)
-        if ok and r then return r end
-    end
-    return s
-end
-local Players = svc("Players")
-local RunService = svc("RunService")
-local UserInputService = svc("UserInputService")
-local TweenService = svc("TweenService")
-local HttpService = svc("HttpService")
-local Lighting = svc("Lighting")
-local StarterGui = svc("StarterGui")
-local RS = svc("ReplicatedStorage")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local RS = game:GetService("ReplicatedStorage")
 local lp = Players.LocalPlayer
 
+-- tat ban dang chay (v6 / v7 / v8 / v9)
 local ENV = (typeof(getgenv) == "function" and getgenv()) or _G
-if type(ENV.AutoHiveSlot) == "table" and type(ENV.AutoHiveSlot.Shutdown) == "function" then
-    pcall(ENV.AutoHiveSlot.Shutdown)
-end
-do -- ban v6 cu (GUI "AutoBuySlots"): xoa GUI la vong lap cua no tu dung
+if type(ENV.AutoHiveSlot) == "table" and type(ENV.AutoHiveSlot.Shutdown) == "function" then pcall(ENV.AutoHiveSlot.Shutdown) end
+if type(ENV.AutoHiveSlot_Guard) == "table" then ENV.AutoHiveSlot_Guard.active = false end   -- hook cua v8.2/8.3 (neu con) chi cho qua
+do
     local pg = lp:FindFirstChildOfClass("PlayerGui")
     local old = pg and pg:FindFirstChild("AutoBuySlots")
     if old then pcall(function() old:Destroy() end) end
 end
-
-local App = { alive = true, conns = {}, tweens = {} }
+local App = { alive = true, conns = {} }
 ENV.AutoHiveSlot = App
-local function track(conn) App.conns[#App.conns + 1] = conn return conn end
+local function track(c) App.conns[#App.conns + 1] = c return c end
 
 ---------------------------------------------------------------------------------------------------------------------
--- HAM THUAN (khong dung game, kiem tra duoc bang SelfTest)
+-- ham thuan
 ---------------------------------------------------------------------------------------------------------------------
-local Pure = {}
 local function isNum(x) return type(x) == "number" and x == x and x ~= math.huge and x ~= -math.huge end
-
--- GetCost tra ve 1 dong {Amount, Category[, Type]} hoac danh sach dong. Ra: so Honey, co vat pham khac Honey khong
-function Pure.parseCost(cost)
+local function parseCost(cost)
     if type(cost) ~= "table" then return nil end
     local list = (cost[1] ~= nil) and cost or { cost }
     local honey, extra = 0, false
@@ -80,144 +57,68 @@ function Pure.parseCost(cost)
     if honey <= 0 and not extra then return nil end
     return honey, extra
 end
-
-function Pure.commas(n)
+local function commas(n)
     if not isNum(n) then return "---" end
-    local s = string.format("%.0f", math.abs(n))
-    local rev = s:reverse():gsub("(%d%d%d)", "%1,")
-    local out = rev:reverse()
-    if out:sub(1, 1) == "," then out = out:sub(2) end
-    return (n < 0 and "-" or "") .. out
+    local s = string.format("%.0f", math.abs(n)):reverse():gsub("(%d%d%d)", "%1,")
+    s = s:reverse()
+    if s:sub(1, 1) == "," then s = s:sub(2) end
+    return (n < 0 and "-" or "") .. s
 end
-
-function Pure.short(n)
-    if not isNum(n) then return "---" end
-    local a = math.abs(n)
-    if a >= 1e12 then return string.format("%.2fT", n / 1e12) end
-    if a >= 1e9 then return string.format("%.2fB", n / 1e9) end
-    if a >= 1e6 then return string.format("%.2fM", n / 1e6) end
-    if a >= 1e3 then return string.format("%.1fK", n / 1e3) end
-    return string.format("%.0f", n)
-end
-
-function Pure.duration(sec)
-    if not isNum(sec) or sec < 0 then return nil end
-    if sec < 60 then return string.format("%ds", math.ceil(sec)) end
-    local m = math.floor(sec / 60)
-    if m < 60 then return string.format("%dm", m) end
-    local h = math.floor(m / 60)
-    if h < 48 then return string.format("%dh %02dm", h, m % 60) end
-    return string.format("%dd %dh", math.floor(h / 24), h % 24)
-end
-
--- quyet dinh mua: chi true khi moi dieu kien deu dung, so sanh bang so CHINH XAC (khong lam tron)
-function Pure.verdict(s)
-    if type(s) ~= "table" or not s.ok then return false, (s and s.err) or "Chua doc duoc du lieu", "danger" end
-    if s.cells >= s.max then return false, string.format("Hive da du %d/%d slot", s.cells, s.max), "ok" end
-    if s.extra then return false, "Gia slot can vat pham khac Honey (chua ho tro)", "warn" end
-    if s.can == false then return false, "Game chua cho mua: " .. tostring(s.canWhy or "khong ro ly do"), "warn" end
-    if s.honey < s.cost then return false, "Chua du Honey: thieu " .. Pure.commas(s.cost - s.honey), "warn" end
-    return true, "Du Honey", "ok"
-end
-
-function Pure.SelfTest()
-    local function eq(a, b, m) if a ~= b then error("SelfTest " .. m .. ": " .. tostring(a) .. " ~= " .. tostring(b), 2) end end
-    local h, x = Pure.parseCost({ Category = "Honey", Amount = 4554611273 })
-    eq(h, 4554611273, "cost single") eq(x, false, "cost single extra")
-    h, x = Pure.parseCost({ { Category = "Honey", Amount = 10 }, { Category = "Eggs", Type = "Ticket", Amount = 5 } })
-    eq(h, 10, "cost list") eq(x, true, "cost list extra")
-    eq(Pure.parseCost(nil), nil, "cost nil")
-    eq(Pure.commas(4554611273), "4,554,611,273", "commas") eq(Pure.commas(999), "999", "commas small") eq(Pure.commas(1000), "1,000", "commas 1000")
-    eq(Pure.short(4554611273), "4.55B", "short")
-    -- dung loi cua v6: Honey 4,552,000,000 KHONG du cho gia 4,554,611,273 (du no hien la 4.55B)
-    local base = { ok = true, cells = 42, max = 50, extra = false, can = true, cost = 4554611273 }
-    eq((Pure.verdict(setmetatable({ honey = 4552000000 }, { __index = base }))), false, "short by digits")
-    eq((Pure.verdict(setmetatable({ honey = 4554611273 }, { __index = base }))), true, "exact price")
-    eq((Pure.verdict(setmetatable({ honey = 9e12, cells = 50 }, { __index = base }))), false, "hive full")
-    eq(Pure.duration(30), "30s", "dur s") eq(Pure.duration(125), "2m", "dur m") eq(Pure.duration(3700), "1h 01m", "dur h")
-    return true
-end
-do
-    local ok, e = pcall(Pure.SelfTest)
-    if not ok then warn("[AutoHiveSlot] " .. tostring(e)) end
+local function verdict(s)
+    if not s.ok then return false, s.err or "Chua doc duoc du lieu" end
+    if s.cells >= HIVE_MAX then return false, "Hive da full " .. HIVE_MAX .. " slot" end
+    if s.extra then return false, "Gia slot can vat pham khac Honey" end
+    if s.can == false then return false, "Game chua cho mua: " .. tostring(s.canWhy or "?") end
+    if s.honey < s.cost then return false, "Chua du Honey" end
+    return true, "Du Honey"
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- CAU HINH (luu file)
+-- cau hinh
 ---------------------------------------------------------------------------------------------------------------------
-local Config = { data = { auto = true, lag = 0, min = false, pos = nil } }
-function Config.load()
-    if typeof(isfile) ~= "function" or typeof(readfile) ~= "function" then return end
-    local ok, d = pcall(function()
-        if not isfile(CONFIG_PATH) then return nil end
-        return HttpService:JSONDecode(readfile(CONFIG_PATH))
-    end)
-    if not ok or type(d) ~= "table" then return end
-    if type(d.auto) == "boolean" then Config.data.auto = d.auto end
-    if isNum(d.lag) and d.lag >= 0 and d.lag <= 3 then Config.data.lag = math.floor(d.lag) end
-    if type(d.min) == "boolean" then Config.data.min = d.min end
-    if type(d.pos) == "table" and isNum(d.pos[1]) and isNum(d.pos[2]) and isNum(d.pos[3]) and isNum(d.pos[4]) then Config.data.pos = d.pos end
-end
-function Config.save()
-    if typeof(writefile) ~= "function" then return end
+local Config = { auto = true, pos = nil }
+pcall(function()
+    if isfile(CONFIG_PATH) then
+        local d = HttpService:JSONDecode(readfile(CONFIG_PATH))
+        if type(d) == "table" then
+            if type(d.auto) == "boolean" then Config.auto = d.auto end
+            if type(d.pos) == "table" and isNum(d.pos[2]) and isNum(d.pos[4]) then Config.pos = d.pos end
+        end
+    end
+end)
+local function saveConfig()
     pcall(function()
-        if typeof(isfolder) == "function" and typeof(makefolder) == "function" and not isfolder(FOLDER) then makefolder(FOLDER) end
-        writefile(CONFIG_PATH, HttpService:JSONEncode(Config.data))
+        if not isfolder(FOLDER) then makefolder(FOLDER) end
+        writefile(CONFIG_PATH, HttpService:JSONEncode({ auto = Config.auto, pos = Config.pos }))
     end)
 end
-Config.load()
 
 ---------------------------------------------------------------------------------------------------------------------
--- DOC GAME
+-- doc game
 ---------------------------------------------------------------------------------------------------------------------
 local Mods = {}
-local function mod(key, getter)
-    local m = Mods[key]
-    if m then return m end
-    local ok, r = pcall(getter)
-    if ok and type(r) == "table" then Mods[key] = r return r end
-    return nil
+local function mod(key, path)
+    if Mods[key] then return Mods[key] end
+    local ok, m = pcall(function() return require(path()) end)
+    if ok and type(m) == "table" then Mods[key] = m return m end
 end
-local function Cache() return mod("Cache", function() return require(RS.ClientStatCache) end) end
-local function ItemPackages() return mod("IP", function() return require(RS.ItemPackages) end) end
-local function Events() return mod("Events", function() return require(RS.Events) end) end
-local function ShopsAct() return mod("Shops", function() return require(RS.Activatables.Shops) end) end
-
 local Game = { item = nil }
 function Game.stats()
-    local C = Cache()
-    if not C then return nil end
+    local C = mod("Cache", function() return RS.ClientStatCache end)
     local ok, s = pcall(function() return C:Get() end)
     return ok and type(s) == "table" and s or nil
 end
-function Game.shop()
-    local shops = workspace:FindFirstChild("Shops")
-    return shops and shops:FindFirstChild(SHOP_NAME) or nil
-end
--- Part mon "Hive Slot" (tim lai neu Part cu bi xoa)
-function Game.slotItem()
-    if Game.item and Game.item.Parent then return Game.item end
-    Game.item = nil
-    local function scanShop(shop)
-        local items = shop and shop:FindFirstChild("Items")
+function Game.shop() local sh = workspace:FindFirstChild("Shops") return sh and sh:FindFirstChild(SHOP_NAME) end
+function Game.pack()
+    if not (Game.item and Game.item.Parent) then
+        Game.item = nil
+        local items = Game.shop() and Game.shop():FindFirstChild("Items")
         for _, it in ipairs(items and items:GetChildren() or {}) do
             local c = it:FindFirstChild("ItemCategory")
-            if c and c.Value == SLOT_CATEGORY and it:FindFirstChild("ItemType") then return it end
+            if c and c.Value == SLOT_CATEGORY and it:FindFirstChild("ItemType") then Game.item = it break end
         end
     end
-    Game.item = scanShop(Game.shop())
-    if not Game.item then
-        local shops = workspace:FindFirstChild("Shops")
-        for _, sh in ipairs(shops and shops:GetChildren() or {}) do
-            Game.item = scanShop(sh)
-            if Game.item then break end
-        end
-    end
-    return Game.item
-end
--- goi hang giong het ham itemToPack cua game
-function Game.pack()
-    local it = Game.slotItem()
+    local it = Game.item
     if not it then return nil end
     local p = { Category = it.ItemCategory.Value, Type = it.ItemType.Value }
     local am = it:FindFirstChild("ItemAmount")
@@ -225,74 +126,44 @@ function Game.pack()
     return p
 end
 function Game.read()
-    local s = { ok = false, max = HIVE_MAX }
+    local s = { ok = false }
     local st = Game.stats()
     if not st then s.err = "Chua doc duoc du lieu game" return s end
-    local honey = st.Honey
-    if not isNum(honey) then
-        local cs = lp:FindFirstChild("CoreStats")
-        local hv = cs and cs:FindFirstChild("Honey")
-        honey = hv and tonumber(hv.Value) or nil
-    end
-    if not isNum(honey) then s.err = "Chua doc duoc Honey" return s end
-    local cells = st.UnlockedCells
-    if not isNum(cells) then s.err = "Chua doc duoc so slot" return s end
+    if not (isNum(st.Honey) and isNum(st.UnlockedCells)) then s.err = "Chua doc duoc Honey / slot" return s end
     local pack = Game.pack()
-    if not pack then s.err = "Khong thay Hive Slot trong shop " .. SHOP_NAME return s end
-    local IP = ItemPackages()
+    if not pack then s.err = "Khong thay Hive Slot o " .. SHOP_NAME return s end
+    local IP = mod("IP", function() return RS.ItemPackages end)
     if not IP then s.err = "Khong doc duoc ItemPackages" return s end
     local okC, cost = pcall(IP.GetCost, pack, st)
-    local honeyCost, extra = Pure.parseCost(okC and cost or nil)
+    local honeyCost, extra = parseCost(okC and cost or nil)
     if not honeyCost then s.err = "Khong doc duoc gia slot" return s end
     local okP, can, why = pcall(IP.CanPurchase, pack, st)
-    s.ok, s.honey, s.cells, s.cost, s.extra, s.pack = true, honey, cells, honeyCost, extra, pack
-    if okP then
-        s.can = (can == true)
-        if can == true and why ~= nil and why ~= true then s.can = false end
-        s.canWhy = why
-    else
-        s.can = nil -- khong doc duoc: khong chan, ket qua mua van duoc kiem lai bang UnlockedCells
-    end
-    local okD, desc = pcall(IP.NumericDescription, cost)
-    s.shown = okD and type(desc) == "string" and desc or nil
+    s.ok, s.honey, s.cells, s.cost, s.extra, s.pack = true, st.Honey, st.UnlockedCells, honeyCost, extra, pack
+    if okP then s.can = (can == true) and not (why ~= nil and why ~= true) s.canWhy = why end
     return s
 end
 function Game.spot()
-    local shop = Game.shop()
-    local fv = shop and shop:FindFirstChild("Floor")
+    local fv = Game.shop() and Game.shop():FindFirstChild("Floor")
     local floor = fv and fv.Value
-    local pos = FALLBACK_SPOT
     if typeof(floor) == "Instance" and floor:IsA("BasePart") then
-        pos = floor.Position + Vector3.new(0, floor.Size.Y / 2 + SETTINGS.ARRIVE_PAD, 0)
+        return CFrame.new(floor.Position + Vector3.new(0, floor.Size.Y / 2 + SETTINGS.ARRIVE_PAD, 0))
     end
-    local it = Game.slotItem()
-    if it and it:IsA("BasePart") then
-        local face = Vector3.new(it.Position.X, pos.Y, it.Position.Z)
-        if (face - pos).Magnitude > 0.5 then return CFrame.lookAt(pos, face) end
-    end
-    return CFrame.new(pos)
+    return CFrame.new(-17, 176, -140)
 end
+-- LUU Y: Shops.Search lam luong goi no tam mat quyen ghi GUI -> luong mua KHONG BAO GIO ghi GUI (chi dat bien)
 function Game.insideShop()
-    local S = ShopsAct()
+    local S = mod("Shops", function() return RS.Activatables.Shops end)
     if S and type(S.Search) == "function" then
         local ok, inside = pcall(S.Search, lp)
         if ok then return typeof(inside) == "Instance" and inside.Name == SHOP_NAME end
     end
-    -- du phong: dung trong hop cua san shop
-    local shop = Game.shop()
-    local fv = shop and shop:FindFirstChild("Floor")
-    local floor = fv and fv.Value
-    local root = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-    if not (typeof(floor) == "Instance" and floor:IsA("BasePart") and root) then return false end
-    local o = floor.CFrame:PointToObjectSpace(root.Position)
-    return math.abs(o.X) <= floor.Size.X / 2 and math.abs(o.Z) <= floor.Size.Z / 2 and o.Y > -2 and o.Y < 20
+    return false
 end
 function Game.purchase(pack)
-    local Ev = Events()
+    local Ev = mod("Events", function() return RS.Events end)
     if not (Ev and type(Ev.ClientCall) == "function") then return false, "khong doc duoc Events" end
     local ok, res = pcall(Ev.ClientCall, "ItemPackageEvent", "Purchase", pack)
-    local C = Cache()
-    if C then pcall(function() C:Update() end) end
+    pcall(function() Mods.Cache:Update() end)
     return ok, res
 end
 function Game.waitCells(before, secs)
@@ -306,1231 +177,312 @@ function Game.waitCells(before, secs)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- KHOA CUNG (v8.2): bay thang, xuyen tuong, va KHONG cho script/hack khac keo nhan vat ve trong luc di mua
---   VERIFIED tren client cua ban (2026-12-16): ban hack kia keo nhan vat bang AlignPosition + AlignOrientation
---   dat trong HumanoidRootPart (MaxForce = inf, MaxVelocity 120, Mode OneAttachment). Luc vat ly chay, luc vo han do
---   thang moi lan dat CFrame cua v8.1 -> nhan vat bi keo ve. v8.2 lam 3 lop:
---   1. Tat moi bo day (AlignPosition, AlignOrientation, LinearVelocity, BodyVelocity, BodyPosition, BodyGyro, ...)
---      trong nhan vat ngay khi bat dau chuyen mua, tat lai moi frame neu bi bat lai, va TRA LAI y nguyen khi xong.
---   2. Ghi vi tri ca TRUOC va SAU buoc vat ly moi frame (Stepped + Heartbeat).
---   3. Neu executor co hookmetamethod: chan script executor khac ghi CFrame/van toc/Anchored cua HumanoidRootPart,
---      bat lai bo day, PivotTo / MoveTo / SetPrimaryPartCFrame nhan vat, va TweenService:Create tren nhan vat.
---      Chi chan trong luc khoa, chi chan script executor (checkcaller), script cua game van chay binh thuong.
+-- khoa nhan vat (chi trong luc di mua): tat bo keo cua script khac, dat vi tri truoc + sau buoc vat ly
 ---------------------------------------------------------------------------------------------------------------------
-local Lock = { conn = nil, post = nil, addConn = nil }
+local Lock = {}
 local function charParts()
     local ch = lp.Character
-    local root = ch and ch:FindFirstChild("HumanoidRootPart")
-    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-    return ch, root, hum
+    return ch, ch and ch:FindFirstChild("HumanoidRootPart"), ch and ch:FindFirstChildOfClass("Humanoid")
 end
-
--- trang thai dung chung cho hook (mot hook cho ca phien choi, chay lai script khong gan them hook moi)
-local Guard = ENV.AutoHiveSlot_Guard
-if type(Guard) ~= "table" then
-    Guard = { active = false, writing = false, root = nil, hum = nil, char = nil, parts = {}, movers = {}, hooked = false }
-    ENV.AutoHiveSlot_Guard = Guard
-end
-Guard.active, Guard.writing, Guard.movers, Guard.parts = false, false, {}, {}
-local ROOT_KEYS = { CFrame = true, Position = true, Velocity = true, AssemblyLinearVelocity = true, AssemblyAngularVelocity = true,
-    Anchored = true, Orientation = true, RotVelocity = true }
-local HUM_KEYS = { PlatformStand = true, Sit = true }
-local CHAR_METHODS = { PivotTo = true, SetPrimaryPartCFrame = true, MoveTo = true, TranslateBy = true }
-local function installGuard()
-    if Guard.hooked then return true end
-    if typeof(hookmetamethod) ~= "function" or typeof(getnamecallmethod) ~= "function" or typeof(checkcaller) ~= "function" then return false end
-    local wrap = (typeof(newcclosure) == "function") and newcclosure or function(f) return f end
-    Guard.tweenService = game:GetService("TweenService")   -- tham chieu thuong (khong cloneref) de so sanh dung voi script khac
-    Guard.dummy = Instance.new("Part")   -- tween cua script khac nham vao nhan vat se chay tren Part an nay (khong loi, khong tac dung)
-    local okI = pcall(function()
-        local oldIndex
-        oldIndex = hookmetamethod(game, "__newindex", wrap(function(self, key, value)
-            if Guard.active and not Guard.writing and checkcaller() then
-                if self == Guard.root and ROOT_KEYS[key] then return end
-                if self == Guard.hum and HUM_KEYS[key] then return end
-                if Guard.movers[self] and (key == "Enabled" or key == "Parent") then return end
-            end
-            return oldIndex(self, key, value)
-        end))
-    end)
-    local okN = pcall(function()
-        local oldNamecall
-        oldNamecall = hookmetamethod(game, "__namecall", wrap(function(self, ...)
-            if Guard.active and not Guard.writing and checkcaller() then
-                local m = getnamecallmethod()
-                if self == Guard.char and CHAR_METHODS[m] then return nil end
-                if self == Guard.hum and m == "MoveTo" then return nil end
-                if self == Guard.tweenService and m == "Create" then
-                    local target = ...
-                    if target ~= nil and Guard.parts[target] then return oldNamecall(self, Guard.dummy, select(2, ...)) end
-                end
-            end
-            return oldNamecall(self, ...)
-        end))
-    end)
-    Guard.hooked = okI and okN
-    return Guard.hooked
-end
-local GUARD_ON = installGuard()
-
-local function isMover(d)
+local function moverKind(d)
     if d:IsA("BodyMover") then return "b" end
     if d:IsA("AlignPosition") or d:IsA("AlignOrientation") or d:IsA("LinearVelocity") or d:IsA("AngularVelocity")
         or d:IsA("VectorForce") or d:IsA("LineForce") or d:IsA("Torque") then return "c" end
-    return nil
 end
-local function guardedWrite(fn)
-    Guard.writing = true
-    local ok, e = pcall(fn)
-    Guard.writing = false
-    if not ok then warn("[AutoHiveSlot] khoa: " .. tostring(e)) end
-end
--- tat mot bo day cua script khac (ghi nho de tra lai)
 local function neutralize(d)
-    local kind = isMover(d)
-    if not kind then return end
-    local rec = Guard.movers[d]
-    guardedWrite(function()
-        if kind == "c" then
-            if not rec then rec = { kind = "c", enabled = d.Enabled } Guard.movers[d] = rec end
-            if d.Enabled then d.Enabled = false end
-        else
-            if not rec then rec = { kind = "b", parent = d.Parent } Guard.movers[d] = rec end
-            if d.Parent then d.Parent = nil end
-        end
+    local k = moverKind(d)
+    if not k then return end
+    pcall(function()
+        if not Lock.movers[d] then Lock.movers[d] = (k == "c") and { k = k, v = d.Enabled } or { k = k, v = d.Parent } end
+        if k == "c" then d.Enabled = false else d.Parent = nil end
     end)
 end
 local function keepNeutral()
-    for d, rec in pairs(Guard.movers) do
-        if rec.kind == "c" then
-            if d.Enabled then guardedWrite(function() d.Enabled = false end) end
-        elseif d.Parent then
-            guardedWrite(function() d.Parent = nil end)
-        end
+    for d, r in pairs(Lock.movers) do
+        if r.k == "c" then if d.Enabled then pcall(function() d.Enabled = false end) end
+        elseif d.Parent then pcall(function() d.Parent = nil end) end
     end
 end
-local function restoreMovers()
-    local movers = Guard.movers
-    Guard.movers = {}
-    for d, rec in pairs(movers) do
-        pcall(function()
-            if rec.kind == "c" then
-                if d.Parent then d.Enabled = rec.enabled end
-            elseif rec.parent and rec.parent.Parent then
-                d.Parent = rec.parent
-            end
-        end)
-    end
-end
-
--- vi tri muon dat trong frame nay
-local function targetCF(root)
-    if Lock.mode == "hold" then return Lock.goal end
-    local flat = Vector3.new(Lock.dir.X, 0, Lock.dir.Z)
-    return (flat.Magnitude > 0.05) and CFrame.lookAt(Lock.cur, Lock.cur + flat.Unit) or (CFrame.new(Lock.cur) * root.CFrame.Rotation)
-end
-local function writeRoot(root, cf, vel)
-    guardedWrite(function()
-        if root.Anchored then root.Anchored = false end
-        root.CFrame = cf
-        root.AssemblyLinearVelocity = vel
-        root.AssemblyAngularVelocity = Vector3.zero
-    end)
-end
-function Lock.step(dt)
-    local ch, root, hum = charParts()
-    if ch ~= Lock.char or not root or not hum or hum.Health <= 0 then Lock.lost = true return end
-    keepNeutral()
-    for _, p in ipairs(Lock.parts) do if p.Parent and p.CanCollide then p.CanCollide = false end end
-    if not hum.PlatformStand then guardedWrite(function() hum.PlatformStand = true end) end
-    dt = math.clamp(dt or 0, 0, 0.1)
-    if Lock.mode == "move" then
-        local goal = Lock.goal.Position
-        local diff = goal - Lock.cur
-        local dist = diff.Magnitude
-        local step = SETTINGS.FLY_SPEED * dt
-        if dist <= step or dist < 0.05 then
-            Lock.cur, Lock.mode, Lock.arrived = goal, "hold", true
-        else
-            Lock.dir = diff / dist
-            Lock.cur += Lock.dir * step
-        end
-    end
-    Lock.cf = targetCF(root)
-    writeRoot(root, Lock.cf, (Lock.mode == "move") and (Lock.dir * SETTINGS.FLY_SPEED) or Vector3.zero)
-end
--- sau buoc vat ly: dat lai dung vi tri (khong tien them), de luc nao keo cung khong lech duoc
-function Lock.postStep()
-    local ch, root = charParts()
-    if ch ~= Lock.char or not root or not Lock.cf then return end
-    keepNeutral()
-    if (root.Position - Lock.cf.Position).Magnitude > 0.05 then
-        writeRoot(root, Lock.cf, (Lock.mode == "move") and (Lock.dir * SETTINGS.FLY_SPEED) or Vector3.zero)
-    end
+local function write(root)
+    if root.Anchored then root.Anchored = false end
+    root.CFrame = Lock.cf
+    root.AssemblyLinearVelocity = (Lock.mode == "move") and Lock.dir * SETTINGS.FLY_SPEED or Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
 end
 function Lock.start()
     if Lock.conn then return true end
     local ch, root, hum = charParts()
     if not (ch and root and hum and hum.Health > 0) then return false end
-    Lock.char, Lock.lost, Lock.arrived = ch, false, false
-    Lock.cur, Lock.goal, Lock.mode, Lock.dir, Lock.cf = root.Position, root.CFrame, "hold", Vector3.zero, root.CFrame
-    Lock.parts, Lock.saved = {}, { cc = {}, platform = hum.PlatformStand, rotate = hum.AutoRotate }
-    local partSet = {}
+    Lock.char, Lock.lost, Lock.arrived, Lock.mode = ch, false, false, "hold"
+    Lock.cur, Lock.goal, Lock.cf, Lock.dir = root.Position, root.CFrame, root.CFrame, Vector3.zero
+    Lock.parts, Lock.cc, Lock.movers = {}, {}, {}
+    Lock.platform, Lock.rotate = hum.PlatformStand, hum.AutoRotate
     for _, d in ipairs(ch:GetDescendants()) do
-        if d:IsA("BasePart") then
-            Lock.parts[#Lock.parts + 1] = d
-            Lock.saved.cc[d] = d.CanCollide
-            partSet[d] = true
-        end
-    end
-    Guard.root, Guard.hum, Guard.char, Guard.parts = root, hum, ch, partSet
-    Guard.movers = {}
-    for _, d in ipairs(ch:GetDescendants()) do neutralize(d) end
-    Lock.addConn = ch.DescendantAdded:Connect(function(d)
-        if d:IsA("BasePart") then partSet[d] = true end
+        if d:IsA("BasePart") then Lock.parts[#Lock.parts + 1] = d Lock.cc[d] = d.CanCollide end
         neutralize(d)
+    end
+    Lock.add = ch.DescendantAdded:Connect(neutralize)
+    hum.PlatformStand, hum.AutoRotate = true, false
+    Lock.conn = RunService.Stepped:Connect(function(_, dt)
+        local c, r, h = charParts()
+        if c ~= Lock.char or not r or not h or h.Health <= 0 then Lock.lost = true return end
+        keepNeutral()
+        for _, p in ipairs(Lock.parts) do if p.Parent and p.CanCollide then p.CanCollide = false end end
+        if not h.PlatformStand then h.PlatformStand = true end
+        if Lock.mode == "move" then
+            local diff = Lock.goal.Position - Lock.cur
+            local dist, step = diff.Magnitude, SETTINGS.FLY_SPEED * math.clamp(dt or 0, 0, 0.1)
+            if dist <= step or dist < 0.05 then
+                Lock.cur, Lock.mode, Lock.arrived = Lock.goal.Position, "hold", true
+            else
+                Lock.dir = diff / dist
+                Lock.cur += Lock.dir * step
+            end
+        end
+        if Lock.mode == "hold" then Lock.cf = Lock.goal
+        else
+            local flat = Vector3.new(Lock.dir.X, 0, Lock.dir.Z)
+            Lock.cf = (flat.Magnitude > 0.05) and CFrame.lookAt(Lock.cur, Lock.cur + flat.Unit) or CFrame.new(Lock.cur)
+        end
+        write(r)
     end)
-    Guard.active = true
-    guardedWrite(function() hum.PlatformStand, hum.AutoRotate = true, false end)
-    Lock.conn = RunService.Stepped:Connect(function(_, dt) Lock.step(dt) end)
-    Lock.post = RunService.Heartbeat:Connect(Lock.postStep)
+    Lock.post = RunService.Heartbeat:Connect(function()
+        local c, r = charParts()
+        if c ~= Lock.char or not r or not Lock.cf then return end
+        keepNeutral()
+        if (r.Position - Lock.cf.Position).Magnitude > 0.05 then write(r) end
+    end)
     return true
 end
--- bay toi cf; tra ve true khi toi, hoac false + ly do
 function Lock.moveTo(cf, abortFn)
-    if not Lock.conn then return false, "chua khoa nhan vat" end
+    if not Lock.conn then return false, "chua khoa" end
     Lock.goal, Lock.arrived, Lock.mode = cf, false, "move"
     local limit = (cf.Position - Lock.cur).Magnitude / SETTINGS.FLY_SPEED + SETTINGS.FLY_TIMEOUT_PAD
     local t0 = os.clock()
     while not Lock.arrived do
-        if Lock.lost then return false, "nhan vat chet hoac doi nhan vat" end
+        if Lock.lost then return false, "nhan vat chet / doi nhan vat" end
         if not Lock.conn then return false, "da dung" end
-        if abortFn and abortFn() then Lock.goal, Lock.mode = CFrame.new(Lock.cur) * cf.Rotation, "hold" return false, "da huy" end
+        if abortFn and abortFn() then Lock.goal, Lock.mode = CFrame.new(Lock.cur), "hold" return false, "da huy" end
         if os.clock() - t0 > limit then return false, "qua thoi gian bay" end
         task.wait(0.03)
     end
     return true
 end
 function Lock.stop()
-    Guard.active = false
-    if Lock.conn then Lock.conn:Disconnect() Lock.conn = nil end
-    if Lock.post then Lock.post:Disconnect() Lock.post = nil end
-    if Lock.addConn then Lock.addConn:Disconnect() Lock.addConn = nil end
+    for _, k in ipairs({ "conn", "post", "add" }) do if Lock[k] then Lock[k]:Disconnect() Lock[k] = nil end end
     local ch, root, hum = charParts()
-    if Lock.saved and ch and ch == Lock.char then
-        for p, cc in pairs(Lock.saved.cc) do if p.Parent then pcall(function() p.CanCollide = cc end) end end
-        if hum then
-            hum.PlatformStand = (Lock.saved.platform == true)
-            hum.AutoRotate = (Lock.saved.rotate ~= false)
-        end
-        if root then
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
-        end
+    if Lock.char and ch == Lock.char then
+        for p, cc in pairs(Lock.cc or {}) do if p.Parent then pcall(function() p.CanCollide = cc end) end end
+        if hum then hum.PlatformStand = (Lock.platform == true) hum.AutoRotate = (Lock.rotate ~= false) end
+        if root then root.AssemblyLinearVelocity = Vector3.zero end
     end
-    restoreMovers()   -- tra bo day lai cho ban hack kia sau khi mua xong
-    Guard.root, Guard.hum, Guard.char, Guard.parts = nil, nil, nil, {}
-    Lock.saved, Lock.parts, Lock.char, Lock.mode, Lock.cf = nil, nil, nil, nil, nil
-end
-
----------------------------------------------------------------------------------------------------------------------
--- GIAM LAG 3 CHE DO (giu nguyen y tuong v6, khoi phuc dong bo de khong bi chen nhau)
----------------------------------------------------------------------------------------------------------------------
-local FixLag = { level = 0, applied = 0, gen = 0, conn = nil, worker = false,
-    bk = { parts = {}, decals = {}, surf = {}, fx = {}, lighting = nil, terrain = nil, render = nil } }
-
-local function quantize(c)
-    return Color3.new(math.floor(c.R * 4 + 0.5) / 4, math.floor(c.G * 4 + 0.5) / 4, math.floor(c.B * 4 + 0.5) / 4)
-end
-local function isFieldStuff(obj)
-    local cur = obj
-    for _ = 1, 6 do
-        if not cur or cur == workspace then break end
-        local n = cur.Name:lower()
-        if (n == "flowers" or n == "collectibles" or n == "bees" or n == "particles" or n:find("flower") or n:find("pollen") or n:find("token") or n:find("collectible")) and not n:find("honeycomb") then
-            return true
-        end
-        cur = cur.Parent
-    end
-    return false
-end
-local function processObj(obj, level)
-    if level <= 0 or not obj then return end
-    local ch = lp.Character
-    if ch and obj:IsDescendantOf(ch) then return end
-    local bk = FixLag.bk
-    pcall(function()
-        if obj:IsA("BasePart") then
-            if bk.parts[obj] == nil then
-                bk.parts[obj] = { obj.Material, obj.Reflectance, obj.CastShadow, obj.Color, obj.Transparency, obj:IsA("MeshPart") and obj.TextureID or nil }
-            end
-            obj.CastShadow = false
-            obj.Reflectance = 0
-            if level >= 2 then
-                obj.Material = Enum.Material.SmoothPlastic
-                if obj:IsA("MeshPart") then obj.TextureID = "" end
-            end
-            if level >= 3 then
-                if isFieldStuff(obj) then obj.Transparency = 1
-                elseif obj.Transparency < 0.95 then obj.Color = quantize(obj.Color) end
-            end
-        elseif obj:IsA("Decal") or obj:IsA("Texture") then
-            if level >= 2 then
-                if bk.decals[obj] == nil then bk.decals[obj] = obj.Transparency end
-                obj.Transparency = 1
-            end
-        elseif obj:IsA("SurfaceAppearance") then
-            if level >= 2 and bk.surf[obj] == nil and obj.Parent then
-                bk.surf[obj] = obj.Parent
-                obj.Parent = nil
-            end
-        elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
-            if level >= 2 then
-                if bk.fx[obj] == nil then bk.fx[obj] = obj.Enabled end
-                obj.Enabled = false
-            end
-        elseif obj:IsA("PostEffect") then
-            if bk.fx[obj] == nil then bk.fx[obj] = obj.Enabled end
-            obj.Enabled = false
-        elseif (obj:IsA("BillboardGui") or obj:IsA("SurfaceGui")) and level >= 3 and isFieldStuff(obj) then
-            if bk.fx[obj] == nil then bk.fx[obj] = obj.Enabled end
-            obj.Enabled = false
-        end
-    end)
-end
-function FixLag.restore()
-    FixLag.gen += 1
-    if FixLag.conn then FixLag.conn:Disconnect() FixLag.conn = nil end
-    local bk = FixLag.bk
-    if bk.render then
+    for d, r in pairs(Lock.movers or {}) do   -- tra bo keo lai cho ban hack kia
         pcall(function()
-            settings().Rendering.QualityLevel = bk.render.q
-            settings().Rendering.MeshPartDetailLevel = bk.render.m
+            if r.k == "c" then if d.Parent then d.Enabled = r.v end
+            elseif r.v and r.v.Parent then d.Parent = r.v end
         end)
-        bk.render = nil
     end
-    if bk.lighting then
-        pcall(function() for k, v in pairs(bk.lighting) do Lighting[k] = v end end)
-        bk.lighting = nil
-    end
-    if bk.terrain then
-        local terrain = workspace:FindFirstChildOfClass("Terrain")
-        if terrain then pcall(function() for k, v in pairs(bk.terrain) do terrain[k] = v end end) end
-        bk.terrain = nil
-    end
-    local n = 0
-    local function yieldSome() n += 1 if n % 600 == 0 then task.wait() end end
-    local parts = bk.parts
-    bk.parts = {}
-    for p, v in pairs(parts) do
-        if p.Parent then
-            pcall(function()
-                p.Material, p.Reflectance, p.CastShadow, p.Color, p.Transparency = v[1], v[2], v[3], v[4], v[5]
-                if v[6] ~= nil and p:IsA("MeshPart") then p.TextureID = v[6] end
-            end)
-        end
-        yieldSome()
-    end
-    local decals = bk.decals bk.decals = {}
-    for d, t in pairs(decals) do if d.Parent then pcall(function() d.Transparency = t end) end yieldSome() end
-    local surf = bk.surf bk.surf = {}
-    for s, parent in pairs(surf) do if parent and parent.Parent then pcall(function() s.Parent = parent end) end end
-    local fx = bk.fx bk.fx = {}
-    for e, en in pairs(fx) do if e.Parent then pcall(function() e.Enabled = en end) end yieldSome() end
-    -- giu tu v6: token sinh ra trong luc che do 3 co the bi luu o trang thai an, hien lai cho chac
-    local col = workspace:FindFirstChild("Collectibles")
-    for _, item in ipairs(col and col:GetDescendants() or {}) do
-        pcall(function()
-            if item:IsA("BasePart") and item.Transparency >= 1 then item.Transparency = 0
-            elseif (item:IsA("Decal") or item:IsA("Texture")) and item.Transparency >= 1 then item.Transparency = 0 end
-        end)
-        yieldSome()
-    end
-    FixLag.applied = 0
-end
-function FixLag.apply(level)
-    FixLag.restore()
-    FixLag.applied = level
-    if level <= 0 then return end
-    local myGen = FixLag.gen
-    local bk = FixLag.bk
-    pcall(function()
-        bk.render = { q = settings().Rendering.QualityLevel, m = settings().Rendering.MeshPartDetailLevel }
-        settings().Rendering.QualityLevel = (level == 1) and Enum.QualityLevel.Level03 or Enum.QualityLevel.Level01
-        if level >= 2 then settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01 end
-    end)
-    pcall(function()
-        bk.lighting = { GlobalShadows = Lighting.GlobalShadows, FogEnd = Lighting.FogEnd, Brightness = Lighting.Brightness,
-            EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale, EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
-            OutdoorAmbient = Lighting.OutdoorAmbient, Ambient = Lighting.Ambient }
-        Lighting.GlobalShadows = false
-        Lighting.FogEnd = 9e9
-        if level >= 2 then Lighting.EnvironmentDiffuseScale = 0 Lighting.EnvironmentSpecularScale = 0 end
-        if level >= 3 then
-            Lighting.Brightness = 1.2
-            Lighting.OutdoorAmbient = Color3.fromRGB(170, 170, 170)
-            Lighting.Ambient = Color3.fromRGB(155, 155, 155)
-        end
-    end)
-    for _, e in ipairs(Lighting:GetDescendants()) do processObj(e, level) end
-    if level >= 2 then
-        local terrain = workspace:FindFirstChildOfClass("Terrain")
-        if terrain then
-            pcall(function()
-                bk.terrain = { WaterWaveSize = terrain.WaterWaveSize, WaterWaveSpeed = terrain.WaterWaveSpeed, WaterReflectance = terrain.WaterReflectance,
-                    WaterTransparency = terrain.WaterTransparency, Decoration = terrain.Decoration }
-                terrain.WaterWaveSize, terrain.WaterWaveSpeed, terrain.WaterReflectance, terrain.WaterTransparency = 0, 0, 0, 0
-                terrain.Decoration = false
-            end)
-        end
-    end
-    FixLag.conn = workspace.DescendantAdded:Connect(function(d)
-        if FixLag.gen == myGen then processObj(d, level) end
-    end)
-    local all = workspace:GetDescendants()
-    for i = 1, #all do
-        if FixLag.gen ~= myGen or FixLag.level ~= level or not App.alive then return end -- doi che do giua chung: dung ngay
-        processObj(all[i], level)
-        if i % 500 == 0 then task.wait() end
-    end
-end
--- yeu cau doi che do: chi mot luong lam viec, luon ap dung lua chon MOI NHAT
-function FixLag.request(level, onDone)
-    FixLag.level = level
-    if FixLag.worker then return end
-    FixLag.worker = true
-    task.spawn(function()
-        while App.alive and FixLag.applied ~= FixLag.level do
-            local want = FixLag.level
-            local ok, e = pcall(FixLag.apply, want)
-            if not ok then warn("[AutoHiveSlot] giam lag: " .. tostring(e)) break end
-            if FixLag.level == want then break end
-        end
-        FixLag.worker = false
-        if onDone then pcall(onDone) end
-    end)
+    Lock.char, Lock.movers, Lock.parts, Lock.cc, Lock.cf = nil, {}, {}, {}, nil
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- UOC TINH HONEY/PHUT
+-- mua (luong nay KHONG ghi GUI, chi dat Status; vong lap chinh ve len man hinh)
 ---------------------------------------------------------------------------------------------------------------------
-local Rate = { pts = {} }
-function Rate.push(t, h)
-    local pts = Rate.pts
-    local last = pts[#pts]
-    if last and h < last.h then table.clear(pts) last = nil end -- vua tieu Honey: tinh lai tu dau
-    if last and t - last.t < 1 then return end
-    pts[#pts + 1] = { t = t, h = h }
-    while #pts > 2 and t - pts[1].t > SETTINGS.RATE_WINDOW do table.remove(pts, 1) end
+local State = { auto = Config.auto }
+local Status = { text = "Dang khoi dong...", color = Color3.fromRGB(150, 160, 175), hold = 0 }
+local GREEN, RED, YELLOW, BLUE, GREY = Color3.fromRGB(60, 230, 150), Color3.fromRGB(255, 95, 110), Color3.fromRGB(255, 200, 80), Color3.fromRGB(90, 170, 255), Color3.fromRGB(150, 160, 175)
+local function setStatus(text, color, hold)
+    Status.text, Status.color = text, color or GREY
+    if hold then Status.hold = os.clock() + hold end
 end
-function Rate.perSecond()
-    local pts = Rate.pts
-    if #pts < 2 then return nil end
-    local a, b = pts[1], pts[#pts]
-    if b.t - a.t < SETTINGS.RATE_MIN_SPAN then return nil end
-    local r = (b.h - a.h) / (b.t - a.t)
-    return r > 0 and r or nil
-end
-
----------------------------------------------------------------------------------------------------------------------
--- GIAO DIEN v8
----------------------------------------------------------------------------------------------------------------------
-local C = {
-    bgTop = Color3.fromRGB(17, 21, 34), bgBottom = Color3.fromRGB(6, 8, 13),
-    glass = Color3.fromRGB(24, 30, 46), plate = Color3.fromRGB(12, 16, 26),
-    surface2 = Color3.fromRGB(32, 40, 58), surface3 = Color3.fromRGB(50, 60, 82),
-    line = Color3.fromRGB(78, 94, 124), text = Color3.fromRGB(242, 246, 252), muted = Color3.fromRGB(142, 155, 178),
-    mint = Color3.fromRGB(52, 245, 197), blue = Color3.fromRGB(82, 160, 255), violet = Color3.fromRGB(156, 112, 255),
-    amber = Color3.fromRGB(255, 200, 87), red = Color3.fromRGB(255, 92, 120), ink = Color3.fromRGB(4, 22, 20),
-    white = Color3.new(1, 1, 1), black = Color3.new(0, 0, 0),
-}
-local KIND = { idle = C.muted, ok = C.mint, busy = C.blue, warn = C.amber, danger = C.red }
-local F = { black = Enum.Font.GothamBlack, bold = Enum.Font.GothamBold, med = Enum.Font.GothamMedium, reg = Enum.Font.Gotham }
-local W, H, HEADER = 380, 570, 58
-local CW = W - 36             -- be rong cac the ben trong (le 18 moi ben)
-local RING = 132              -- duong kinh vong tien do
-local RING_T = 11             -- do day vong
-local SEG_W = 236
-
-local function make(class, props, parent)
-    local o = Instance.new(class)
-    for k, v in pairs(props) do o[k] = v end
-    o.Parent = parent
-    return o
-end
-local function corner(p, r) return make("UICorner", { CornerRadius = UDim.new(0, r) }, p) end
-local function circle(p) return make("UICorner", { CornerRadius = UDim.new(0.5, 0) }, p) end
-local function strokeOf(p, color, th, tr)
-    return make("UIStroke", { Color = color, Thickness = th or 1, Transparency = tr or 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, p)
-end
-local function label(parent, props)
-    local base = { BackgroundTransparency = 1, Font = F.reg, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Center, RichText = false, BorderSizePixel = 0 }
-    for k, v in pairs(props) do base[k] = v end
-    return make("TextLabel", base, parent)
-end
-local function fitText(lbl, maxSize) -- chu tu thu nho khi so qua dai, khong bao gio tran khung
-    lbl.TextScaled = true
-    make("UITextSizeConstraint", { MaxTextSize = maxSize, MinTextSize = 8 }, lbl)
-end
-local function tween(o, t, props, style, dir)
-    local tw = TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), props)
-    tw:Play()
-    return tw
-end
-local function loop(o, t, props, reverses, style)
-    local tw = TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, reverses == true), props)
-    tw:Play()
-    App.tweens[#App.tweens + 1] = tw
-    return tw
-end
-local function glassCard(x, y, w, h, r)
-    local f = make("Frame", { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BackgroundColor3 = C.glass, BackgroundTransparency = 0.28, BorderSizePixel = 0 }, nil)
-    corner(f, r or 16)
-    local s = strokeOf(f, C.white, 1, 0)
-    make("UIGradient", { Rotation = 90, Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.72), NumberSequenceKeypoint.new(1, 0.93) }) }, s)
-    return f, s
-end
--- mot vet sang quet ngang lap lai (shimmer)
-local function shimmer(parent, period, alpha)
-    local sw0 = make("Frame", { Size = UDim2.new(0.45, 0, 1, 0), Position = UDim2.fromScale(-0.5, 0), BackgroundColor3 = C.white, BorderSizePixel = 0, BackgroundTransparency = 0, ZIndex = 5 }, parent)
-    make("UIGradient", { Rotation = 20, Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, alpha or 0.75), NumberSequenceKeypoint.new(1, 1) }) }, sw0)
-    loop(sw0, period or 2.4, { Position = UDim2.fromScale(1.1, 0) }, false, Enum.EasingStyle.Quad)
-    return sw0
-end
-local function pressFx(btn)
-    local sc = make("UIScale", {}, btn)
-    track(btn.MouseButton1Down:Connect(function() tween(sc, 0.08, { Scale = 0.94 }) end))
-    track(btn.MouseButton1Up:Connect(function() tween(sc, 0.25, { Scale = 1 }, Enum.EasingStyle.Back) end))
-    track(btn.MouseLeave:Connect(function() tween(sc, 0.2, { Scale = 1 }) end))
-end
-local function hoverBg(btn, normal, over)
-    track(btn.MouseEnter:Connect(function() tween(btn, 0.15, { BackgroundColor3 = over }) end))
-    track(btn.MouseLeave:Connect(function() tween(btn, 0.2, { BackgroundColor3 = normal }) end))
-end
-
-local guiParent
-do
-    local ok, h = pcall(function() return typeof(gethui) == "function" and gethui() or nil end)
-    guiParent = (ok and typeof(h) == "Instance") and h or lp:WaitForChild("PlayerGui")
-end
-local gui = make("ScreenGui", { Name = "AutoHiveSlot_v8", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999 }, guiParent)
-
--- khung ngoai: bong + quang sang (nam ngoai cua so nen khong bi cat) ------------------------------------------------
-local holder = make("Frame", { Name = "Holder", Size = UDim2.fromOffset(W, Config.data.min and HEADER or H), BackgroundTransparency = 1 }, gui)
-local rootScale = make("UIScale", {}, holder)
-local glowB = make("Frame", { Position = UDim2.fromOffset(-16, -16), Size = UDim2.new(1, 32, 1, 32), BackgroundColor3 = C.mint, BackgroundTransparency = 0.955, BorderSizePixel = 0 }, holder)
-corner(glowB, 34)
-local glowA = make("Frame", { Position = UDim2.fromOffset(-7, -7), Size = UDim2.new(1, 14, 1, 14), BackgroundColor3 = C.mint, BackgroundTransparency = 0.91, BorderSizePixel = 0 }, holder)
-corner(glowA, 27)
-local shadow = make("Frame", { Position = UDim2.fromOffset(-8, 10), Size = UDim2.new(1, 16, 1, 12), BackgroundColor3 = C.black, BackgroundTransparency = 0.5, BorderSizePixel = 0 }, holder)
-corner(shadow, 26)
-loop(glowA, 2.2, { BackgroundTransparency = 0.95 }, true)
-loop(glowB, 2.2, { BackgroundTransparency = 0.985 }, true)
-
-local win = make("Frame", { Name = "Window", Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.white, BorderSizePixel = 0, ClipsDescendants = true, Active = true }, holder)
-corner(win, 22)
-make("UIGradient", { Color = ColorSequence.new(C.bgTop, C.bgBottom), Rotation = 90 }, win)
-local winStroke = strokeOf(win, C.white, 1.5, 0)
-local winGrad = make("UIGradient", {
-    Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, C.mint), ColorSequenceKeypoint.new(0.35, C.blue), ColorSequenceKeypoint.new(0.7, C.violet), ColorSequenceKeypoint.new(1, C.mint) }),
-    Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.1), NumberSequenceKeypoint.new(0.5, 0.7), NumberSequenceKeypoint.new(1, 0.1) }),
-}, winStroke)
-loop(winGrad, 7, { Rotation = 360 }, false, Enum.EasingStyle.Linear)
-
--- nen aurora: 3 dom sang mau troi cham ------------------------------------------------------------------------------
-local function blob(color, size, from, to, period)
-    local g = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(size, size), Position = from, BackgroundTransparency = 1 }, win)
-    local alphas = { 0.95, 0.92, 0.88 }
-    for i, k in ipairs({ 1, 0.7, 0.42 }) do
-        local c = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(k, k), BackgroundColor3 = color,
-            BackgroundTransparency = alphas[i], BorderSizePixel = 0 }, g)
-        circle(c)
-    end
-    loop(g, period, { Position = to }, true)
-end
-blob(C.mint, 280, UDim2.fromOffset(40, 90), UDim2.fromOffset(170, 200), 9)
-blob(C.blue, 320, UDim2.fromOffset(W + 20, 260), UDim2.fromOffset(W - 110, 380), 11)
-blob(C.violet, 260, UDim2.fromOffset(90, H - 40), UDim2.fromOffset(250, H - 170), 13)
-
--- header -------------------------------------------------------------------------------------------------------------
-local header = make("Frame", { Size = UDim2.new(1, 0, 0, HEADER), BackgroundTransparency = 1, ZIndex = 2 }, win)
-local closeX = W - 18 - 30
-local minX = closeX - 6 - 30
-local BADGE_W = 92
-local badgeX = minX - 8 - BADGE_W
-local dragHandle = make("Frame", { Size = UDim2.new(0, badgeX - 4, 1, 0), BackgroundTransparency = 1, Active = true }, header)
-
-local logo = make("Frame", { Size = UDim2.fromOffset(38, 38), Position = UDim2.fromOffset(18, 10), BackgroundColor3 = C.white, BorderSizePixel = 0 }, header)
-corner(logo, 12)
-local logoGrad = make("UIGradient", { Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, C.mint), ColorSequenceKeypoint.new(0.5, C.blue), ColorSequenceKeypoint.new(1, C.violet) }) }, logo)
-loop(logoGrad, 5, { Rotation = 360 }, false, Enum.EasingStyle.Linear)
-label(logo, { Size = UDim2.fromScale(1, 1), Text = "🍯", TextSize = 19, TextXAlignment = Enum.TextXAlignment.Center })
-
-local title = label(header, { Position = UDim2.fromOffset(66, 11), Size = UDim2.fromOffset(badgeX - 66 - 6, 20), Text = "AUTO HIVE SLOT", Font = F.black, TextSize = 14 })
-fitText(title, 14)
-local titleGrad = make("UIGradient", {
-    Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, C.white), ColorSequenceKeypoint.new(0.4, C.white), ColorSequenceKeypoint.new(0.5, C.mint), ColorSequenceKeypoint.new(0.6, C.white), ColorSequenceKeypoint.new(1, C.white) }),
-    Offset = Vector2.new(-1, 0),
-}, title)
-loop(titleGrad, 3.2, { Offset = Vector2.new(1, 0) }, false, Enum.EasingStyle.Linear)
-label(header, { Position = UDim2.fromOffset(66, 32), Size = UDim2.fromOffset(badgeX - 66 - 6, 14), Text = "Mountaintop  •  v8.3", TextSize = 11, TextColor3 = C.muted })
-
-local badge = make("Frame", { Position = UDim2.fromOffset(badgeX, 17), Size = UDim2.fromOffset(BADGE_W, 24), BackgroundColor3 = C.surface2, BackgroundTransparency = 0.2, BorderSizePixel = 0 }, header)
-corner(badge, 12)
-local badgeStroke = strokeOf(badge, C.line, 1, 0.4)
-local badgeDot = make("Frame", { Position = UDim2.fromOffset(10, 8), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = C.muted, BorderSizePixel = 0 }, badge)
-circle(badgeDot)
-local badgeText = label(badge, { Position = UDim2.fromOffset(24, 0), Size = UDim2.fromOffset(BADGE_W - 30, 24), Text = "AUTO", Font = F.bold, TextSize = 11 })
-
-local function headerButton(x, txt, hoverColor)
-    local b = make("TextButton", { Position = UDim2.fromOffset(x, 14), Size = UDim2.fromOffset(30, 30), BackgroundColor3 = C.surface2, BackgroundTransparency = 0.2,
-        AutoButtonColor = false, Text = txt, Font = F.bold, TextSize = 16, TextColor3 = C.muted, BorderSizePixel = 0 }, header)
-    corner(b, 10)
-    hoverBg(b, C.surface2, hoverColor)
-    pressFx(b)
-    return b
-end
-local minBtn = headerButton(minX, Config.data.min and "+" or "–", C.surface3)
-local closeBtn = headerButton(closeX, "×", Color3.fromRGB(120, 40, 60))
-
-local divider = make("Frame", { Position = UDim2.fromOffset(18, HEADER), Size = UDim2.fromOffset(CW, 1), BackgroundColor3 = C.white, BorderSizePixel = 0 }, win)
-make("UIGradient", { Color = ColorSequence.new(C.mint, C.blue),
-    Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.35), NumberSequenceKeypoint.new(1, 1) }) }, divider)
-
--- the chinh: vong tien do + gia -----------------------------------------------------------------------------------------
-local hero = glassCard(18, 72, CW, 172, 18)
-hero.Parent = win
-local PLATE = RING + 16
-local plateX, plateY = 12, 12
-local ringGlow = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(plateX + PLATE / 2, plateY + PLATE / 2), Size = UDim2.fromOffset(PLATE + 18, PLATE + 18),
-    BackgroundColor3 = C.mint, BackgroundTransparency = 0.9, BorderSizePixel = 0 }, hero)
-circle(ringGlow)
-loop(ringGlow, 1.8, { BackgroundTransparency = 0.96, Size = UDim2.fromOffset(PLATE + 8, PLATE + 8) }, true)
-local plate = make("Frame", { Position = UDim2.fromOffset(plateX, plateY), Size = UDim2.fromOffset(PLATE, PLATE), BackgroundColor3 = C.plate, BorderSizePixel = 0 }, hero)
-circle(plate)
-strokeOf(plate, C.line, 1, 0.55)
-local ring = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(RING, RING), BackgroundTransparency = 1 }, plate)
-local ringTrack = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.surface2, BorderSizePixel = 0 }, ring)
-circle(ringTrack)
--- vong tron tien do = 2 nua hinh tron bi cat + UIGradient trong suot nua/nua xoay theo goc (khong can anh)
-local HALF_T = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(0.501, 1), NumberSequenceKeypoint.new(1, 1) })
-local RING_COLOR = ColorSequence.new({ ColorSequenceKeypoint.new(0, C.mint), ColorSequenceKeypoint.new(0.5, C.blue), ColorSequenceKeypoint.new(1, C.mint) })
-local function half(x, discX)
-    local clip = make("Frame", { Position = UDim2.fromScale(x, 0), Size = UDim2.fromScale(0.5, 1), BackgroundTransparency = 1, ClipsDescendants = true }, ring)
-    local disc = make("Frame", { Position = UDim2.fromScale(discX, 0), Size = UDim2.fromScale(2, 1), BackgroundColor3 = C.white, BorderSizePixel = 0 }, clip)
-    circle(disc)
-    return make("UIGradient", { Color = RING_COLOR, Transparency = HALF_T }, disc)
-end
-local leftGrad = half(0, 0)
-local rightGrad = half(0.5, -1)
-local inner = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(RING - RING_T * 2, RING - RING_T * 2),
-    BackgroundColor3 = C.plate, BorderSizePixel = 0, ZIndex = 3 }, ring)
-circle(inner)
-local ringKnob = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(RING_T + 5, RING_T + 5), BackgroundColor3 = C.white, BorderSizePixel = 0, ZIndex = 4 }, ring)
-circle(ringKnob)
-strokeOf(ringKnob, C.mint, 2, 0)
-local pctLabel = label(inner, { Position = UDim2.fromOffset(0, 26), Size = UDim2.new(1, 0, 0, 34), Text = "0%", Font = F.black, TextSize = 27, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 })
-local pctSub = label(inner, { Position = UDim2.fromOffset(0, 62), Size = UDim2.new(1, 0, 0, 14), Text = "DANG DOC", Font = F.bold, TextSize = 10, TextColor3 = C.muted, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 })
-
-local function setRing(p)
-    p = math.clamp(p, 0, 1)
-    local a = p * 360
-    rightGrad.Rotation = math.clamp(a, 0, 180)
-    leftGrad.Rotation = math.clamp(a, 180, 360)
-    local rMid = (RING - RING_T) / 2
-    local rad = math.rad(a)
-    ringKnob.Position = UDim2.new(0.5, math.sin(rad) * rMid, 0.5, -math.cos(rad) * rMid)
-    ringKnob.Visible = p > 0.004
-end
-local ringNV = make("NumberValue", { Value = 0 }, gui)
-track(ringNV.Changed:Connect(setRing))
-setRing(0)
-
-local RX = plateX + PLATE + 16
-local RWID = CW - RX - 14
-label(hero, { Position = UDim2.fromOffset(RX, 14), Size = UDim2.fromOffset(RWID, 12), Text = "SLOT TIEP THEO", Font = F.bold, TextSize = 10, TextColor3 = C.muted })
-local priceText = label(hero, { Position = UDim2.fromOffset(RX, 28), Size = UDim2.fromOffset(RWID, 22), Text = "---", Font = F.black })
-fitText(priceText, 18)
-local shownText = label(hero, { Position = UDim2.fromOffset(RX, 50), Size = UDim2.fromOffset(RWID, 12), Text = "dang doc gia...", TextSize = 10, TextColor3 = C.muted })
-label(hero, { Position = UDim2.fromOffset(RX, 72), Size = UDim2.fromOffset(RWID, 12), Text = "HONEY CUA BAN", Font = F.bold, TextSize = 10, TextColor3 = C.muted })
-local honeyText = label(hero, { Position = UDim2.fromOffset(RX, 85), Size = UDim2.fromOffset(RWID, 18), Text = "---", Font = F.bold })
-fitText(honeyText, 15)
-local needTitle = label(hero, { Position = UDim2.fromOffset(RX, 110), Size = UDim2.fromOffset(RWID, 12), Text = "CON THIEU", Font = F.bold, TextSize = 10, TextColor3 = C.muted })
-local needText = label(hero, { Position = UDim2.fromOffset(RX, 123), Size = UDim2.fromOffset(RWID, 18), Text = "---", Font = F.bold, TextColor3 = C.red })
-fitText(needText, 15)
-local etaText = label(hero, { Position = UDim2.fromOffset(RX, 147), Size = UDim2.fromOffset(RWID, 14), Text = "", TextSize = 10, TextColor3 = C.muted })
-fitText(etaText, 10)
-
--- thanh 50 slot ----------------------------------------------------------------------------------------------------------
-local meter = glassCard(18, 254, CW, 66, 16)
-meter.Parent = win
-label(meter, { Position = UDim2.fromOffset(14, 9), Size = UDim2.fromOffset(120, 14), Text = "HIVE SLOT", Font = F.bold, TextSize = 10, TextColor3 = C.muted })
-local slotCount = label(meter, { Position = UDim2.fromOffset(CW - 14 - 140, 7), Size = UDim2.fromOffset(140, 18), Text = "-- / " .. HIVE_MAX, Font = F.black, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Right })
-local pills = {}
-do
-    local cols = math.ceil(HIVE_MAX / 2)
-    local avail = CW - 28
-    local pw = math.floor((avail - (cols - 1) * 3) / cols)
-    local gap = (avail - cols * pw) / (cols - 1)
-    for k = 1, HIVE_MAX do
-        local r, c = math.floor((k - 1) / cols), (k - 1) % cols
-        local p = make("Frame", { Position = UDim2.fromOffset(14 + math.floor(c * (pw + gap) + 0.5), 32 + r * 15), Size = UDim2.fromOffset(pw, 11),
-            BackgroundColor3 = C.surface3, BackgroundTransparency = 0.35, BorderSizePixel = 0 }, meter)
-        corner(p, 3)
-        pills[k] = p
-    end
-end
-local pillPulse, pillPulseIdx = nil, nil
-local lastCells = nil
-local function renderSlots(cells)
-    if cells == lastCells then return end
-    lastCells = cells
-    if pillPulse then pillPulse:Cancel() pillPulse = nil end
-    local nxt = cells + 1
-    for k = 1, HIVE_MAX do
-        if k ~= nxt then
-            local on = k <= cells
-            tween(pills[k], 0.35, { BackgroundColor3 = on and C.mint or C.surface3, BackgroundTransparency = on and 0 or 0.35 })
-        end
-    end
-    if nxt <= HIVE_MAX then
-        pillPulseIdx = nxt
-        pills[nxt].BackgroundColor3 = C.blue
-        pills[nxt].BackgroundTransparency = 0
-        pillPulse = TweenService:Create(pills[nxt], TweenInfo.new(0.7, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { BackgroundTransparency = 0.7 })
-        pillPulse:Play()
-    end
-    slotCount.Text = string.format("%d / %d", cells, HIVE_MAX)
-    slotCount.TextColor3 = (cells >= HIVE_MAX) and C.mint or C.text
-end
-
--- trang thai --------------------------------------------------------------------------------------------------------------
-local statusBox = glassCard(18, 330, CW, 38, 12)
-statusBox.ClipsDescendants = true
-statusBox.Parent = win
-local dot = make("Frame", { Position = UDim2.fromOffset(14, 14), Size = UDim2.fromOffset(10, 10), BackgroundColor3 = C.muted, BorderSizePixel = 0 }, statusBox)
-circle(dot)
-local statusText = label(statusBox, { Position = UDim2.fromOffset(34, 0), Size = UDim2.fromOffset(CW - 46, 38), Text = "Dang khoi dong...", Font = F.med, TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd })
-local busySweep = shimmer(statusBox, 1.4, 0.82)
-busySweep.Visible = false
-
--- the TU DONG --------------------------------------------------------------------------------------------------------------
-local autoCard, autoStroke = glassCard(18, 378, CW, 54, 16)
-autoCard.Parent = win
-local autoTitle = label(autoCard, { Position = UDim2.fromOffset(16, 9), Size = UDim2.fromOffset(200, 18), Text = "TU DONG MUA", Font = F.black, TextSize = 13 })
-label(autoCard, { Position = UDim2.fromOffset(16, 28), Size = UDim2.fromOffset(230, 14), Text = "Luon bat  •  chi tat khi ban tu bam", TextSize = 10, TextColor3 = C.muted })
-local sw = make("Frame", { Position = UDim2.fromOffset(CW - 14 - 58, 12), Size = UDim2.fromOffset(58, 30), BackgroundColor3 = C.surface3, BorderSizePixel = 0 }, autoCard)
-corner(sw, 15)
-local swGrad = make("UIGradient", { Color = ColorSequence.new(C.white, C.white) }, sw)
-local knob = make("Frame", { Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(24, 24), BackgroundColor3 = C.text, BorderSizePixel = 0 }, sw)
-circle(knob)
-local autoHit = make("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, ZIndex = 6 }, autoCard)
-local autoStrokeGrad = autoStroke:FindFirstChildOfClass("UIGradient")
-
--- nut ----------------------------------------------------------------------------------------------------------------------
-local BUY_W = math.floor((CW - 10) * 0.64)
-local buyBtn = make("TextButton", { Position = UDim2.fromOffset(18, 442), Size = UDim2.fromOffset(BUY_W, 46), BackgroundColor3 = C.white, AutoButtonColor = false,
-    Text = "MUA NGAY", Font = F.black, TextSize = 14, TextColor3 = C.ink, BorderSizePixel = 0, ClipsDescendants = true }, win)
-corner(buyBtn, 14)
-local buyGrad = make("UIGradient", { Color = ColorSequence.new(C.mint, C.blue) }, buyBtn)
-local buySweep = shimmer(buyBtn, 2.6, 0.7)
-pressFx(buyBtn)
-local refreshBtn = make("TextButton", { Position = UDim2.fromOffset(18 + BUY_W + 10, 442), Size = UDim2.fromOffset(CW - BUY_W - 10, 46), BackgroundColor3 = C.glass, BackgroundTransparency = 0.28,
-    AutoButtonColor = false, Text = "↻  LAM MOI", Font = F.bold, TextSize = 12, TextColor3 = C.text, BorderSizePixel = 0 }, win)
-corner(refreshBtn, 14)
-strokeOf(refreshBtn, C.line, 1, 0.5)
-hoverBg(refreshBtn, C.glass, C.surface3)
-pressFx(refreshBtn)
-
--- giam lag -------------------------------------------------------------------------------------------------------------------
-label(win, { Position = UDim2.fromOffset(18, 498), Size = UDim2.fromOffset(100, 36), Text = "GIAM LAG", Font = F.bold, TextSize = 10, TextColor3 = C.muted })
-local seg = make("Frame", { Position = UDim2.fromOffset(W - 18 - SEG_W, 498), Size = UDim2.fromOffset(SEG_W, 36), BackgroundColor3 = C.glass, BackgroundTransparency = 0.28, BorderSizePixel = 0 }, win)
-corner(seg, 12)
-strokeOf(seg, C.line, 1, 0.5)
-local segPart = SEG_W / 4
-local segHi = make("Frame", { Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(segPart - 6, 30), BackgroundColor3 = C.white, BorderSizePixel = 0 }, seg)
-corner(segHi, 9)
-local segGrad = make("UIGradient", { Color = ColorSequence.new(C.mint, C.blue) }, segHi)
-local SEG_TEXT = { [0] = "TAT", "NHE", "VUA", "SIEU" }
-local segBtns = {}
-for i = 0, 3 do
-    segBtns[i] = make("TextButton", { Position = UDim2.fromOffset(i * segPart, 0), Size = UDim2.fromOffset(segPart, 36), BackgroundTransparency = 1, AutoButtonColor = false,
-        Text = SEG_TEXT[i], Font = F.bold, TextSize = 11, TextColor3 = C.muted, ZIndex = 2 }, seg)
-end
-
--- chan trang ---------------------------------------------------------------------------------------------------------------
-local footText = label(win, { Position = UDim2.fromOffset(18, 542), Size = UDim2.fromOffset(CW - 100, 18), Text = "", TextSize = 10, TextColor3 = C.muted })
-local chip = make("Frame", { Position = UDim2.fromOffset(W - 18 - 92, 540), Size = UDim2.fromOffset(92, 22), BackgroundColor3 = C.surface2, BackgroundTransparency = 0.2, BorderSizePixel = 0 }, win)
-corner(chip, 11)
-local chipStroke = strokeOf(chip, C.white, 1.2, 0)
-local chipGrad = make("UIGradient", { Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, C.mint), ColorSequenceKeypoint.new(0.5, C.white), ColorSequenceKeypoint.new(1, C.violet) }) }, chipStroke)
-loop(chipGrad, 3.5, { Rotation = 360 }, false, Enum.EasingStyle.Linear)
-label(chip, { Size = UDim2.fromScale(1, 1), Text = "✦ by Tuan ✦", Font = F.bold, TextSize = 11, TextColor3 = C.mint, TextXAlignment = Enum.TextXAlignment.Center })
-
--- thong bao noi (toast) phia tren cua so ------------------------------------------------------------------------------------
-local toast = make("Frame", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, 14), Size = UDim2.fromOffset(250, 40), BackgroundColor3 = C.white,
-    BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false, ZIndex = 20 }, holder)
-corner(toast, 14)
-make("UIGradient", { Color = ColorSequence.new(C.mint, C.blue) }, toast)
-local toastText = label(toast, { Size = UDim2.fromScale(1, 1), Text = "", Font = F.black, TextSize = 13, TextColor3 = C.ink, TextTransparency = 1,
-    TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 21 })
-local toastSeq = 0
-local function showToast(text)
-    toastSeq += 1
-    local my = toastSeq
-    toastText.Text = text
-    toast.Visible = true
-    toast.Position = UDim2.new(0.5, 0, 0, 14)
-    tween(toast, 0.45, { Position = UDim2.new(0.5, 0, 0, -10), BackgroundTransparency = 0 }, Enum.EasingStyle.Back)
-    tween(toastText, 0.3, { TextTransparency = 0 })
-    task.delay(3.2, function()
-        if my ~= toastSeq or not App.alive then return end
-        tween(toast, 0.35, { Position = UDim2.new(0.5, 0, 0, 14), BackgroundTransparency = 1 })
-        tween(toastText, 0.25, { TextTransparency = 1 })
-        task.delay(0.4, function() if my == toastSeq and App.alive then toast.Visible = false end end)
-    end)
-end
--- phao giay tu vong tron khi mua thanh cong
-local function confetti()
-    local colors = { C.mint, C.blue, C.violet, C.amber, C.white }
-    local cx, cy = 18 + plateX + PLATE / 2, 72 + plateY + PLATE / 2
-    for i = 1, 22 do
-        local sz = math.random(5, 9)
-        local p = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(cx, cy), Size = UDim2.fromOffset(sz, sz),
-            BackgroundColor3 = colors[(i % #colors) + 1], BorderSizePixel = 0, Rotation = math.random(0, 90), ZIndex = 15 }, win)
-        corner(p, 2)
-        local ang = math.rad(math.random(0, 359))
-        local dist = math.random(70, 150)
-        local t = 0.8 + math.random() * 0.5
-        tween(p, t, { Position = UDim2.fromOffset(cx + math.cos(ang) * dist, cy + math.sin(ang) * dist + 30), Rotation = p.Rotation + math.random(180, 540),
-            BackgroundTransparency = 1 }, Enum.EasingStyle.Quart)
-        task.delay(t + 0.05, function() p:Destroy() end)
-    end
-end
-
----------------------------------------------------------------------------------------------------------------------
--- TRANG THAI + HIEN THI
----------------------------------------------------------------------------------------------------------------------
-local State = { auto = (Config.data.auto ~= false), min = Config.data.min, snap = nil, lastPct = -1, lastAffordable = nil, startedAt = os.clock() }
-local Status = { text = "", kind = "idle", hold = 0, pulse = nil }
-
--- v8.3: VERIFIED tren client cua ban: sau khi goi Activatables.Shops.Search (kiem tra "dang o trong shop"), luong do bi mat quyen
--- ghi vao GUI ("The current thread cannot access 'Instance' (lacking capability Plugin)") cho toi lan yield tiep theo.
--- Ban v8.2 vi vay bi loi ngay khi toi shop, nha khoa ra truoc khi mua -> hack kia keo ve. Tu v8.3 moi thay doi GUI tu luong mua
--- deu duoc xep hang va do mot ket noi Heartbeat (tao luc nap script, du quyen) ve ra.
-local uiQueue = {}
-local function ui(fn) uiQueue[#uiQueue + 1] = fn end
-track(RunService.Heartbeat:Connect(function()
-    if #uiQueue == 0 then return end
-    local q = uiQueue
-    uiQueue = {}
-    for _, fn in ipairs(q) do
-        local ok, e = pcall(fn)
-        if not ok then warn("[AutoHiveSlot] ui: " .. tostring(e)) end
-    end
-end))
-
-local applyStatus
-local function setStatus(text, kind, holdSeconds)
-    kind = kind or "idle"
-    if holdSeconds then Status.hold = os.clock() + holdSeconds end
-    if Status.text == text and Status.kind == kind then return end
-    Status.text, Status.kind = text, kind
-    ui(function() applyStatus(text, kind) end)
-end
-function applyStatus(text, kind)
-    if Status.text ~= text or Status.kind ~= kind then return end -- da co trang thai moi hon trong hang doi
-    statusText.Text = text
-    tween(dot, 0.2, { BackgroundColor3 = KIND[kind] or C.muted })
-    busySweep.Visible = (kind == "busy")
-    if kind == "busy" then
-        if not Status.pulse then
-            Status.pulse = TweenService:Create(dot, TweenInfo.new(0.55, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { BackgroundTransparency = 0.75 })
-            Status.pulse:Play()
-        end
-    elseif Status.pulse then
-        Status.pulse:Cancel()
-        Status.pulse = nil
-        dot.BackgroundTransparency = 0
-    end
-end
-
-local badgePulse
-local function setAutoVisual(on, instant)
-    local t = instant and 0 or 0.3
-    tween(knob, t, { Position = UDim2.fromOffset(on and 31 or 3, 3), BackgroundColor3 = on and C.white or C.text }, Enum.EasingStyle.Back)
-    tween(sw, t, { BackgroundColor3 = on and C.white or C.surface3 })
-    swGrad.Color = on and ColorSequence.new(C.mint, C.blue) or ColorSequence.new(C.white, C.white)
-    autoTitle.Text = on and "TU DONG MUA: BAT" or "TU DONG MUA: TAT"
-    autoTitle.TextColor3 = on and C.mint or C.text
-    if autoStrokeGrad then
-        autoStrokeGrad.Transparency = on and NumberSequence.new(0.25) or NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.72), NumberSequenceKeypoint.new(1, 0.93) })
-    end
-    autoStroke.Color = on and C.mint or C.white
-    badgeText.Text = on and "AUTO ON" or "AUTO OFF"
-    badgeText.TextColor3 = on and C.mint or C.muted
-    badgeStroke.Color = on and C.mint or C.line
-    badgeDot.BackgroundColor3 = on and C.mint or C.muted
-    if badgePulse then badgePulse:Cancel() badgePulse = nil badgeDot.BackgroundTransparency = 0 end
-    if on then
-        badgePulse = TweenService:Create(badgeDot, TweenInfo.new(0.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { BackgroundTransparency = 0.7 })
-        badgePulse:Play()
-    end
-    local glowColor = on and C.mint or C.blue
-    tween(glowA, t, { BackgroundColor3 = glowColor })
-    tween(glowB, t, { BackgroundColor3 = glowColor })
-end
-
-local function setSeg(level, instant)
-    for i = 0, 3 do tween(segBtns[i], 0.2, { TextColor3 = (i == level) and C.ink or C.muted }) end
-    tween(segHi, instant and 0 or 0.35, { Position = UDim2.fromOffset(level * segPart + 3, 3) }, Enum.EasingStyle.Back)
-    segGrad.Color = (level == 3) and ColorSequence.new(C.amber, C.red) or (level == 0 and ColorSequence.new(C.surface3, C.surface3) or ColorSequence.new(C.mint, C.blue))
-    if level == 0 then tween(segBtns[0], 0.2, { TextColor3 = C.text }) end
-end
-
--- so chay muot (dem len/xuong) cho Honey va so con thieu
-local honeyNV = make("NumberValue", { Value = 0 }, gui)
-local needNV = make("NumberValue", { Value = 0 }, gui)
-track(honeyNV.Changed:Connect(function(v) honeyText.Text = Pure.commas(math.floor(v + 0.5)) end))
-track(needNV.Changed:Connect(function(v) if State.snap and State.snap.ok and State.snap.cost > State.snap.honey then needText.Text = Pure.commas(math.floor(v + 0.5)) end end))
-local firstRender = true
-
-local function setBuyLook(ready)
-    if State.lastAffordable == ready then return end
-    State.lastAffordable = ready
-    buyGrad.Color = ready and ColorSequence.new(C.mint, C.blue) or ColorSequence.new(C.surface3, C.surface2)
-    buyBtn.TextColor3 = ready and C.ink or C.muted
-    buyBtn.Text = ready and "MUA NGAY" or "CHUA DU HONEY"
-    buySweep.Visible = ready
-end
-
-local function render(s)
-    if not s.ok then
-        priceText.Text = "---"
-        shownText.Text = s.err or "Chua doc duoc du lieu"
-        pctSub.Text = "LOI DU LIEU"
-        return
-    end
-    renderSlots(s.cells)
-    local full = s.cells >= s.max
-    if full then
-        priceText.Text = "DA FULL"
-        shownText.Text = "Hive da mo toi da " .. s.max .. " slot"
-    else
-        priceText.Text = Pure.commas(s.cost)
-        shownText.Text = "Shop hien " .. (s.shown or Pure.short(s.cost)) .. "  •  gia chinh xac"
-    end
-    local pct = full and 1 or math.clamp(s.honey / math.max(s.cost, 1), 0, 1)
-    if math.abs(pct - State.lastPct) > 0.0005 then
-        State.lastPct = pct
-        tween(ringNV, firstRender and 1.1 or 0.6, { Value = pct }, Enum.EasingStyle.Quint)
-    end
-    pctLabel.Text = string.format(pct >= 0.999 and "%.0f%%" or "%.1f%%", pct * 100)
-    pctLabel.TextColor3 = (pct >= 1) and C.mint or C.text
-    tween(honeyNV, firstRender and 0.9 or 0.45, { Value = s.honey })
-    local missing = s.cost - s.honey
-    local ready = (Pure.verdict(s))
-    setBuyLook(ready)
-    if full then
-        needTitle.Text, needText.Text, needText.TextColor3 = "TRANG THAI", "FULL ✓", C.mint
-        pctSub.Text = "HIVE DA FULL"
-        etaText.Text = ""
-    elseif missing > 0 then
-        needTitle.Text, needText.TextColor3 = "CON THIEU", C.red
-        tween(needNV, firstRender and 0.9 or 0.45, { Value = missing })
-        pctSub.Text = "DA GOM DUOC"
-        local r = Rate.perSecond()
-        local d = r and Pure.duration(missing / r)
-        etaText.Text = d and string.format("~%s nua  •  %s/phut", d, Pure.short(r * 60)) or "dang do toc do farm..."
-    else
-        needTitle.Text, needText.Text, needText.TextColor3 = "TRANG THAI", "DU TIEN ✓", C.mint
-        pctSub.Text = "SAN SANG MUA"
-        etaText.Text = "du roi, con du " .. Pure.short(-missing)
-    end
-    firstRender = false
-end
-
----------------------------------------------------------------------------------------------------------------------
--- MUA
----------------------------------------------------------------------------------------------------------------------
 local Buyer = { busy = false, failAt = -1e9, bought = 0 }
-local function notify(text)
-    pcall(function() StarterGui:SetCore("SendNotification", { Title = "Auto Hive Slot", Text = text, Duration = 5 }) end)
-end
 function Buyer.run(manual)
-    if Buyer.busy then setStatus("Dang mua roi, doi chut nha", "busy", 2) return end
+    if Buyer.busy then return end
     local s = Game.read()
-    local okV, why, kind = Pure.verdict(s)
-    if not okV then setStatus(why, kind, 3) return end -- chua du tien thi KHONG bay
-    local ch, root, hum = charParts()
-    if not (root and hum and hum.Health > 0) then setStatus("Khong thay nhan vat", "danger", 3) return end
+    local okV, why = verdict(s)
+    if not okV then setStatus(why, YELLOW, 3) return end
+    local _, root, hum = charParts()
+    if not (root and hum and hum.Health > 0) then return end
     Buyer.busy = true
     local home = root.CFrame
     local function abortFn() return not App.alive or (not manual and not State.auto) end
-    local okRun, err = xpcall(function()
-        if not Lock.start() then setStatus("Khong khoa duoc nhan vat", "danger", 3) return end
-        setStatus("Dang bay len " .. SHOP_NAME .. (GUARD_ON and " (khoa cung)..." or " (khoa)..."), "busy")
+    local okRun, err = pcall(function()
+        if not Lock.start() then setStatus("Khong khoa duoc nhan vat", RED, 3) return end
+        setStatus("Dang bay len " .. SHOP_NAME .. "...", BLUE)
         local okM, whyM = Lock.moveTo(Game.spot(), abortFn)
         if okM then
             local t0 = os.clock()
             local inside = Game.insideShop()
-            while not inside and os.clock() - t0 < SETTINGS.ENTER_WAIT and not Lock.lost and App.alive do
-                task.wait(0.15)
-                inside = Game.insideShop()
-            end
-            task.wait()
+            while not inside and os.clock() - t0 < SETTINGS.ENTER_WAIT and not Lock.lost and App.alive do task.wait(0.15) inside = Game.insideShop() end
             if not inside then
                 Buyer.failAt = os.clock()
-                setStatus("Game chua nhan minh o trong shop, khong mua", "danger", 5)
+                setStatus("Game chua nhan minh o trong shop", RED, 5)
             else
-                local n, tries = 0, 0
+                local tries = 0
                 while App.alive and not Lock.lost do
-                    task.wait() -- yield: lay lai quyen day du cho luong nay sau Shops.Search
+                    task.wait()
                     local s2 = Game.read()
-                    local ok2, why2, kind2 = Pure.verdict(s2)
-                    if not ok2 then
-                        if n == 0 then setStatus(why2, kind2, 5) end
-                        break
-                    end
+                    if not verdict(s2) then break end
                     tries += 1
-                    setStatus(string.format("Dang mua slot #%d (%s Honey)%s...", s2.cells + 1, Pure.short(s2.cost), tries > 1 and (" lan " .. tries) or ""), "busy")
+                    setStatus(string.format("Dang mua slot #%d...", s2.cells + 1), BLUE)
                     local okC, reply = Game.purchase(s2.pack)
                     local okB, cellsNow = Game.waitCells(s2.cells, SETTINGS.VERIFY_SECONDS)
                     if okB then
-                        n += 1
                         tries = 0
                         Buyer.bought += 1
-                        setStatus(string.format("Da mua xong slot #%d!", cellsNow), "ok", 5)
-                        ui(function()
-                            showToast(string.format("✦ +1 HIVE SLOT  •  #%d ✦", cellsNow))
-                            confetti()
-                            notify(string.format("Da mua slot #%d (%s Honey)", cellsNow, Pure.commas(s2.cost)))
-                        end)
+                        setStatus(string.format("Da mua xong slot #%d!", cellsNow), GREEN, 6)
                         if manual or not SETTINGS.CHAIN_BUYS or not State.auto then break end
                         task.wait(0.4)
                     elseif tries < SETTINGS.BUY_TRIES then
-                        setStatus(string.format("Chua thay slot tang, thu mua lai (%d/%d), van khoa trong shop", tries, SETTINGS.BUY_TRIES), "warn")
+                        setStatus(string.format("Thu mua lai (%d/%d)...", tries, SETTINGS.BUY_TRIES), YELLOW)
                         task.wait(1)
                     else
                         Buyer.failAt = os.clock()
-                        setStatus(string.format("Game khong nhan lenh mua sau %d lan (tra loi: %s)", tries, okC and tostring(reply) or "loi goi"), "danger", 6)
+                        setStatus("Game khong nhan lenh mua (" .. (okC and tostring(reply) or "loi goi") .. ")", RED, 6)
                         break
                     end
                 end
             end
         elseif whyM ~= "da huy" then
             Buyer.failAt = os.clock()
-            setStatus("Bay that bai: " .. tostring(whyM), "danger", 5)
+            setStatus("Bay that bai: " .. tostring(whyM), RED, 5)
         end
-        if App.alive and not Lock.lost and Lock.conn then
-            local keep = Status.kind == "ok" or Status.kind == "danger" or Status.kind == "warn"
-            if not keep then setStatus("Dang bay ve cho cu...", "busy") end
-            Lock.moveTo(home, function() return not App.alive end)
-        end
-    end, debug.traceback)
+        if App.alive and not Lock.lost and Lock.conn then Lock.moveTo(home, function() return not App.alive end) end
+    end)
     Lock.stop()
     Buyer.busy = false
-    if not okRun then
-        Buyer.failAt = os.clock()
-        warn("[AutoHiveSlot] " .. tostring(err))
-        setStatus("Loi trong luc mua (xem F9)", "danger", 5)
-    end
-end
-
-local function idleStatus(s)
-    if not s.ok then return s.err or "Chua doc duoc du lieu", "danger" end
-    if s.cells >= s.max then return "Hive da full " .. s.max .. " slot, khong can mua nua", "ok" end
-    local ok, why, kind = Pure.verdict(s)
-    if not State.auto then
-        return ok and "Du Honey  •  bam MUA NGAY hoac bat TU DONG" or ("TU DONG dang TAT  •  " .. why), "idle"
-    end
-    if not ok then return why, kind end
-    local wait = SETTINGS.RETRY_COOLDOWN - (os.clock() - Buyer.failAt)
-    if wait > 0 then return string.format("Vua that bai, thu lai sau %ds", math.ceil(wait)), "warn" end
-    return "Du Honey  •  chuan bi bay len mua", "ok"
+    if not okRun then Buyer.failAt = os.clock() setStatus("Loi: " .. tostring(err), RED, 6) end
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- NOI DAY
+-- giao dien toi gian
 ---------------------------------------------------------------------------------------------------------------------
-local function updateScale()
-    local cam = workspace.CurrentCamera
-    if not cam then return end
-    local v = cam.ViewportSize
-    rootScale.Scale = math.clamp(math.min(v.X / 1000, v.Y / (H + 130)), 0.5, 1) * SETTINGS.UI_SCALE
+local parentGui = (typeof(gethui) == "function" and select(2, pcall(gethui))) or lp:WaitForChild("PlayerGui")
+if typeof(parentGui) ~= "Instance" then parentGui = lp:WaitForChild("PlayerGui") end
+local gui = Instance.new("ScreenGui")
+gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "AutoHiveSlot_lite", false, 999
+gui.Parent = parentGui
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(230, 122)
+frame.Position = Config.pos and UDim2.fromOffset(Config.pos[2], Config.pos[4]) or UDim2.new(1, -250, 1, -210)
+frame.BackgroundColor3 = Color3.fromRGB(16, 20, 28)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Parent = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+local function text(y, h, size, bold, color)
+    local l = Instance.new("TextLabel")
+    l.BackgroundTransparency = 1
+    l.Position, l.Size = UDim2.fromOffset(10, y), UDim2.new(1, -20, 0, h)
+    l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+    l.TextSize, l.TextColor3 = size, color or Color3.fromRGB(235, 240, 248)
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.TextTruncate = Enum.TextTruncate.AtEnd
+    l.Parent = frame
+    return l
 end
--- vi tri tinh bang pixel, giu trong man hinh (it nhat thanh tieu de luon nhin thay)
-local function placeWindow()
-    local cam = workspace.CurrentCamera
-    local v = cam and cam.ViewportSize or Vector2.new(1280, 720)
-    local s = rootScale.Scale
-    local p = Config.data.pos
-    local x, y
-    if p then
-        x, y = p[1] * v.X + p[2], p[3] * v.Y + p[4]
-    else
-        x, y = v.X - W * s - 24, v.Y - H * s - 70
-    end
-    x = math.clamp(x, 0, math.max(0, v.X - W * s))
-    y = math.clamp(y, 16, math.max(16, v.Y - HEADER * s))
-    holder.Position = UDim2.fromOffset(x, y)
+local title = text(5, 16, 12, true)
+title.Text = "Auto Hive Slot  •  by Tuan"
+local honeyL = text(24, 15, 12, false)
+local priceL = text(40, 15, 12, false)
+local needL = text(56, 15, 12, true)
+local statusL = text(72, 14, 11, false, GREY)
+local btn = Instance.new("TextButton")
+btn.Position, btn.Size = UDim2.fromOffset(10, 90), UDim2.new(1, -20, 0, 24)
+btn.Font, btn.TextSize, btn.BorderSizePixel, btn.AutoButtonColor = Enum.Font.GothamBold, 12, 0, true
+btn.Parent = frame
+Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+local function paintBtn()
+    btn.Text = State.auto and "AUTO MUA: BAT" or "AUTO MUA: TAT"
+    btn.BackgroundColor3 = State.auto and GREEN or Color3.fromRGB(60, 66, 80)
+    btn.TextColor3 = State.auto and Color3.fromRGB(10, 30, 20) or Color3.fromRGB(220, 225, 235)
 end
-updateScale()
-placeWindow()
-local camConn
-local function hookCamera()
-    if camConn then camConn:Disconnect() end
-    local cam = workspace.CurrentCamera
-    if cam then camConn = track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)) end
-end
-hookCamera()
-track(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function() task.wait() hookCamera() updateScale() end))
-
-do -- keo cua so bang thanh tieu de
-    local dragging, dragStart, startPos = false, nil, nil
-    track(dragHandle.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging, dragStart, startPos = true, input.Position, holder.Position
-            local c
-            c = input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    dragging = false
-                    if c then c:Disconnect() end
-                    local p = holder.Position
-                    Config.data.pos = { p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset }
-                    Config.save()
-                end
-            end)
-        end
-    end))
-    track(UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            local d = input.Position - dragStart
-            holder.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-        end
-    end))
-end
-
-track(minBtn.MouseButton1Click:Connect(function()
-    State.min = not State.min
-    Config.data.min = State.min
-    Config.save()
-    minBtn.Text = State.min and "+" or "–"
-    tween(holder, 0.45, { Size = UDim2.fromOffset(W, State.min and HEADER or H) })
-end))
-
-track(closeBtn.MouseButton1Click:Connect(function() task.spawn(App.Shutdown) end))
-
--- CHI nguoi choi bam moi doi duoc TU DONG; trang thai duoc luu va giu nguyen khi chay lai / vao lai
-track(autoHit.MouseButton1Click:Connect(function()
+paintBtn()
+track(btn.MouseButton1Click:Connect(function()
     State.auto = not State.auto
-    Config.data.auto = State.auto
-    Config.save()
-    setAutoVisual(State.auto)
-    setStatus(State.auto and "TU DONG: BAT  •  du Honey that la tu bay len mua" or "TU DONG: TAT (ban vua tat)", State.auto and "ok" or "idle", 2.5)
+    Config.auto = State.auto
+    saveConfig()
+    paintBtn()
 end))
-
-track(buyBtn.MouseButton1Click:Connect(function() task.spawn(Buyer.run, true) end))
-
-track(refreshBtn.MouseButton1Click:Connect(function()
-    Game.item = nil
-    local s = Game.read()
-    State.snap = s
-    render(s)
-    if s.ok then setStatus("Da doc lai: slot tiep theo " .. Pure.commas(s.cost) .. " Honey", "ok", 3)
-    else setStatus(s.err, "danger", 3) end
-end))
-
-for i = 0, 3 do
-    track(segBtns[i].MouseButton1Click:Connect(function()
-        if FixLag.level == i and FixLag.applied == i then return end
-        setSeg(i)
-        Config.data.lag = i
-        Config.save()
-        setStatus(i == 0 and "Dang tra lai do hoa goc..." or ("Dang bat giam lag muc " .. SEG_TEXT[i] .. "..."), "busy")
-        FixLag.request(i, function()
-            if App.alive and FixLag.applied == FixLag.level then
-                setStatus(FixLag.applied == 0 and "Da tat giam lag, do hoa nhu cu" or ("Giam lag: " .. SEG_TEXT[FixLag.applied]), "ok", 2.5)
-            end
-        end)
+do -- keo cua so
+    local dragging, start, startPos
+    track(frame.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, start, startPos = true, i.Position, frame.Position
+        end
+    end))
+    track(UserInputService.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - start
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end))
+    track(UserInputService.InputEnded:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+            dragging = false
+            local a = frame.AbsolutePosition
+            Config.pos = { 0, a.X, 0, a.Y }
+            saveConfig()
+        end
     end))
 end
-
-track(UserInputService.InputBegan:Connect(function(input, processed)
-    if processed then return end
-    if input.KeyCode == SETTINGS.TOGGLE_KEY then holder.Visible = not holder.Visible end
+track(UserInputService.InputBegan:Connect(function(i, gp)
+    if not gp and i.KeyCode == SETTINGS.TOGGLE_KEY then frame.Visible = not frame.Visible end
 end))
+track(lp.CharacterAdded:Connect(function() if Lock.conn then Lock.lost = true end end))
 
-track(lp.CharacterAdded:Connect(function()
-    if Lock.conn then Lock.lost = true end
-end))
-
--- doi server / teleport: executor ho tro thi tu chay lai script sau khi vao server moi
-do
-    local q = (typeof(queue_on_teleport) == "function" and queue_on_teleport) or (type(rawget(ENV, "syn")) == "table" and ENV.syn.queue_on_teleport) or nil
-    if q and not ENV.AutoHiveSlot_TeleportQueued and typeof(isfile) == "function" and isfile(FOLDER .. "/AutoHiveSlot.lua") then
-        local ok = pcall(q, 'if isfile and isfile("' .. FOLDER .. '/AutoHiveSlot.lua") then loadstring(readfile("' .. FOLDER .. '/AutoHiveSlot.lua"))() end')
-        ENV.AutoHiveSlot_TeleportQueued = ok
-    end
-end
-
-App.Lock, App.Game, App.Guard = Lock, Game, Guard   -- de kiem tra tu ben ngoai
-function App.Shutdown()
-    if not App.alive then return end
-    App.alive = false
-    Config.save()
-    for _, c in ipairs(App.conns) do pcall(function() c:Disconnect() end) end
-    for _, tw in ipairs(App.tweens) do pcall(function() tw:Cancel() end) end
-    if Status.pulse then pcall(function() Status.pulse:Cancel() end) end
-    if badgePulse then pcall(function() badgePulse:Cancel() end) end
-    if pillPulse then pcall(function() pillPulse:Cancel() end) end
-    Lock.stop()
-    pcall(FixLag.restore)
-    pcall(function() ringNV:Destroy() honeyNV:Destroy() needNV:Destroy() end)
-    pcall(function() gui:Destroy() end)
-    if ENV.AutoHiveSlot == App then ENV.AutoHiveSlot = nil end
-end
-
----------------------------------------------------------------------------------------------------------------------
--- KHOI DONG
----------------------------------------------------------------------------------------------------------------------
-setAutoVisual(State.auto, true)
-setSeg(Config.data.lag, true)
-if Config.data.lag > 0 then FixLag.request(Config.data.lag) end
-Config.data.auto = State.auto
-Config.save()
-
-do -- hieu ung mo cua so: truot len + hien dan
-    local target = holder.Position
-    holder.Position = target + UDim2.fromOffset(0, 40)
-    tween(holder, 0.7, { Position = target }, Enum.EasingStyle.Back)
-end
-
-local function tick()
-    local s = Game.read()
-    State.snap = s
-    if s.ok then Rate.push(os.clock(), s.honey) end
-    render(s)
-    if State.auto and not Buyer.busy and os.clock() - Buyer.failAt >= SETTINGS.RETRY_COOLDOWN and (Pure.verdict(s)) then
-        task.spawn(Buyer.run, false)
-    end
-    if not Buyer.busy and not FixLag.worker and os.clock() >= Status.hold then
-        local text, kind = idleStatus(s)
-        setStatus(text, kind)
-    end
-    footText.Text = string.format("Da mua: %d slot  •  RightShift an/hien", Buyer.bought)
-end
-task.spawn(function()
-    local lastErr = 0
-    while App.alive do
-        local ok, e = pcall(tick)
-        if not ok and os.clock() - lastErr > 10 then
-            lastErr = os.clock()
-            warn("[AutoHiveSlot] vong lap: " .. tostring(e))
-        end
-        task.wait(SETTINGS.TICK)
+-- doi server: tu chay lai (neu executor ho tro)
+pcall(function()
+    if typeof(queue_on_teleport) == "function" and not ENV.AutoHiveSlot_TeleportQueued and isfile(FOLDER .. "/AutoHiveSlot.lua") then
+        queue_on_teleport('if isfile and isfile("' .. FOLDER .. '/AutoHiveSlot.lua") then loadstring(readfile("' .. FOLDER .. '/AutoHiveSlot.lua"))() end')
+        ENV.AutoHiveSlot_TeleportQueued = true
     end
 end)
 
+local function set(l, t, c) if l.Text ~= t then l.Text = t end if c and l.TextColor3 ~= c then l.TextColor3 = c end end
+local function render(s)
+    if not s.ok then set(honeyL, "Honey: ---") set(priceL, s.err or "") set(needL, "") return end
+    set(honeyL, "Honey: " .. commas(s.honey))
+    if s.cells >= HIVE_MAX then
+        set(priceL, "Slot: " .. s.cells .. "/" .. HIVE_MAX .. " (full)")
+        set(needL, "Da du slot", GREEN)
+        return
+    end
+    set(priceL, string.format("Gia slot #%d: %s", s.cells + 1, commas(s.cost)))
+    local miss = s.cost - s.honey
+    if miss > 0 then set(needL, "Con thieu: " .. commas(miss), RED) else set(needL, "Du tien!", GREEN) end
+end
+
+function App.Shutdown()
+    if not App.alive then return end
+    App.alive = false
+    for _, c in ipairs(App.conns) do pcall(function() c:Disconnect() end) end
+    Lock.stop()
+    pcall(function() gui:Destroy() end)
+    if ENV.AutoHiveSlot == App then ENV.AutoHiveSlot = nil end
+end
+App.Lock, App.Game = Lock, Game
+
+task.spawn(function()
+    while App.alive do
+        local ok, e = pcall(function()
+            local s = Game.read()
+            render(s)
+            local okV, why = verdict(s)
+            if State.auto and okV and not Buyer.busy and os.clock() - Buyer.failAt >= SETTINGS.RETRY_COOLDOWN then
+                task.spawn(Buyer.run, false)
+            end
+            if not Buyer.busy and os.clock() >= Status.hold then
+                local wait = SETTINGS.RETRY_COOLDOWN - (os.clock() - Buyer.failAt)
+                if not State.auto then setStatus("Auto dang tat", GREY)
+                elseif okV and wait > 0 then setStatus(string.format("Thu lai sau %ds", math.ceil(wait)), YELLOW)
+                elseif okV then setStatus("Du tien, chuan bi bay len mua", GREEN)
+                else setStatus(why == "Chua du Honey" and "Dang cho du Honey..." or why, (why == "Chua du Honey") and GREY or YELLOW) end
+            end
+            set(statusL, Status.text, Status.color)
+        end)
+        if not ok then set(statusL, "Loi: " .. tostring(e), RED) end
+        task.wait(SETTINGS.TICK)
+    end
+end)
 return App
