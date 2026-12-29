@@ -1,0 +1,393 @@
+-- SpeedWalk (Bee Swarm Simulator) - standalone, one ON / OFF switch. ON by default; the switch is saved, so OFF stays OFF until you switch it on again.
+-- Outside fields: walk 70. Inside a field: walk 50 (Coconut Field with the Coconut Crab out: 70). Never slower than the game's own speed.
+-- Token sense (every frame, before physics): looks ahead along the walking direction (speed x 0.4 s) and brakes smoothly, so the character reaches each token
+-- at the slow speed (the game's speed, at most 36) and the pickup counts; it speeds up again once the token is behind it or picked up.
+-- VERIFIED live: fields = workspace.FlowerZones parts; tokens = workspace.Collectibles parts "C"; Transparency 0 = a live token,
+-- 0.7 = not yours to pick (ignored), a picked one fades out and is removed.
+local G = (getgenv and getgenv()) or _G
+if G.SpeedWalk and G.SpeedWalk.Stop then pcall(G.SpeedWalk.Stop) end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TS = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local RS = game:GetService("ReplicatedStorage")
+local lp = Players.LocalPlayer
+
+local CFG = {
+    OutSpeed = 70,      -- walking between fields
+    FieldSpeed = 50,    -- walking inside a field
+    SlowCap = 50,       -- near a token: the game's speed, but never above this (MEASURED in BAS: passes at 35-55 picked 12 of 12)
+    CrabSpeed = 70,     -- Coconut Field while the Coconut Crab is out: walk 70 (your rule)
+    CrabSlowCap = 55,   -- and near a token it still slows, but less (UNCALIBRATED)
+    Look = 0.4,         -- seconds of walking looked ahead
+    Lane = 2.5,         -- studs either side of the walking line that count as "on the way" (MEASURED: pickups happen within about 2-3 studs)
+    Near = 2.5,         -- studs: a token this close counts whatever the direction
+    Hold = 2,           -- studs: from here to the token, full slow speed
+    File = "SpeedWalk/state.json",
+}
+local SW = { on = false, conns = {}, alive = true, base = nil, lastSet = nil }
+G.SpeedWalk = SW
+
+---------------------------------------------------------------- save / load (switch + window position)
+local saved = { on = true, rx = 12, ry = 12 }   -- ON by default; it stays OFF only after the player switches it off (saved). rx/ry = gap from the bottom-right corner
+pcall(function()
+    if isfile(CFG.File) then
+        local d = HttpService:JSONDecode(readfile(CFG.File))
+        if type(d) == "table" then
+            saved.on = d.on ~= false
+            if type(d.rx) == "number" then saved.rx = d.rx end
+            if type(d.ry) == "number" then saved.ry = d.ry end
+        end
+    end
+end)
+local function save()
+    pcall(function()
+        if not isfolder("SpeedWalk") then makefolder("SpeedWalk") end
+        writefile(CFG.File, HttpService:JSONEncode(saved))
+    end)
+end
+
+---------------------------------------------------------------- world: fields and tokens
+local zones, zonesT = {}, 0
+local function refreshZones()
+    zones = {}
+    local fz = workspace:FindFirstChild("FlowerZones")
+    if fz then for _, z in ipairs(fz:GetChildren()) do if z:IsA("BasePart") then zones[#zones + 1] = z end end end
+    zonesT = os.clock()
+end
+local function inField(pos)
+    if os.clock() - zonesT > 30 then refreshZones() end
+    for _, z in ipairs(zones) do
+        local lp_ = z.CFrame:PointToObjectSpace(pos)
+        if math.abs(lp_.X) <= z.Size.X / 2 and math.abs(lp_.Z) <= z.Size.Z / 2 and math.abs(lp_.Y) <= 25 then return z.Name end
+    end
+    return nil
+end
+-- VERIFIED live: monsters are Models in workspace.Monsters named like "Ladybug (Lvl 3)"; the crab's spawner says MonsterType "Coconut Crab",
+-- Zone "Coconut Field" (so it shows up as "Coconut Crab (Lvl 12)"). Checked twice a second.
+local crabT, crabOut = 0, false
+local function crabIsOut()
+    if os.clock() - crabT < 0.5 then return crabOut end
+    crabT, crabOut = os.clock(), false
+    local m = workspace:FindFirstChild("Monsters")
+    if m then for _, c in ipairs(m:GetChildren()) do if string.sub(c.Name, 1, 12) == "Coconut Crab" then crabOut = true break end end end
+    return crabOut
+end
+-- live token set, kept by the folder's own events (no scan of the whole folder each frame)
+local tokens, tokFolder, tokConns = {}, nil, {}
+local function watchTokens()
+    local f = workspace:FindFirstChild("Collectibles")
+    if not f or f == tokFolder then return end
+    for _, c in ipairs(tokConns) do pcall(function() c:Disconnect() end) end
+    tokFolder, tokens = f, {}
+    for _, c in ipairs(f:GetChildren()) do if c:IsA("BasePart") then tokens[c] = true end end
+    tokConns = {
+        f.ChildAdded:Connect(function(c) if c:IsA("BasePart") then tokens[c] = true end end),
+        f.ChildRemoved:Connect(function(c) tokens[c] = nil end),
+    }
+end
+-- no slowing down for Honey and Treat tokens (VERIFIED live: Honey = rbxassetid://1472135114, Treat = rbxassetid://2028574353 on the token's FrontDecal)
+local NOBRAKE = { ["1472135114"] = true, ["2028574353"] = true }
+local texId = setmetatable({}, { __mode = "k" })
+local function skipToken(t)
+    local id = texId[t]
+    if id == nil then
+        local d = t:FindFirstChild("FrontDecal")
+        if not d then return false end
+        id = string.match(tostring(d.Texture), "(%d+)%D*$") or ""
+        texId[t] = id
+    end
+    return NOBRAKE[id] == true
+end
+-- pure: target speed for this frame. mx/mz = unit walking direction (0,0 = standing). Returns speed, distance to the token it brakes for (or nil)
+local function pickSpeed(pos, mx, mz, set, fast, slow)
+    if fast <= slow then return fast, nil end
+    local reach = fast * CFG.Look + CFG.Lane
+    local best
+    for t in pairs(set) do
+        if t.Parent and t.Transparency < 0.5 then
+            local tp = t.Position
+            local dx, dz = tp.X - pos.X, tp.Z - pos.Z
+            local d2 = dx * dx + dz * dz
+            if d2 <= reach * reach and math.abs(tp.Y - pos.Y) <= 12 and not skipToken(t) then
+                local g
+                if d2 <= CFG.Near * CFG.Near then
+                    g = 0
+                elseif mx ~= 0 or mz ~= 0 then
+                    local along = dx * mx + dz * mz
+                    if along > 0 and d2 - along * along <= CFG.Lane * CFG.Lane then g = along end
+                end
+                if g and (not best or g < best) then best = g end
+            end
+        end
+    end
+    if not best then return fast, nil end
+    local a = math.clamp((best - CFG.Hold) / math.max(1, reach - CFG.Hold), 0, 1)
+    return slow + (fast - slow) * a, best
+end
+
+---------------------------------------------------------------- Haste x5 (your rule)
+-- Haste from the Hasty Bee's tokens at x5 or more while you are in a field -> this script steps aside and you walk at the game's own speed (the Haste speed).
+-- 2 s after Haste is gone the fast walk is back; Haste x5 again -> off again. Fields only.
+-- VERIFIED earlier: Haste is in ClientStatCache Modifiers under PlayerMovespeed with Src "Haste".
+-- UNVERIFIED: whether each stack is its own entry or one entry with Combo = stacks (both are counted, inside PlayerMovespeed only).
+local HASTE = { stacks = 0, walk = false, zeroAt = nil }
+local function hasteStacks(mods, now)   -- pure
+    if type(mods) ~= "table" then return 0 end
+    local pm = mods.PlayerMovespeed
+    local groups = type(pm) == "table" and { pm } or mods
+    local n, combo = 0, 0
+    for _, t in pairs(groups) do
+        if type(t) == "table" then
+            for _, v in pairs(t) do
+                if type(v) == "table" and type(v.Mods) == "table" then
+                    for _, m in pairs(v.Mods) do
+                        if type(m) == "table" and m.Src == "Haste" and m.Removed ~= true and type(m.Start) == "number" and type(m.Dur) == "number" and m.Dur - (now - m.Start) > 0 then
+                            n += 1
+                            if type(m.Combo) == "number" and m.Combo > combo then combo = m.Combo end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return math.max(n, math.floor(combo))
+end
+local inF   -- the field you stand in (set by the speed loop below)
+
+---------------------------------------------------------------- speed
+-- the game's own speed: whatever WalkSpeed the game sets that is not ours (movement buffs change it)
+local hum, humConn
+local function bindHumanoid()
+    if humConn then humConn:Disconnect() humConn = nil end
+    local ch = lp.Character
+    hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    SW.base = hum.WalkSpeed
+    SW.lastSet = nil
+    -- VERIFIED live: the game writes its own WalkSpeed about 8 times a second. That value is the game speed (buffs included);
+    -- while ON our speed is put back at once, so the game's write never wins a frame.
+    humConn = hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+        if SW.writing then return end
+        if SW.lastSet == nil or math.abs(hum.WalkSpeed - SW.lastSet) > 0.01 then
+            -- Haste fix: the game also keeps writing its plain speed, so the game speed = the highest write of the last 0.75 s
+            -- (Haste, Oil and gear raise it and it is never cut by a plain write in between; it comes down 0.75 s after the buff ends)
+            local v, now = hum.WalkSpeed, os.clock()
+            if v > 0 and (v >= (SW.base or 0) - 0.01 or now - (SW.baseT or 0) > 0.75) then SW.base, SW.baseT = v, now end
+            if SW.on and SW.lastSet then SW.writing = true hum.WalkSpeed = SW.lastSet SW.writing = false end
+        end
+    end)
+end
+local function setSpeed(v)
+    if not hum or not hum.Parent then return end
+    SW.lastSet = v
+    if math.abs(hum.WalkSpeed - v) > 0.3 then
+        SW.writing = true
+        hum.WalkSpeed = v
+        SW.writing = false
+    end
+end
+local function restore()
+    if hum and hum.Parent and SW.base then SW.lastSet = nil hum.WalkSpeed = SW.base end
+end
+SW.status = "off"
+local fieldT, cur = 0, nil
+local function basFarming()   -- RECOVER's farm drives the speed itself while it runs: this script steps aside meanwhile
+    local B = G.BAS
+    return B ~= nil and B.Farm ~= nil and B.Farm.active == true
+end
+SW.conns[#SW.conns + 1] = RunService.Stepped:Connect(function(_, dt)   -- before physics, so the speed is the one used this frame
+    if not SW.on then cur = nil return end
+    if basFarming() then
+        if SW.lastSet then restore() end
+        cur = nil
+        SW.status = "farm on"
+        return
+    end
+    if not hum or not hum.Parent then bindHumanoid() if not hum then return end end
+    local root = hum.Parent:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local pos = root.Position
+    local base = SW.base or 16
+    if os.clock() - fieldT > 0.15 then fieldT = os.clock() inF = inField(pos) end   -- field name or nil   -- the field check is cheap but not needed every frame
+    if not inF then
+        cur = nil
+        setSpeed(math.max(CFG.OutSpeed, base))
+        SW.status = "out " .. math.floor(math.max(CFG.OutSpeed, base))
+        return
+    end
+    if not tokFolder or not tokFolder.Parent then tokFolder = nil watchTokens() end
+    local md = hum.MoveDirection
+    local mx, mz = md.X, md.Z
+    local m = math.sqrt(mx * mx + mz * mz)
+    if m > 0.1 then mx, mz = mx / m, mz / m else mx, mz = 0, 0 end
+    if HASTE.walk then   -- Haste x5 in a field: the game's own walking (the Haste speed), nothing of ours
+        cur = nil
+        if SW.lastSet then restore() end
+        SW.status = "haste x" .. HASTE.stacks
+        return
+    end
+    local crab = inF == "Coconut Field" and crabIsOut()
+    local fast = math.max(crab and CFG.CrabSpeed or CFG.FieldSpeed, base)
+    local want, gap = pickSpeed(pos, mx, mz, tokens, fast, math.min(base, crab and CFG.CrabSlowCap or CFG.SlowCap))
+    cur = cur or hum.WalkSpeed
+    if want < cur then cur = want else cur = cur + (want - cur) * math.min(1, dt * (crab and 12 or 7)) end   -- brake at once, speed up softly (quicker with the crab out)
+    setSpeed(cur)
+    SW.status = (crab and "crab " or (gap and "token " or "field ")) .. math.floor(cur)
+end)
+SW.conns[#SW.conns + 1] = lp.CharacterAdded:Connect(function() task.wait(0.5) bindHumanoid() end)
+bindHumanoid()
+watchTokens()
+refreshZones()
+SW.on = saved.on   -- the speed works from here on, even before (or without) the window
+-- the Haste watch: its own thread, a fresh copy of your buffs every 2 s in a field (every 1 s while Haste x5 is on)
+task.spawn(function()
+    local SC
+    while SW.alive do
+        if SW.on and inF then
+            if not SC then local ok, m = pcall(function() return require(RS:WaitForChild("ClientStatCache", 10)) end) SC = ok and m or nil end
+            if SC then
+                pcall(function() SC:Update("Modifiers") end)
+                local okG, st = pcall(function() return SC:Get() end)
+                local n = (okG and type(st) == "table") and hasteStacks(st.Modifiers, os.time()) or 0
+                HASTE.stacks = n
+                if n >= 5 then HASTE.walk, HASTE.zeroAt = true, nil
+                elseif HASTE.walk then
+                    if n == 0 then
+                        HASTE.zeroAt = HASTE.zeroAt or os.clock()
+                        if os.clock() - HASTE.zeroAt >= 2 then HASTE.walk, HASTE.zeroAt = false, nil end
+                    else
+                        HASTE.zeroAt = nil
+                    end
+                end
+            end
+            task.wait(HASTE.walk and 1 or 2)
+        else
+            HASTE.walk, HASTE.zeroAt = false, nil   -- out of the fields: nothing to do
+            task.wait(0.5)
+        end
+    end
+end)
+save()             -- the first run writes the file, so the state is kept from now on
+
+---------------------------------------------------------------- the window: Tadpole face, title, one switch
+-- Built without waiting for anything: the game's Tadpole face is fetched on its own thread afterwards (on some clients that module
+-- waits for assets, and the old version stopped right there, leaving an empty box and the speed never switched on).
+local function guiParent()
+    local ok, h = pcall(function() return gethui and gethui() end)
+    if ok and typeof(h) == "Instance" then return h end
+    return game:GetService("CoreGui")
+end
+local function mk(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    o.Parent = parent
+    return o
+end
+local gui, sub, sw, knob, card
+local okUI, errUI = pcall(function()
+    local gp = guiParent()
+    for _, o in ipairs(gp:GetChildren()) do if o.Name == "SpeedWalkUI" then o:Destroy() end end
+    gui = mk("ScreenGui", { Name = "SpeedWalkUI", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50 }, gp)
+    card = mk("Frame", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -saved.rx, 1, -saved.ry), Size = UDim2.fromOffset(176, 50), BackgroundColor3 = Color3.fromRGB(20, 22, 46), BorderSizePixel = 0, Active = true }, gui)
+    mk("UICorner", { CornerRadius = UDim.new(0, 13) }, card)
+    local ring = mk("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 2, Transparency = 0.1 }, card)
+    mk("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(176, 112, 255), Color3.fromRGB(70, 210, 255)), Rotation = 30 }, ring)
+    -- placeholder dot where the face goes
+    local dot = mk("Frame", { Position = UDim2.fromOffset(9, 8), Size = UDim2.fromOffset(34, 34), BackgroundColor3 = Color3.fromRGB(64, 200, 150), BorderSizePixel = 0 }, card)
+    mk("UICorner", { CornerRadius = UDim.new(1, 0) }, dot)
+    mk("TextLabel", { Position = UDim2.fromOffset(52, 7), Size = UDim2.fromOffset(70, 20), BackgroundTransparency = 1, Text = "SPEED", TextColor3 = Color3.fromRGB(240, 242, 255), TextSize = 16, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Left }, card)
+    sub = mk("TextLabel", { Position = UDim2.fromOffset(52, 27), Size = UDim2.fromOffset(70, 15), BackgroundTransparency = 1, Text = "", TextColor3 = Color3.fromRGB(140, 148, 180), TextSize = 12, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, card)
+    sw = mk("TextButton", { Position = UDim2.fromOffset(124, 12), Size = UDim2.fromOffset(44, 26), BackgroundColor3 = Color3.fromRGB(40, 44, 80), Text = "", AutoButtonColor = false, BorderSizePixel = 0 }, card)
+    mk("UICorner", { CornerRadius = UDim.new(1, 0) }, sw)
+    knob = mk("Frame", { Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(20, 20), BackgroundColor3 = Color3.fromRGB(200, 204, 225), BorderSizePixel = 0 }, sw)
+    mk("UICorner", { CornerRadius = UDim.new(1, 0) }, knob)
+    -- the game's own flat Tadpole Bee face (ReplicatedStorage.Gui.BeeFaceGui.GetFace), fetched without blocking anything
+    task.spawn(function()
+        local guiF = RS:WaitForChild("Gui", 20)
+        local mod = guiF and guiF:WaitForChild("BeeFaceGui", 20)
+        if not mod then return end
+        local ok, face = pcall(function() return require(mod).GetFace("Tadpole", 38, false) end)
+        if ok and typeof(face) == "Instance" and SW.alive and card and card.Parent then
+            face.Position = UDim2.fromOffset(7, 6)
+            face.Parent = card
+            dot:Destroy()
+        end
+    end)
+end)
+if not okUI then warn("SpeedWalk window: " .. tostring(errUI)) end
+
+local SOFT = TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+local ON_C, OFF_C = Color3.fromRGB(45, 212, 160), Color3.fromRGB(40, 44, 80)
+local function paint(instant)
+    if not (sw and knob) then return end
+    local on = SW.on
+    local p1 = { BackgroundColor3 = on and ON_C or OFF_C }
+    local p2 = { Position = on and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3), BackgroundColor3 = on and Color3.new(1, 1, 1) or Color3.fromRGB(200, 204, 225) }
+    if instant then
+        for k, v in pairs(p1) do sw[k] = v end
+        for k, v in pairs(p2) do knob[k] = v end
+    else
+        TS:Create(sw, SOFT, p1):Play()
+        TS:Create(knob, SOFT, p2):Play()
+    end
+end
+local function setOn(v)
+    SW.on = v == true
+    saved.on = SW.on
+    save()
+    if not SW.on then restore() SW.status = "off" end
+    paint(false)
+end
+if sw then SW.conns[#SW.conns + 1] = sw.MouseButton1Click:Connect(function() setOn(not SW.on) end) end
+
+-- status line, 2 times a second, written only when it changes
+task.spawn(function()
+    local last
+    while SW.alive do
+        local t = SW.on and SW.status or "off"
+        if sub and t ~= last then
+            last = t
+            sub.Text = t
+            sub.TextColor3 = SW.on and Color3.fromRGB(94, 234, 212) or Color3.fromRGB(140, 148, 180)
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- drag the card anywhere; the place is saved
+if card then
+    local dragging, start, startPos
+    SW.conns[#SW.conns + 1] = card.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, start, startPos = true, i.Position, card.Position
+        end
+    end)
+    SW.conns[#SW.conns + 1] = UIS.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - start
+            card.Position = UDim2.new(1, startPos.X.Offset + d.X, 1, startPos.Y.Offset + d.Y)
+        end
+    end)
+    SW.conns[#SW.conns + 1] = UIS.InputEnded:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+            dragging = false
+            saved.rx, saved.ry = -card.Position.X.Offset, -card.Position.Y.Offset
+            save()
+        end
+    end)
+end
+
+function SW.Stop()
+    SW.alive = false
+    SW.on = false
+    restore()
+    for _, c in ipairs(SW.conns) do pcall(function() c:Disconnect() end) end
+    for _, c in ipairs(tokConns) do pcall(function() c:Disconnect() end) end
+    if humConn then humConn:Disconnect() end
+    pcall(function() gui:Destroy() end)
+end
+
+paint(true)
