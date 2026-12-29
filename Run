@@ -1,3 +1,5 @@
+-- SpeedWalk SMOOTH + LITE + DIAMOND MASK (2026-12-29: auto buy / buy now for the Diamond Mask, see the end of the file). (your rules: light for a weak device, super smooth). Same behaviour, far less work: the speed is worked out 20 times a second
+-- (not every frame), only the tokens within 45 studs are looked at (that short list is rebuilt 3 times a second), the buff read is cheaper.
 -- SpeedWalk (Bee Swarm Simulator) - standalone, one ON / OFF switch. ON by default; the switch is saved, so OFF stays OFF until you switch it on again.
 -- Outside fields: walk 70. Inside a field: walk 50 (Coconut Field with the Coconut Crab out: 70). Never slower than the game's own speed.
 -- Token sense (every frame, before physics): looks ahead along the walking direction (speed x 0.4 s) and brakes smoothly, so the character reaches each token
@@ -5,6 +7,16 @@
 -- VERIFIED live: fields = workspace.FlowerZones parts; tokens = workspace.Collectibles parts "C"; Transparency 0 = a live token,
 -- 0.7 = not yours to pick (ignored), a picked one fades out and is removed.
 local G = (getgenv and getgenv()) or _G
+-- FIX (your report: run during the game's loading screen, the loading got stuck): the game's own ModuleScripts (ClientStatCache, BeeFaceGui) were
+-- required by this script BEFORE the game's client had started them. A ModuleScript runs only once; when ours ran first, in the executor's thread and
+-- too early, the game's own loader got that broken copy and stopped. Now nothing of the game is required until the game is really in play:
+-- game loaded, your character standing, and the game running for at least 25 s. The speed itself (plain WalkSpeed) needs no game module and starts as before.
+local function gameReady()
+    if not game:IsLoaded() then game.Loaded:Wait() end
+    local plr = game:GetService("Players").LocalPlayer
+    while not (plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")) or time() < 25 do task.wait(0.5) end
+    task.wait(2)
+end
 if G.SpeedWalk and G.SpeedWalk.Stop then pcall(G.SpeedWalk.Stop) end
 
 local Players = game:GetService("Players")
@@ -31,14 +43,20 @@ local SW = { on = false, conns = {}, alive = true, base = nil, lastSet = nil }
 G.SpeedWalk = SW
 
 ---------------------------------------------------------------- save / load (switch + window position)
-local saved = { on = true, rx = 12, ry = 12 }   -- ON by default; it stays OFF only after the player switches it off (saved). rx/ry = gap from the bottom-right corner
+-- BOTH switches (SPEED and Diamond Mask Auto) are ON by default (your rule, 2026-12-29). A switch is OFF only after YOU switched it off: that choice is
+-- marked (onSet / dmSet) and saved. A file without the mark (older versions wrote "off" on their own) starts with both ON.
+local saved = { on = true, rx = 12, ry = 12, dmAuto = true }   -- ON by default; it stays OFF only after the player switches it off (saved). rx/ry = gap from the bottom-right corner
 pcall(function()
     if isfile(CFG.File) then
         local d = HttpService:JSONDecode(readfile(CFG.File))
         if type(d) == "table" then
-            saved.on = d.on ~= false
+            saved.onSet, saved.dmSet = d.onSet == true, d.dmSet == true
+            saved.on = (not saved.onSet) or d.on ~= false
             if type(d.rx) == "number" then saved.rx = d.rx end
             if type(d.ry) == "number" then saved.ry = d.ry end
+            saved.dmAuto = (not saved.dmSet) or d.dmAuto ~= false
+            saved.dmOpenSet, saved.dmOpen = d.dmOpenSet == true, d.dmOpen == true
+            saved.ingOpen = d.ingOpen == true   -- ingredient list: folded unless YOU opened it (saved)
         end
     end
 end)
@@ -198,44 +216,67 @@ local function basFarming()   -- RECOVER's farm drives the speed itself while it
     local B = G.BAS
     return B ~= nil and B.Farm ~= nil and B.Farm.active == true
 end
-SW.conns[#SW.conns + 1] = RunService.Stepped:Connect(function(_, dt)   -- before physics, so the speed is the one used this frame
-    if not SW.on then cur = nil return end
-    if basFarming() then
-        if SW.lastSet then restore() end
-        cur = nil
-        SW.status = "farm on"
-        return
+-- LITE: the tokens near you, rebuilt 3 times a second (the full folder can hold hundreds of tokens from every player)
+local near, nearT = {}, 0
+local function rebuildNear(pos)
+    local n = {}
+    for t in pairs(tokens) do
+        if t.Parent and t.Transparency < 0.5 then
+            local tp = t.Position
+            local dx, dz = tp.X - pos.X, tp.Z - pos.Z
+            if dx * dx + dz * dz <= 2025 and math.abs(tp.Y - pos.Y) <= 12 and not skipToken(t) then n[t] = true end
+        end
     end
+    near = n
+end
+-- SMOOTH (your rule: super smooth, no lag): two parts.
+--  1) the PLANNER, 20 times a second: field check, nearby tokens, the speed it should be (the heavy part, kept rare)
+--  2) the SMOOTHER, every frame before physics: only glides the WalkSpeed toward that speed (a few sums, one write when it really changed)
+-- so the speed changes in a soft curve every frame instead of in steps, and the work per frame stays tiny.
+local plan = { mode = "off", target = nil, up = 7 }
+local acc, STEP = 0, 1 / 20
+SW.conns[#SW.conns + 1] = RunService.Heartbeat:Connect(function(frameDt)
+    acc += frameDt
+    if acc < STEP then return end
+    acc = 0
+    if not SW.on then plan.mode = "off" return end
+    if basFarming() then plan.mode = "aside" SW.status = "farm on" return end
     if not hum or not hum.Parent then bindHumanoid() if not hum then return end end
     local root = hum.Parent:FindFirstChild("HumanoidRootPart")
     if not root then return end
     local pos = root.Position
     local base = SW.base or 16
-    if os.clock() - fieldT > 0.15 then fieldT = os.clock() inF = inField(pos) end   -- field name or nil   -- the field check is cheap but not needed every frame
+    if os.clock() - fieldT > 0.15 then fieldT = os.clock() inF = inField(pos) end
     if not inF then
-        cur = nil
-        setSpeed(math.max(CFG.OutSpeed, base))
-        SW.status = "out " .. math.floor(math.max(CFG.OutSpeed, base))
+        plan.mode, plan.target, plan.up = "set", math.max(CFG.OutSpeed, base), 5
+        SW.status = "out " .. math.floor(plan.target)
         return
     end
+    if HASTE.walk then plan.mode = "aside" SW.status = "haste x" .. HASTE.stacks return end   -- Haste x5 in a field: the game's own walking
     if not tokFolder or not tokFolder.Parent then tokFolder = nil watchTokens() end
     local md = hum.MoveDirection
     local mx, mz = md.X, md.Z
     local m = math.sqrt(mx * mx + mz * mz)
     if m > 0.1 then mx, mz = mx / m, mz / m else mx, mz = 0, 0 end
-    if HASTE.walk then   -- Haste x5 in a field: the game's own walking (the Haste speed), nothing of ours
-        cur = nil
-        if SW.lastSet then restore() end
-        SW.status = "haste x" .. HASTE.stacks
-        return
-    end
     local crab = inF == "Coconut Field" and crabIsOut()
     local fast = math.max(crab and CFG.CrabSpeed or CFG.FieldSpeed, base)
-    local want, gap = pickSpeed(pos, mx, mz, tokens, fast, math.min(base, crab and CFG.CrabSlowCap or CFG.SlowCap))
+    if os.clock() - nearT > 0.25 then nearT = os.clock() rebuildNear(pos) end
+    local want, gap = pickSpeed(pos, mx, mz, near, fast, math.min(base, crab and CFG.CrabSlowCap or CFG.SlowCap))
+    plan.mode, plan.target, plan.up = "set", want, crab and 12 or 7
+    SW.status = (crab and "crab " or (gap and "token " or "field ")) .. math.floor(want)
+end)
+SW.conns[#SW.conns + 1] = RunService.Stepped:Connect(function(_, dt)
+    if plan.mode ~= "set" then
+        if cur ~= nil or SW.lastSet then cur = nil if SW.lastSet then restore() end end
+        return
+    end
+    if not hum or not hum.Parent or not plan.target then return end
     cur = cur or hum.WalkSpeed
-    if want < cur then cur = want else cur = cur + (want - cur) * math.min(1, dt * (crab and 12 or 7)) end   -- brake at once, speed up softly (quicker with the crab out)
+    local tgt = plan.target
+    local rate = tgt < cur and 22 or plan.up   -- brakes quickly but in a curve, speeds up softly
+    cur = cur + (tgt - cur) * math.min(1, dt * rate)
+    if math.abs(cur - tgt) < 0.05 then cur = tgt end
     setSpeed(cur)
-    SW.status = (crab and "crab " or (gap and "token " or "field ")) .. math.floor(cur)
 end)
 SW.conns[#SW.conns + 1] = lp.CharacterAdded:Connect(function() task.wait(0.5) bindHumanoid() end)
 bindHumanoid()
@@ -247,9 +288,10 @@ task.spawn(function()
     local SC
     while SW.alive do
         if SW.on and inF then
-            if not SC then local ok, m = pcall(function() return require(RS:WaitForChild("ClientStatCache", 10)) end) SC = ok and m or nil end
+            if not SC then gameReady() local ok, m = pcall(function() return require(RS:WaitForChild("ClientStatCache", 10)) end) SC = ok and m or nil end
             if SC then
-                pcall(function() SC:Update("Modifiers") end)
+                SW.updN = (SW.updN or 0) + 1
+                if SW.updN % 3 == 0 then pcall(function() SC:Update("Modifiers") end) end   -- LITE: a fresh copy every 3rd look only
                 local okG, st = pcall(function() return SC:Get() end)
                 local n = (okG and type(st) == "table") and hasteStacks(st.Modifiers, os.time()) or 0
                 HASTE.stacks = n
@@ -263,7 +305,7 @@ task.spawn(function()
                     end
                 end
             end
-            task.wait(HASTE.walk and 1 or 2)
+            task.wait(HASTE.walk and 1.5 or 3)
         else
             HASTE.walk, HASTE.zeroAt = false, nil   -- out of the fields: nothing to do
             task.wait(0.5)
@@ -291,7 +333,7 @@ local okUI, errUI = pcall(function()
     local gp = guiParent()
     for _, o in ipairs(gp:GetChildren()) do if o.Name == "SpeedWalkUI" then o:Destroy() end end
     gui = mk("ScreenGui", { Name = "SpeedWalkUI", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50 }, gp)
-    card = mk("Frame", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -saved.rx, 1, -saved.ry), Size = UDim2.fromOffset(176, 50), BackgroundColor3 = Color3.fromRGB(20, 22, 46), BorderSizePixel = 0, Active = true }, gui)
+    card = mk("Frame", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -saved.rx, 1, -saved.ry), Size = UDim2.fromOffset(176, 50), BackgroundColor3 = Color3.fromRGB(20, 22, 46), BorderSizePixel = 0, Active = true, ClipsDescendants = false }, gui)
     mk("UICorner", { CornerRadius = UDim.new(0, 13) }, card)
     local ring = mk("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 2, Transparency = 0.1 }, card)
     mk("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(176, 112, 255), Color3.fromRGB(70, 210, 255)), Rotation = 30 }, ring)
@@ -309,6 +351,8 @@ local okUI, errUI = pcall(function()
         local guiF = RS:WaitForChild("Gui", 20)
         local mod = guiF and guiF:WaitForChild("BeeFaceGui", 20)
         if not mod then return end
+        gameReady()   -- never before the game itself has loaded this module
+        if not (SW.alive and card and card.Parent) then return end
         local ok, face = pcall(function() return require(mod).GetFace("Tadpole", 38, false) end)
         if ok and typeof(face) == "Instance" and SW.alive and card and card.Parent then
             face.Position = UDim2.fromOffset(7, 6)
@@ -334,14 +378,15 @@ local function paint(instant)
         TS:Create(knob, SOFT, p2):Play()
     end
 end
-local function setOn(v)
+local function setOn(v, byUser)
     SW.on = v == true
     saved.on = SW.on
+    if byUser then saved.onSet = true end
     save()
     if not SW.on then restore() SW.status = "off" end
     paint(false)
 end
-if sw then SW.conns[#SW.conns + 1] = sw.MouseButton1Click:Connect(function() setOn(not SW.on) end) end
+if sw then SW.conns[#SW.conns + 1] = sw.MouseButton1Click:Connect(function() setOn(not SW.on, true) end) end
 
 -- status line, 2 times a second, written only when it changes
 task.spawn(function()
@@ -391,3 +436,275 @@ function SW.Stop()
 end
 
 paint(true)
+
+---------------------------------------------------------------- DIAMOND MASK: auto buy + buy now (your rule, 2026-12-29)
+-- Read from YOUR game (not typed in): ReplicatedStorage.Accessories.Get("Diamond Mask") = Cost 5,000,000,000 Honey and Ingredients
+-- BlueExtract 250, Oil 150, Glitter 100, Diamond 5, ComfortingVial 1; the shop is workspace.Shops.DiamondMaskShop, its Floor value points at
+-- Decorations."Diamond Mask Hall".Part (-336.53, 127.28, -391.29). Cost and ingredients are read again from the game each time, so a game update
+-- that changes them is followed. Buying uses the game's own shop call: Events.ClientCall("ItemPackageEvent", "Purchase", {Category = "Accessory",
+-- Type = "Diamond Mask"}), and only once the game's own Shops.Search says you stand inside that shop.
+-- The trip: the character is locked (PlatformStand, no walking, no falling), flies straight up there fast, buys, flies straight back to the exact
+-- spot it left, and is given back as it was. Auto: every 10 s, when the mask is not owned yet and Honey + every ingredient are there, it goes by itself.
+local DM = { busy = false, status = "đang đọc game..." }
+SW.DM = DM
+local DM_NAME, DM_CAT = "Diamond Mask", "Accessory"
+local function dmStats() local ok, s = pcall(function() return require(RS.ClientStatCache):Get() end) return ok and s or nil end
+local function dmShort(n)
+    if type(n) ~= "number" then return "?" end
+    if n >= 1e12 then return string.format("%.1fT", n / 1e12) elseif n >= 1e9 then return string.format("%.1fB", n / 1e9) elseif n >= 1e6 then return string.format("%.1fM", n / 1e6) end
+    return tostring(math.floor(n))
+end
+local DM_SHORT = { BlueExtract = "Blue Extract", ComfortingVial = "Comforting Vial" }
+-- pure: what is still missing, from the game's cost data and your stats
+function DM.missing(def, st)
+    local miss = {}
+    if type(def) ~= "table" or type(st) ~= "table" then return { "chưa đọc được dữ liệu" } end
+    local honey = tonumber(st.Honey) or 0
+    if type(def.Cost) == "number" and honey < def.Cost then miss[#miss + 1] = string.format("Mật %s/%s", dmShort(honey), dmShort(def.Cost)) end
+    for _, ing in ipairs(def.Ingredients or {}) do
+        local have = tonumber(st.Eggs and st.Eggs[ing[1]]) or 0
+        if have < ing[2] then miss[#miss + 1] = string.format("%s %d/%d", DM_SHORT[ing[1]] or ing[1], have, ing[2]) end
+    end
+    return miss
+end
+-- pure: one row per need (Honey first, then each ingredient in the game's order): name, have, need, enough
+function DM.rows(def, st)
+    local rows = {}
+    if type(def) ~= "table" or type(st) ~= "table" then return rows end
+    if type(def.Cost) == "number" then
+        local h = tonumber(st.Honey) or 0
+        rows[#rows + 1] = { name = "Mật (Honey)", have = h, need = def.Cost, ok = h >= def.Cost, big = true }
+    end
+    for _, ing in ipairs(def.Ingredients or {}) do
+        local have = tonumber(st.Eggs and st.Eggs[ing[1]]) or 0
+        rows[#rows + 1] = { name = DM_SHORT[ing[1]] or ing[1], have = have, need = ing[2], ok = have >= ing[2] }
+    end
+    return rows
+end
+function DM.owned(st)
+    for _, a in pairs((st and st.Accessories) or {}) do if a == DM_NAME then return true end end
+    return false
+end
+function DM.check()
+    local st = dmStats()
+    local okD, def = pcall(function() return require(RS.Accessories).Get(DM_NAME) end)
+    if not (st and okD and def) then return false, "chưa đọc được dữ liệu" end
+    if DM.owned(st) then return false, "đã có rồi" end
+    local miss = DM.missing(def, st)
+    if #miss > 0 then return false, "thiếu " .. table.concat(miss, ", ") end
+    return true, "đủ hết, mua được"
+end
+local function dmFloor()
+    local shop = workspace:FindFirstChild("Shops") and workspace.Shops:FindFirstChild("DiamondMaskShop")
+    local fv = shop and shop:FindFirstChild("Floor")
+    local part = fv and fv.Value
+    if part and part:IsA("BasePart") then return part.Position + Vector3.new(0, part.Size.Y / 2 + 3.2, 0) end
+    return nil
+end
+local function dmInside()
+    local ok, inside = pcall(function() return require(RS.Activatables.Shops).Search(lp) end)
+    return ok and inside and inside.Name == "DiamondMaskShop"
+end
+-- fly the locked character in a straight line, fast (about 450 studs/s), keeping it facing where it goes
+local function dmFly(hrp, to)
+    local from = hrp.Position
+    local dist = (to - from).Magnitude
+    local dur = math.clamp(dist / 450, 0.25, 4)
+    local t0 = os.clock()
+    while true do
+        local u = math.min(1, (os.clock() - t0) / dur)
+        local e = u * u * (3 - 2 * u)
+        local p = from:Lerp(to, e)
+        local flat = Vector3.new(to.X - from.X, 0, to.Z - from.Z)
+        hrp.CFrame = flat.Magnitude > 1 and CFrame.lookAt(p, p + flat.Unit) or CFrame.new(p)
+        hrp.AssemblyLinearVelocity, hrp.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
+        if u >= 1 then break end
+        RunService.Heartbeat:Wait()
+    end
+end
+function DM.buy(why, dry)   -- dry = the whole trip without buying (a test of the flight)
+    if DM.busy then return false, "đang mua" end
+    local ok0, msg = DM.check()
+    if not ok0 and not dry then DM.status = msg return false, msg end
+    local ch = lp.Character
+    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+    local h = ch and ch:FindFirstChildOfClass("Humanoid")
+    local spot = dmFloor()
+    if not (hrp and h and spot) then DM.status = "không thấy nhân vật / cửa hàng" return false end
+    DM.busy = true
+    DM.wasInside = false
+    local back, wasPS, wasAR = hrp.CFrame, h.PlatformStand, h.AutoRotate
+    local bought = false
+    local okT, errT = pcall(function()
+        h.PlatformStand, h.AutoRotate = true, false   -- locked: no walking, no falling, no turning
+        DM.status = "đang bay lên cửa hàng..."
+        dmFly(hrp, spot)
+        local t0 = os.clock()
+        while os.clock() - t0 < 3 and not dmInside() do
+            hrp.CFrame = CFrame.new(spot) hrp.AssemblyLinearVelocity = Vector3.zero
+            task.wait(0.1)
+        end
+        if not dmInside() then DM.status = "không vào được cửa hàng" return end
+        DM.wasInside = true
+        if dry then DM.status = "thử: đã vào cửa hàng" task.wait(0.5) return end
+        DM.status = "đang mua..."
+        pcall(function() require(RS.Events).ClientCall("ItemPackageEvent", "Purchase", { Category = DM_CAT, Type = DM_NAME }) end)
+        local t1 = os.clock()
+        while os.clock() - t1 < 4 do
+            hrp.CFrame = CFrame.new(spot) hrp.AssemblyLinearVelocity = Vector3.zero
+            pcall(function() require(RS.ClientStatCache):Update() end)
+            if DM.owned(dmStats()) then bought = true break end
+            task.wait(0.4)
+        end
+    end)
+    -- always back to the exact spot, then the character is given back as it was
+    pcall(function()
+        DM.status = "đang bay về..."
+        dmFly(hrp, back.Position)
+        hrp.CFrame = back
+        hrp.AssemblyLinearVelocity = Vector3.zero
+    end)
+    pcall(function() h.PlatformStand, h.AutoRotate = wasPS, wasAR end)
+    DM.busy = false
+    if not okT then DM.status = "lỗi: " .. tostring(errT) return false end
+    if dry then DM.status = DM.wasInside and "thử xong: vào được cửa hàng, đã về chỗ cũ" or "thử: không vào được cửa hàng" return DM.wasInside end
+    DM.status = bought and "ĐÃ MUA Diamond Mask!" or (DM.status == "đang bay về..." and "gửi lệnh mua nhưng chưa thấy có mask" or DM.status)
+    return bought
+end
+
+-- the row under the switch: title, status, Auto switch, MUA button
+local dmSub, dmSw, dmKnob, dmBtn, dmBox, dmArrow
+pcall(function()
+    if not card then return end
+    -- the Diamond Mask part folds into the SPEED card: a small arrow next to SPEED opens / closes it (your rule)
+    dmBox = mk("Frame", { Position = UDim2.fromOffset(0, 50), Size = UDim2.fromOffset(176, 64), BackgroundTransparency = 1, Visible = false }, card)
+    mk("Frame", { Position = UDim2.fromOffset(10, 2), Size = UDim2.fromOffset(156, 1), BackgroundColor3 = Color3.fromRGB(70, 76, 130), BorderSizePixel = 0 }, dmBox)
+    mk("TextLabel", { Position = UDim2.fromOffset(10, 6), Size = UDim2.fromOffset(156, 16), BackgroundTransparency = 1, Text = "DIAMOND MASK", TextColor3 = Color3.fromRGB(140, 210, 255), TextSize = 13, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Left }, dmBox)
+    dmSub = mk("TextLabel", { Position = UDim2.fromOffset(10, 22), Size = UDim2.fromOffset(156, 14), BackgroundTransparency = 1, Text = "", TextColor3 = Color3.fromRGB(150, 156, 190), TextSize = 11, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, dmBox)
+    dmSw = mk("TextButton", { Position = UDim2.fromOffset(10, 39), Size = UDim2.fromOffset(36, 20), BackgroundColor3 = OFF_C, Text = "", AutoButtonColor = false, BorderSizePixel = 0 }, dmBox)
+    mk("UICorner", { CornerRadius = UDim.new(1, 0) }, dmSw)
+    dmKnob = mk("Frame", { Position = UDim2.fromOffset(2, 2), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = Color3.fromRGB(200, 204, 225), BorderSizePixel = 0 }, dmSw)
+    mk("UICorner", { CornerRadius = UDim.new(1, 0) }, dmKnob)
+    mk("TextLabel", { Position = UDim2.fromOffset(50, 39), Size = UDim2.fromOffset(40, 20), BackgroundTransparency = 1, Text = "Auto", TextColor3 = Color3.fromRGB(220, 224, 245), TextSize = 12, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Left }, dmBox)
+    dmBtn = mk("TextButton", { Position = UDim2.fromOffset(100, 37), Size = UDim2.fromOffset(66, 24), BackgroundColor3 = Color3.fromRGB(80, 170, 255), Text = "MUA", TextColor3 = Color3.new(1, 1, 1), TextSize = 13, Font = Enum.Font.GothamBold, AutoButtonColor = true, BorderSizePixel = 0 }, dmBox)
+    mk("UICorner", { CornerRadius = UDim.new(0, 8) }, dmBtn)
+    -- ingredient list under the buttons: a header with its own small arrow; folded by default (your rule), opened only when you open it
+    local ingHead = mk("TextButton", { Position = UDim2.fromOffset(10, 66), Size = UDim2.fromOffset(156, 18), BackgroundColor3 = Color3.fromRGB(32, 36, 66), Text = "", AutoButtonColor = true, BorderSizePixel = 0 }, dmBox)
+    mk("UICorner", { CornerRadius = UDim.new(0, 5) }, ingHead)
+    DM.ingTitle = mk("TextLabel", { Position = UDim2.fromOffset(7, 0), Size = UDim2.fromOffset(128, 18), BackgroundTransparency = 1, Text = "NGUYÊN LIỆU", TextColor3 = Color3.fromRGB(200, 206, 235), TextSize = 11, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Left }, ingHead)
+    local ichev = mk("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(145, 9), Size = UDim2.fromOffset(10, 6), BackgroundTransparency = 1 }, ingHead)
+    for i, rot in ipairs({ 40, -40 }) do
+        mk("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(i == 1 and 3 or 7, 3), Size = UDim2.fromOffset(6, 2), Rotation = rot, BackgroundColor3 = Color3.fromRGB(200, 220, 255), BorderSizePixel = 0 }, ichev)
+    end
+    DM.ichev = ichev
+    DM.ingHead = ingHead
+    DM.ingList = mk("Frame", { Position = UDim2.fromOffset(10, 88), Size = UDim2.fromOffset(156, 96), BackgroundTransparency = 1, Visible = false, ClipsDescendants = true }, dmBox)
+    DM.ingRows = {}
+    for i = 1, 6 do
+        local r = mk("Frame", { Position = UDim2.fromOffset(0, (i - 1) * 16), Size = UDim2.fromOffset(156, 15), BackgroundColor3 = Color3.fromRGB(40, 44, 80), BackgroundTransparency = 0.5, BorderSizePixel = 0, Visible = false }, DM.ingList)
+        mk("UICorner", { CornerRadius = UDim.new(0, 4) }, r)
+        local bar = mk("Frame", { Size = UDim2.fromOffset(3, 15), BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(150, 156, 190) }, r)
+        mk("UICorner", { CornerRadius = UDim.new(0, 2) }, bar)
+        local nm = mk("TextLabel", { Position = UDim2.fromOffset(7, 0), Size = UDim2.fromOffset(84, 15), BackgroundTransparency = 1, Text = "", TextColor3 = Color3.fromRGB(220, 224, 245), TextSize = 11, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, r)
+        local ct = mk("TextLabel", { Position = UDim2.fromOffset(88, 0), Size = UDim2.fromOffset(64, 15), BackgroundTransparency = 1, Text = "", TextColor3 = Color3.fromRGB(220, 224, 245), TextSize = 11, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Right }, r)
+        DM.ingRows[i] = { f = r, bar = bar, nm = nm, ct = ct }
+    end
+    -- the arrow (drawn chevron pointing down = open it; turned up = close it)
+    dmArrow = mk("TextButton", { Position = UDim2.fromOffset(103, 9), Size = UDim2.fromOffset(18, 16), BackgroundColor3 = Color3.fromRGB(40, 44, 80), Text = "", AutoButtonColor = true, BorderSizePixel = 0 }, card)
+    mk("UICorner", { CornerRadius = UDim.new(0, 5) }, dmArrow)
+    local chev = mk("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(12, 8), BackgroundTransparency = 1 }, dmArrow)
+    for i, rot in ipairs({ 40, -40 }) do
+        mk("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(i == 1 and 3.5 or 8.5, 4), Size = UDim2.fromOffset(7, 2), Rotation = rot, BackgroundColor3 = Color3.fromRGB(200, 220, 255), BorderSizePixel = 0 }, chev)
+    end
+    DM.chev = chev
+end)
+-- open / close: the card grows downward-up (it is anchored bottom right) and the arrow turns
+-- heights: SPEED row 50; Diamond Mask part 86 (title, status, Auto + MUA, ingredient header); ingredient list 16 per row
+function DM.height()
+    if not DM.open then return 50 end
+    local h = 50 + 88
+    if saved.ingOpen then h += 4 + 16 * math.max(1, DM.nRows or 6) end
+    return h
+end
+function DM.resize()
+    if not (card and dmBox) then return end
+    dmBox.Size = UDim2.fromOffset(176, DM.height() - 50)
+    TS:Create(card, SOFT, { Size = UDim2.fromOffset(176, DM.height()) }):Play()
+end
+function DM.setOpen(open, byUser)
+    DM.open = open == true
+    if byUser then saved.dmOpen, saved.dmOpenSet = DM.open, true save() end
+    if not (card and dmBox) then return end
+    dmBox.Visible = DM.open
+    DM.resize()
+    if DM.chev then TS:Create(DM.chev, SOFT, { Rotation = DM.open and 180 or 0 }):Play() end
+end
+function DM.setIng(open, byUser)
+    saved.ingOpen = open == true
+    if byUser then save() end
+    if DM.ingList then DM.ingList.Visible = saved.ingOpen end
+    if DM.ichev then TS:Create(DM.ichev, SOFT, { Rotation = saved.ingOpen and 180 or 0 }):Play() end
+    DM.resize()
+end
+-- paint the list: green = enough, red = not yet; the header says how many are ready
+function DM.paintRows()
+    if not DM.ingRows then return end
+    local okD, def = pcall(function() return require(RS.Accessories).Get(DM_NAME) end)
+    local rows = okD and DM.rows(def, dmStats()) or {}
+    local GREEN, RED = Color3.fromRGB(80, 230, 140), Color3.fromRGB(255, 95, 95)
+    local nOk = 0
+    for i, ui in ipairs(DM.ingRows) do
+        local r = rows[i]
+        ui.f.Visible = r ~= nil
+        if r then
+            if r.ok then nOk += 1 end
+            local c = r.ok and GREEN or RED
+            ui.nm.Text = r.name
+            ui.ct.Text = r.big and (dmShort(r.have) .. "/" .. dmShort(r.need)) or string.format("%d/%d", r.have, r.need)
+            ui.ct.TextColor3 = c
+            ui.bar.BackgroundColor3 = c
+        end
+    end
+    if #rows ~= (DM.nRows or 6) and #rows > 0 then DM.nRows = #rows DM.resize() end
+    if DM.ingTitle then
+        DM.ingTitle.Text = #rows > 0 and string.format("NGUYÊN LIỆU  %d/%d đủ", nOk, #rows) or "NGUYÊN LIỆU"
+        DM.ingTitle.TextColor3 = (#rows > 0 and nOk == #rows) and GREEN or (#rows > 0 and RED or Color3.fromRGB(200, 206, 235))
+    end
+end
+if dmArrow then SW.conns[#SW.conns + 1] = dmArrow.MouseButton1Click:Connect(function() DM.setOpen(not DM.open, true) end) end
+if DM.ingHead then SW.conns[#SW.conns + 1] = DM.ingHead.MouseButton1Click:Connect(function() DM.setIng(not saved.ingOpen, true) end) end
+DM.setOpen(saved.dmOpenSet and saved.dmOpen or false)
+DM.setIng(saved.ingOpen)
+local function dmPaint()
+    if not (dmSw and dmKnob) then return end
+    local on = saved.dmAuto == true
+    TS:Create(dmSw, SOFT, { BackgroundColor3 = on and ON_C or OFF_C }):Play()
+    TS:Create(dmKnob, SOFT, { Position = on and UDim2.fromOffset(18, 2) or UDim2.fromOffset(2, 2), BackgroundColor3 = on and Color3.new(1, 1, 1) or Color3.fromRGB(200, 204, 225) }):Play()
+end
+if dmSw then SW.conns[#SW.conns + 1] = dmSw.MouseButton1Click:Connect(function() saved.dmAuto = not saved.dmAuto saved.dmSet = true save() dmPaint() end) end
+if dmBtn then SW.conns[#SW.conns + 1] = dmBtn.MouseButton1Click:Connect(function() if DM.ready then task.spawn(DM.buy, "manual") else DM.status = "chờ game tải xong..." end end) end
+dmPaint()
+-- the game's modules only after the game is really in play (see gameReady at the top); then a check every 10 s, the auto buy, the status line
+task.spawn(function()
+    gameReady()
+    DM.ready = true
+    pcall(DM.paintRows)
+    if not saved.dmOpenSet then DM.setOpen(not DM.owned(dmStats())) end   -- already owned -> folded into SPEED, not owned -> open
+    local lastTry = 0
+    while SW.alive do
+        if not DM.busy then
+            local ok, msg = DM.check()
+            if not (DM.status and DM.status:find("^ĐÃ MUA") and not ok) then DM.status = msg end
+            if ok and saved.dmAuto and os.clock() - lastTry > 60 then lastTry = os.clock() task.spawn(DM.buy, "auto") end
+        end
+        for _ = 1, 20 do
+            if dmSub then
+                dmSub.Text = DM.status or ""
+                dmSub.TextColor3 = DM.busy and Color3.fromRGB(255, 210, 110) or ((DM.status or ""):find("^đủ") and Color3.fromRGB(94, 234, 212) or Color3.fromRGB(150, 156, 190))
+            end
+            if DM.open and saved.ingOpen then pcall(DM.paintRows) elseif _ == 1 then pcall(DM.paintRows) end
+            task.wait(0.5)
+            if not SW.alive then break end
+        end
+    end
+end)
