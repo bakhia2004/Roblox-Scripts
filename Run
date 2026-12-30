@@ -1,7 +1,7 @@
--- SpeedWalk SMOOTH + LITE + DIAMOND MASK (2026-12-29: auto buy / buy now for the Diamond Mask, see the end of the file). (your rules: light for a weak device, super smooth). Same behaviour, far less work: the speed is worked out 20 times a second
+-- SpeedWalk SMOOTH + LITE + DIAMOND MASK + HELPER (2026-12-30: 30 Bee Gate caught too (time at a closed gate adds up, walking in again and again counts), gate help off at 35 bees; helps your other farm script at closed gates, the Tunnel Bear, the Coconut Crab and stuck talk boxes; outside fields 90. 2026-12-29: auto buy / buy now for the Diamond Mask, see the end of the file). (your rules: light for a weak device, super smooth). Same behaviour, far less work: the speed is worked out 20 times a second
 -- (not every frame), only the tokens within 45 studs are looked at (that short list is rebuilt 3 times a second), the buff read is cheaper.
 -- SpeedWalk (Bee Swarm Simulator) - standalone, one ON / OFF switch. ON by default; the switch is saved, so OFF stays OFF until you switch it on again.
--- Outside fields: walk 70. Inside a field: walk 50 (Coconut Field with the Coconut Crab out: 70). Never slower than the game's own speed.
+-- Outside fields: walk 90. Inside a field: walk 50 (Coconut Field with the Coconut Crab out: 70). Never slower than the game's own speed.
 -- Token sense (every frame, before physics): looks ahead along the walking direction (speed x 0.4 s) and brakes smoothly, so the character reaches each token
 -- at the slow speed (the game's speed, at most 36) and the pickup counts; it speeds up again once the token is behind it or picked up.
 -- VERIFIED live: fields = workspace.FlowerZones parts; tokens = workspace.Collectibles parts "C"; Transparency 0 = a live token,
@@ -28,8 +28,8 @@ local RS = game:GetService("ReplicatedStorage")
 local lp = Players.LocalPlayer
 
 local CFG = {
-    OutSpeed = 70,      -- walking between fields
-    FieldSpeed = 50,    -- walking inside a field
+    OutSpeed = 90,      -- walking between fields (your rule 2026-12-30: 90, was 70)
+    FieldSpeed = 50,    -- walking inside a field (your rule 2026-12-30: back to 50)
     SlowCap = 50,       -- near a token: the game's speed, but never above this (MEASURED in BAS: passes at 35-55 picked 12 of 12)
     CrabSpeed = 70,     -- Coconut Field while the Coconut Crab is out: walk 70 (your rule)
     CrabSlowCap = 55,   -- and near a token it still slows, but less (UNCALIBRATED)
@@ -392,7 +392,7 @@ if sw then SW.conns[#SW.conns + 1] = sw.MouseButton1Click:Connect(function() set
 task.spawn(function()
     local last
     while SW.alive do
-        local t = SW.on and SW.status or "off"
+        local t = SW.on and ((SW.gNote and os.clock() - (SW.gNoteT or 0) < 5) and SW.gNote or SW.status) or "off"
         if sub and t ~= last then
             last = t
             sub.Text = t
@@ -428,6 +428,7 @@ end
 function SW.Stop()
     SW.alive = false
     SW.on = false
+    pcall(function() if SW.guardCleanup then SW.guardCleanup() end end)
     restore()
     for _, c in ipairs(SW.conns) do pcall(function() c:Disconnect() end) end
     for _, c in ipairs(tokConns) do pcall(function() c:Disconnect() end) end
@@ -705,6 +706,357 @@ task.spawn(function()
             if DM.open and saved.ingOpen then pcall(DM.paintRows) elseif _ == 1 then pcall(DM.paintRows) end
             task.wait(0.5)
             if not SW.alive then break end
+        end
+    end
+end)
+
+---------------------------------------------------------------- HELPER FOR YOUR OTHER FARM SCRIPT (your rules, 2026-12-30)
+-- Runs while SPEED is ON and RECOVER's own farm is NOT running (RECOVER handles these itself). One trip at a time, never during a Diamond Mask trip.
+--  1) GATES: a gate that is closed for you (the game's own check: workspace.Gates.<gate>.Requirements through StatReqs.Check, VERIFIED in RECOVER
+--     for the bee gates; badge and shop gates use the same check) and your character pressed against its Door for 2 s -> locked, flown to the
+--     Dandelion Field, given back.
+--  2) TUNNEL BEAR: your character on the mountain top above the tunnel's start (around RECOVER's start point 308.64, 98.77, -42.68) for 1.5 s ->
+--     locked, flown down to YOUR point 283.55, 6.56, -43.97, given back. ASSUMPTION: being up there means the other script is going for the bear.
+--  3) COCONUT CRAB: the crab is out and your character is in the Coconut Field -> held in the air above the crab (bees keep fighting). Stinger tokens
+--     (your Vicious Bee's) are picked up only when safe: not within CrabSafe studs of the crab and not on or next to a red warning marker.
+--     Let go when the crab is dead, when you leave SPEED, or when your health falls under 35 %.
+--  4) STUCK TALK BOX: an NPC talk box open while you stand far from that NPC for 3 s (or open for 30 s) -> flown to Mother Bear, talked to until the
+--     box closes, flown back to the exact spot, given back.
+-- UNCALIBRATED: every distance and time below. UNVERIFIED in game: the crab hover height being safe, the crab's warnings being red markers.
+local GD = {
+    DoorNear = 9, DoorHold = 2, DoorForget = 6, Cool = 6, BeesAllOpen = 35,   -- 2026-12-30 (your rule): the 30 Bee Gate too; 35 bees = every bee gate open, gate help off
+    TunBox = { x0 = 262, x1 = 338, z0 = -78, z1 = -8, yMin = 40 }, TunHold = 1.5,
+    TunDrop = Vector3.new(283.55, 6.56, -43.97),
+    CrabUp = 22, CrabSafe = 26, MarkPad = 4, LowHp = 0.35,
+    TalkFar = 25, TalkHold = 3, TalkMax = 30,
+}
+SW.GD = GD
+local function gNote(t) SW.gNote, SW.gNoteT = t, os.clock() end
+local function gStats() local ok, s = pcall(function() return require(RS.ClientStatCache):Get() end) return ok and s or nil end
+-- lock the character, run fn(hrp), always give it back as it was
+local function locked(fn)
+    local ch = lp.Character
+    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+    local h = ch and ch:FindFirstChildOfClass("Humanoid")
+    if not (hrp and h and h.Health > 0) then return false end
+    GD.busy = true
+    local wasPS, wasAR = h.PlatformStand, h.AutoRotate
+    local ok, err = pcall(function()
+        h.PlatformStand, h.AutoRotate = true, false
+        fn(hrp, h)
+    end)
+    pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero h.PlatformStand, h.AutoRotate = wasPS, wasAR end)
+    GD.busy = false
+    GD.lastTrip = os.clock()
+    return ok, err
+end
+local function canTrip()
+    return SW.on and not basFarming() and not DM.busy and not GD.busy and os.clock() - (GD.lastTrip or 0) > GD.Cool
+end
+
+-- 1) GATES ------------------------------------------------------------
+-- pure: distance from point p to a box (cf, size)
+local function boxGap(cf, size, p)
+    local l = cf:PointToObjectSpace(p)
+    local dx = math.max(math.abs(l.X) - size.X / 2, 0)
+    local dy = math.max(math.abs(l.Y) - size.Y / 2, 0)
+    local dz = math.max(math.abs(l.Z) - size.Z / 2, 0)
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+GD.boxGap = boxGap
+-- how many bees the account has (every bee in the hive, read from the game's own save data)
+local function beeCount(st)
+    local n = 0
+    if st and type(st.Honeycomb) == "table" then
+        for _, col in pairs(st.Honeycomb) do
+            if type(col) == "table" then for _, b in pairs(col) do if type(b) == "table" and type(b.Type) == "string" then n += 1 end end end
+        end
+    end
+    return n
+end
+GD.beeCount = beeCount
+local function closedGateAt(pos)
+    local gates = workspace:FindFirstChild("Gates")
+    local st = gStats()
+    if not (gates and st) then return nil end
+    local okR, SR = pcall(require, RS.StatReqs)
+    local bees = beeCount(st)
+    for _, g in ipairs(gates:GetChildren()) do
+        local door, rq = g:FindFirstChild("Door"), g:FindFirstChild("Requirements")
+        if door then
+            local cf, size
+            if door:IsA("BasePart") then cf, size = door.CFrame, door.Size
+            elseif door:IsA("Model") then cf, size = door:GetBoundingBox() end
+            if cf and boxGap(cf, size, pos) <= GD.DoorNear then
+                local closed = nil
+                if rq and okR then   -- the game's own check
+                    local okQ, reqs = pcall(require, rq)
+                    local okC, open = false, nil
+                    if okQ then okC, open = pcall(SR.Check, st, reqs) end
+                    if okC and open == false then closed = true elseif okC and open == true then closed = false end
+                end
+                if closed == nil then   -- no readable check: "<N> Bee Gate" and fewer than N bees
+                    local need = tonumber(string.match(g.Name, "^(%d+)%s*Bee"))
+                    if need and bees > 0 and bees < need then closed = true end
+                end
+                if closed then return g.Name end
+            end
+        end
+    end
+    return nil
+end
+local function dandelionSpot()
+    local fz = workspace:FindFirstChild("FlowerZones")
+    local z = fz and fz:FindFirstChild("Dandelion Field")
+    return z and z:IsA("BasePart") and (z.Position + Vector3.new(0, z.Size.Y / 2 + 4, 0)) or nil
+end
+
+-- 3) COCONUT CRAB -----------------------------------------------------
+local function crabModel()
+    local mf = workspace:FindFirstChild("Monsters")
+    for _, c in ipairs(mf and mf:GetChildren() or {}) do
+        if string.sub(c.Name, 1, 12) == "Coconut Crab" then
+            local r = c:FindFirstChild("HumanoidRootPart") or c.PrimaryPart
+            local hm = c:FindFirstChildOfClass("Humanoid")
+            if r and r:IsA("BasePart") and (not hm or hm.Health > 0) then return c, r end
+        end
+    end
+    return nil
+end
+-- red warning markers (same reading as RECOVER's Vicious Bee spikes: flat bright red parts in workspace.Particles, plus "Thorn" parts)
+local function redMarks(around, within)
+    local out = {}
+    local pf = workspace:FindFirstChild("Particles")
+    for _, p in ipairs(pf and pf:GetChildren() or {}) do
+        if p:IsA("BasePart") then
+            local pos = p.Position
+            if Vector3.new(pos.X - around.X, 0, pos.Z - around.Z).Magnitude <= within then
+                local d = { p.Size.X, p.Size.Y, p.Size.Z }
+                table.sort(d)
+                if p.Name == "Thorn" then out[#out + 1] = { pos = pos, r = d[2] / 2 + GD.MarkPad }
+                elseif p.Transparency < 0.9 and d[1] < 1.6 and d[3] >= 4 and d[3] <= 60 and p.Color.R > 0.78 and p.Color.G < 0.4 and p.Color.B < 0.4 then
+                    out[#out + 1] = { pos = pos, r = d[3] / 2 + GD.MarkPad }
+                end
+            end
+        end
+    end
+    return out
+end
+-- pure: is the spot safe? crabPos may be nil
+function GD.safeSpot(spot, crabPos, marks, crabSafe)
+    if crabPos and Vector3.new(spot.X - crabPos.X, 0, spot.Z - crabPos.Z).Magnitude < crabSafe then return false end
+    for _, m in ipairs(marks) do
+        if Vector3.new(spot.X - m.pos.X, 0, spot.Z - m.pos.Z).Magnitude < m.r then return false end
+    end
+    return true
+end
+local stingIcon
+local function stingerTokens(field)
+    if stingIcon == nil then
+        stingIcon = false
+        pcall(function() local e = require(RS.EggTypes).Get("Stinger") if type(e) == "table" and type(e.Icon) == "string" then stingIcon = e.Icon end end)
+    end
+    local out = {}
+    local f = workspace:FindFirstChild("Collectibles")
+    if not (stingIcon and f and field) then return out end
+    for _, t in ipairs(f:GetChildren()) do
+        if t:IsA("BasePart") and t.Transparency < 0.5 then
+            local d = t:FindFirstChild("FrontDecal")
+            if d and tostring(d.Texture) == stingIcon then
+                local l = field.CFrame:PointToObjectSpace(t.Position)
+                if math.abs(l.X) <= field.Size.X / 2 and math.abs(l.Z) <= field.Size.Z / 2 then out[#out + 1] = t end
+            end
+        end
+    end
+    return out
+end
+local hover = { on = false }
+local function hoverOff()
+    hover.on = false
+    local ch = lp.Character
+    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+    if hrp then for _, n in ipairs({ "SW_Hover", "SW_HoverUp", "SW_HoverAtt" }) do local o = hrp:FindFirstChild(n) if o then pcall(function() o:Destroy() end) end end end
+end
+local function hoverOn(hrp, at)
+    hoverOff()
+    local att = Instance.new("Attachment") att.Name = "SW_HoverAtt" att.Parent = hrp
+    local ap = Instance.new("AlignPosition")
+    ap.Name = "SW_Hover" ap.Mode = Enum.PositionAlignmentMode.OneAttachment ap.Attachment0 = att
+    ap.Position = at ap.MaxForce = 1e9 ap.MaxVelocity = 160 ap.Responsiveness = 60 ap.Parent = hrp
+    local ao = Instance.new("AlignOrientation")
+    ao.Name = "SW_HoverUp" ao.Mode = Enum.OrientationAlignmentMode.OneAttachment ao.Attachment0 = att
+    ao.RigidityEnabled = true ao.CFrame = CFrame.new() ao.Parent = hrp
+    hover.on, hover.ap = true, ap
+end
+SW.guardCleanup = hoverOff
+local function crabFight(hrp, h, field)
+    GD.busy = true
+    GD.crab = true
+    local okRun, errRun = pcall(function()
+        local _, cr = crabModel()
+        if not cr then return end
+        hoverOn(hrp, cr.Position + Vector3.new(0, GD.CrabUp, 0))
+        gNote("trên đầu cua")
+        local picked = 0
+        while SW.alive and SW.on and hover.on do
+            local m, r = crabModel()
+            if not m then break end
+            if h.Health <= 0 or h.Health < h.MaxHealth * GD.LowHp then gNote("máu thấp, thả ra") break end
+            if not hrp.Parent then break end
+            local above = r.Position + Vector3.new(0, GD.CrabUp, 0)
+            hover.ap.Position = above
+            -- a safe Stinger token: dip down to it, then straight back up
+            local best, bd
+            local marks = redMarks(r.Position, 120)
+            for _, t in ipairs(stingerTokens(field)) do
+                if GD.safeSpot(t.Position, r.Position, marks, GD.CrabSafe) then
+                    local d = (t.Position - hrp.Position).Magnitude
+                    if not bd or d < bd then best, bd = t, d end
+                end
+            end
+            if best then
+                gNote("lụm stinger")
+                local t0 = os.clock()
+                while best.Parent and best.Transparency < 0.5 and os.clock() - t0 < 2.5 do
+                    local _, r2 = crabModel()
+                    if not GD.safeSpot(best.Position, r2 and r2.Position, redMarks(best.Position, 70), GD.CrabSafe) then break end   -- it turned unsafe: leave it
+                    hover.ap.Position = best.Position + Vector3.new(0, 1, 0)
+                    task.wait(0.05)
+                end
+                if not best.Parent or best.Transparency >= 0.5 then picked += 1 end
+                local _, r3 = crabModel()
+                hover.ap.Position = (r3 and r3.Position or hrp.Position) + Vector3.new(0, GD.CrabUp, 0)
+                gNote("trên đầu cua · stinger " .. picked)
+                task.wait(0.4)
+            else
+                task.wait(0.15)
+            end
+        end
+    end)
+    hoverOff()
+    GD.crab, GD.busy = false, false
+    GD.lastTrip = os.clock()
+    if not okRun then gNote("lỗi cua: " .. tostring(errRun)) end
+end
+
+-- 4) STUCK TALK BOX ---------------------------------------------------
+local function talkState()
+    local pg = lp:FindFirstChild("PlayerGui")
+    local ok, ctl = pcall(function() return pg.Camera.Controllers.NPC end)
+    local okA, act = pcall(function() return ctl.ActiveNPC.Value end)
+    if ok and okA then return act, ctl end
+    return nil, nil
+end
+local function fireBtn(btn)
+    if type(getconnections) ~= "function" then return end
+    for _, c in ipairs(getconnections(btn.MouseButton1Click)) do pcall(function() c:Fire() end) end
+end
+local function unstickTalk()
+    local mother = workspace:FindFirstChild("NPCs") and workspace.NPCs:FindFirstChild("Mother Bear")
+    local plat = mother and mother:FindFirstChild("Platform")
+    if not plat then gNote("không thấy Mother Bear") return end
+    gNote("gỡ kẹt hội thoại")
+    locked(function(hrp)
+        local back = hrp.CFrame
+        dmFly(hrp, plat.Position + Vector3.new(0, 3.2, 0))
+        local okA, Act = pcall(function() return require(RS.Activatables.NPCs) end)
+        local _, ctl = talkState()
+        local pg = lp.PlayerGui
+        local okG, box = pcall(function() return pg.ScreenGui.NPC end)
+        if okA and ctl then
+            pcall(Act.ButtonEffect, lp, mother)
+            for _ = 1, 15 do if ctl.ActiveNPC.Value == mother then break end task.wait(0.1) end
+            for _ = 1, 60 do   -- click through her talk until it closes; offered choices are never picked, she is left instead
+                if ctl.ActiveNPC.Value ~= mother then break end
+                if okG and box:FindFirstChild("OptionFrame") and box.OptionFrame.Visible then pcall(Act.ButtonEffect, lp, mother) task.wait(0.2) break end
+                if okG and box:FindFirstChild("ButtonOverlay") then fireBtn(box.ButtonOverlay) end
+                task.wait(0.2)
+            end
+            if ctl.ActiveNPC.Value == mother then pcall(Act.ButtonEffect, lp, mother) task.wait(0.1) end
+            pcall(function() local cam = pg.Camera.CamState if cam.Value == "NPC" then cam.Value = "Default" end end)
+        end
+        dmFly(hrp, back.Position)
+        hrp.CFrame = back
+    end)
+    local still = talkState()
+    gNote(still and "hội thoại vẫn kẹt" or "đã gỡ kẹt hội thoại")
+end
+
+-- the watcher ----------------------------------------------------------
+task.spawn(function()
+    gameReady()
+    local doorT, doorName, tunT, talkT, talkOpenT, talkWho = nil, nil, nil, nil, nil, nil
+    local doorAcc, doorLast, beesAt, allOpen = 0, 0, 0, false
+    while SW.alive do
+        task.wait(0.25)
+        local ch = lp.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        local h = ch and ch:FindFirstChildOfClass("Humanoid")
+        if not (SW.on and not basFarming() and hrp and h and h.Health > 0) or GD.busy or DM.busy then
+            doorT, tunT, talkT = nil, nil, nil
+            continue
+        end
+        local pos, now = hrp.Position, os.clock()
+        -- 3) crab first: it holds the character as long as the fight lasts
+        local fz = workspace:FindFirstChild("FlowerZones")
+        local cf = fz and fz:FindFirstChild("Coconut Field")
+        if cf and crabModel() then
+            local l = cf.CFrame:PointToObjectSpace(pos)
+            if math.abs(l.X) <= cf.Size.X / 2 + 4 and math.abs(l.Z) <= cf.Size.Z / 2 + 4 and math.abs(l.Y) <= 40 and h.Health >= h.MaxHealth * GD.LowHp then
+                crabFight(hrp, h, cf)
+                continue
+            end
+        end
+        -- 1) closed gate (2026-12-30, your rule): the time spent at a closed gate ADDS UP, so a script that walks into it, bounces off and walks in
+        -- again is caught too (forgotten after DoorForget s away from it). 35 bees or more: every bee gate is open, this help switches itself off.
+        if now - beesAt > 10 then
+            beesAt = now
+            local n = beeCount(gStats())
+            local was = allOpen
+            allOpen = n >= GD.BeesAllOpen
+            if allOpen and not was then gNote("đủ " .. n .. " ong: tắt kéo khỏi cổng") end
+        end
+        local gname = (not allOpen) and closedGateAt(pos) or nil
+        if gname then
+            if doorName ~= gname then doorAcc, doorName = 0, gname end
+            doorAcc += 0.25
+            doorLast = now
+            if doorAcc >= GD.DoorHold and canTrip() then
+                local spot = dandelionSpot()
+                if spot then
+                    gNote("kẹt " .. gname .. " → Dandelion")
+                    locked(function(r) dmFly(r, spot) end)
+                end
+                doorAcc, doorName = 0, nil
+            end
+        elseif now - doorLast > GD.DoorForget then
+            doorAcc, doorName = 0, nil
+        end
+        -- 2) Tunnel Bear: up on the mountain above the tunnel's start
+        local B = GD.TunBox
+        if pos.X >= B.x0 and pos.X <= B.x1 and pos.Z >= B.z0 and pos.Z <= B.z1 and pos.Y >= B.yMin then
+            tunT = tunT or now
+            if now - tunT >= GD.TunHold and canTrip() then
+                gNote("xuống hầm Tunnel Bear")
+                locked(function(r) dmFly(r, GD.TunDrop) r.CFrame = CFrame.new(GD.TunDrop) end)
+                tunT = nil
+            end
+        else
+            tunT = nil
+        end
+        -- 4) talk box stuck open
+        local who = talkState()
+        if who then
+            if talkWho ~= who then talkWho, talkOpenT = who, now end
+            local plat = who:FindFirstChild("Platform")
+            local far = plat and plat:IsA("BasePart") and (plat.Position - pos).Magnitude > GD.TalkFar
+            if far then talkT = talkT or now else talkT = nil end
+            if ((talkT and now - talkT >= GD.TalkHold) or now - talkOpenT >= GD.TalkMax) and canTrip() then
+                unstickTalk()
+                talkT, talkWho, talkOpenT = nil, nil, nil
+            end
+        else
+            talkT, talkWho, talkOpenT = nil, nil, nil
         end
     end
 end)
