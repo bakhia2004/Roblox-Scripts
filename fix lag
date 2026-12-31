@@ -9,19 +9,21 @@
 	    Lúc hình bị bớt thì tạm không thấy bảng chữ 3D, tên trên đầu và tia sáng (lý do ở mục 6B).
 	  + Dòng "FPS thật": khoá FPS của cả game lẫn hình. Từ 10 trở lên nhân vật đi đủ tốc độ, thấp hơn thì đi chậm lại
 	    (đo thật trong game).
-	- Ẩn bớt đồ trên màn hình, tắt bóng đổ, đèn, hiệu ứng, hạ đồ hoạ xuống mức thấp nhất.
-	- Thứ gì đang ẩn thì cho hàm vẽ nó nghỉ hoặc chạy thưa lại (ong bay, viền màu ở tổ, token xoay, hiệu ứng nổ, số bay...).
+	- Xoá bớt đồ trên màn hình, tắt bóng đổ, đèn, hiệu ứng, hạ đồ hoạ xuống mức thấp nhất.
+	- Thứ gì đã xoá thì hàm vẽ nó cũng nghỉ luôn (ong bay, viền màu ở tổ, hiệu ứng nổ, số bay...).
 
-	Vì sao không làm hỏng game:
-	- Không xoá thứ gì. Tắt nút nào là đồ của nút đó hiện lại y như cũ.
-	- Chỉ dùng độ mờ riêng trên máy mình (LocalTransparencyModifier), không đụng tới độ mờ thật, vị trí, va chạm.
-	  Nhờ vậy script khác vẫn đọc được token, hoa, vòng ngắm... và tường, đất vẫn cản như thường.
+	Các nút có chữ "Xoá" là XOÁ HẲN:
+	- Bấm bật là gỡ luôn khỏi máy bạn, món mới sinh ra cũng bị gỡ ngay. Tắt nút thì vẫn không hiện lại, thoát game vào lại mới có.
+	- Chỉ mất trên máy bạn. Server và người chơi khác không bị ảnh hưởng.
+	- Khối nào nhân vật, game hoặc script khác còn cần (để đứng lên, để nhặt, để biết vị trí) thì không gỡ mà thành khối vô hình,
+	  cũng không bao giờ hiện lại (xem hàm needed ở mục 5).
+	Các nút còn lại (Tắt hình 3D, Ẩn giao diện game, Hạ đồ hoạ, Khoá FPS) tắt đi là trở lại như cũ.
 
 	Nút HIỆN / ẨN CHỐNG LAG luôn nằm trên màn hình để mở hoặc cất bảng, kéo đi chỗ khác được.
-	Mỗi dòng trên bảng có ghi nút đó giảm khoảng bao nhiêu CPU. Bấm ĐO LẠI để đo đúng trên máy đang dùng.
+	Mỗi dòng trên bảng có ghi nút đó giảm khoảng bao nhiêu CPU.
 
 	Số liệu đọc trực tiếp từ game: PlaceId 1537690962, PlaceVersion 2006, ngày 2026-12-31.
-	Tắt hẳn: bấm nút X trên bảng, hoặc chạy getgenv().BSSChongLag.Stop()
+	Tắt script: bấm nút X trên bảng, hoặc chạy getgenv().BSSChongLag.Stop(). Đồ đã xoá thì vào lại game mới có.
 ]]
 
 ----------------------------------------------------------------------
@@ -41,15 +43,14 @@ local CONFIG = {
 	FpsMax      = 240,   -- nút [+] tăng cao nhất tới đây
 	FpsStep     = 5,     -- mỗi lần bấm [-] hoặc [+] thì đổi bấy nhiêu. Từ mức này trở xuống thì đổi từng 1: 5, 4, 3, 2, 1
 
-	BeeRate     = 3,     -- ong đang ẩn thì mỗi giây chỉ tính lại vị trí mấy lần (game gốc 60 lần)
+	BeeRate     = 0.2,   -- ong đã xoá thì hàm tính ong mỗi giây chạy mấy lần (0.2 = 5 giây 1 lần, để nó còn dọn ong của người đã rời server)
 	RainbowRate = 4,     -- đồ màu cầu vồng mỗi giây đổi màu mấy lần (game gốc: mỗi khung hình 1 lần)
 	TokenRate   = 10,    -- mỗi giây xét token sắp biến mất mấy lần (game gốc 30 lần)
 	BoardRange  = 60,    -- bảng chữ 3D trên map chỉ vẽ khi camera ở gần trong bấy nhiêu studs
 	HiveRange   = 30,    -- như trên, cho số cấp ong dán trên tổ
 
-	ScanTime    = 0.004, -- mỗi khung hình dành bấy nhiêu giây để ẩn / hiện đồ, cho game khỏi khựng (FPS thấp thì tự cho thêm giờ)
+	ScanTime    = 0.008, -- mỗi khung hình dành bấy nhiêu giây để xoá đồ, cho game khỏi khựng (FPS thấp thì tự cho thêm giờ)
 	CheckTime   = 5,     -- cứ bấy nhiêu giây thì xem lại 1 lần (game tự bật lại hiệu ứng, NPC đổi động tác...)
-	MeasureLoop = 2,     -- nút ĐO LẠI đi qua đi lại danh sách mấy vòng (nhiều hơn thì chính xác hơn nhưng lâu hơn)
 	Scale       = 0,     -- cỡ bảng: 0 = tự chỉnh theo màn hình, 1 = cỡ gốc, 1.5 = to gấp rưỡi
 
 	-- Chạy lần đầu thì bảng và nút hiện / ẩn nằm ở đâu (điểm ảnh, tính từ góc trên bên trái). -1 = tự chọn chỗ.
@@ -66,25 +67,26 @@ local CONFIG = {
 -- Text = chữ trên bảng
 -- On   = dùng lần đầu có bật sẵn không
 -- Cut  = giảm khoảng bao nhiêu % CPU cho mỗi khung hình. Đo thật trên 1 máy tính, cửa sổ 1031x599, 50 con ong, 4 người trong server,
---        lệch chừng 2%. Nút tắt sẵn thì là phần giảm THÊM khi các nút kia đã bật. Bấm ĐO LẠI thì dùng số của máy đang chơi
--- Rare = thứ này không phải lúc nào cũng có trong server, lúc không có thì ẩn cũng chẳng giảm được gì
+--        lệch chừng 2%. Nút tắt sẵn thì là phần giảm THÊM khi các nút kia đã bật
+-- Wipe = nút XOÁ HẲN: tắt nút cũng không hiện lại, thoát game vào lại mới có. Nút không có chữ này thì tắt đi là như cũ
+-- Rare = thứ này không phải lúc nào cũng có trong server, lúc không có thì xoá cũng chẳng giảm được gì
 local ITEMS = {
-	{ Key = "Tokens",    Text = "Ẩn token",                 On = false, Cut = 0 },              -- Hide Tokens
-	{ Key = "Particles", Text = "Ẩn hạt, hiệu ứng, số bay", On = true,  Cut = 16 },             -- Hide Particles
-	{ Key = "Targets",   Text = "Ẩn vòng ngắm Precise",     On = true,  Cut = 0, Rare = true }, -- Hide Precise Targets
-	{ Key = "Duped",     Text = "Ẩn token nhân đôi",        On = true,  Cut = 0, Rare = true }, -- Hide Duped Tokens
-	{ Key = "Marks",     Text = "Ẩn biển Mark",             On = true,  Cut = 0, Rare = true }, -- Hide Marks
-	{ Key = "Bees",      Text = "Ẩn ong và ếch",            On = true,  Cut = 6 },              -- Hide Bees
-	{ Key = "Flowers",   Text = "Ẩn hoa",                   On = true,  Cut = 3 },              -- Hide Flowers
-	{ Key = "Balloons",  Text = "Bỏ bóng bay",              On = true,  Cut = 0, Rare = true }, -- Destroy Balloons
-	{ Key = "Textures",  Text = "Bỏ hoạ tiết bề mặt",       On = true,  Cut = 1 },              -- Destroy Textures
-	{ Key = "Decor",     Text = "Bỏ đồ trang trí",          On = true,  Cut = 6 },              -- Destroy Decorations
-	{ Key = "NoRender",  Text = "Tắt hình 3D",              On = false, Cut = 7 },              -- Disable 3D Rendering
-	{ Key = "Players",   Text = "Ẩn người chơi khác",       On = true,  Cut = 1 },              -- Hide Other Players
-	{ Key = "GameUI",    Text = "Ẩn giao diện game",        On = false, Cut = 14 },             -- Hide BSS UI
-	{ Key = "Main",      Text = "Hạ đồ hoạ, tắt bóng, đèn", On = true,  Cut = 9 },              -- Anti Lag
+	{ Key = "Tokens",    Text = "Xoá token",                 On = false, Cut = 0,  Wipe = true },              -- Hide Tokens
+	{ Key = "Particles", Text = "Xoá hạt, hiệu ứng, số bay", On = true,  Cut = 16, Wipe = true },              -- Hide Particles
+	{ Key = "Targets",   Text = "Xoá vòng ngắm Precise",     On = true,  Cut = 0,  Wipe = true, Rare = true }, -- Hide Precise Targets
+	{ Key = "Duped",     Text = "Xoá token nhân đôi",        On = true,  Cut = 0,  Wipe = true, Rare = true }, -- Hide Duped Tokens
+	{ Key = "Marks",     Text = "Xoá biển Mark",             On = true,  Cut = 0,  Wipe = true, Rare = true }, -- Hide Marks
+	{ Key = "Bees",      Text = "Xoá ong và ếch",            On = true,  Cut = 6,  Wipe = true },              -- Hide Bees
+	{ Key = "Flowers",   Text = "Xoá hoa",                   On = true,  Cut = 3,  Wipe = true },              -- Hide Flowers
+	{ Key = "Balloons",  Text = "Xoá bóng bay",              On = true,  Cut = 0,  Wipe = true, Rare = true }, -- Destroy Balloons
+	{ Key = "Textures",  Text = "Xoá hoạ tiết bề mặt",       On = true,  Cut = 1,  Wipe = true },              -- Destroy Textures
+	{ Key = "Decor",     Text = "Xoá đồ trang trí",          On = true,  Cut = 6,  Wipe = true },              -- Destroy Decorations
+	{ Key = "NoRender",  Text = "Tắt hình 3D",               On = false, Cut = 7 },                            -- Disable 3D Rendering
+	{ Key = "Players",   Text = "Xoá người chơi khác",       On = true,  Cut = 1,  Wipe = true },              -- Hide Other Players
+	{ Key = "GameUI",    Text = "Ẩn giao diện game",         On = false, Cut = 14 },                           -- Hide BSS UI
+	{ Key = "Main",      Text = "Hạ đồ hoạ, tắt bóng, đèn",  On = true,  Cut = 9 },                            -- Anti Lag
 	-- Nút này nằm riêng ở phần dưới bảng, CHỈ khoá FPS chứ không đụng gì khác
-	{ Key = "Fps",       Text = "Khoá FPS",                 On = true,  Foot = true },
+	{ Key = "Fps",       Text = "Khoá FPS",                  On = true,  Foot = true },
 }
 
 -- Nơi lưu lựa chọn của bạn, lần sau mở lại vẫn y như cũ
@@ -142,12 +144,12 @@ local fps      = { Play = isMobile and CONFIG.FpsMobile or CONFIG.FpsPC, Back = 
 -- Bảng (X, Y) và nút hiện / ẩn (ButtonX, ButtonY) nằm ở đâu, bảng đang cất hay không. -1 = chưa đặt, sẽ tự chọn chỗ theo cỡ màn hình
 local panel    = { X = CONFIG.PanelX, Y = CONFIG.PanelY, Hidden = CONFIG.PanelHidden, ButtonX = CONFIG.ButtonX, ButtonY = CONFIG.ButtonY }
 local original = {}     -- [tên] = giá trị gốc của những thứ không tự trả lại khi nhảy server (xem originalOf)
-local cuts     = {}     -- [Key] = nút đó giảm khoảng bao nhiêu % CPU
-local measuring = nil   -- đang đo CPU thì là bảng ghi tiến độ (mục 10), không đo thì nil
+local WIPE     = {}     -- [Key] = true: nút xoá hẳn
+local gone     = {}     -- [Key] = true: nhóm đó đã bị xoá trong lần vào game này, có tắt nút thì cũng không hiện lại
 
 local TEXT = {}         -- [Key] = chữ của nút đó, dùng lúc báo lỗi
 for _, item in ipairs(ITEMS) do
-	pick[item.Key], TEXT[item.Key], cuts[item.Key] = item.On, item.Text, item.Cut
+	pick[item.Key], TEXT[item.Key], WIPE[item.Key] = item.On, item.Text, item.Wipe
 end
 
 -- Nhớ kết nối để lúc tắt thì ngắt
@@ -164,9 +166,6 @@ local function guard(name, fn, ...)
 	return ok
 end
 
--- Đã bấm ĐO LẠI trên máy này chưa. Chưa đo thì dùng số giảm CPU có sẵn ở mục 1
-local measured = false
-
 -- Đọc lại lựa chọn lần trước
 pcall(function()
 	if not isfile(SAVE_FILE) then return end
@@ -174,8 +173,6 @@ pcall(function()
 	for _, item in ipairs(ITEMS) do
 		local value = saved.Items and saved.Items[item.Key]
 		if type(value) == "boolean" then pick[item.Key] = value end
-		local cut = saved.Cuts and tonumber(saved.Cuts[item.Key])
-		if cut then cuts[item.Key] = cut end
 	end
 	for key, default in pairs(fps) do
 		local value = tonumber(saved.Fps and saved.Fps[key]) or default
@@ -186,17 +183,14 @@ pcall(function()
 		if type(value) == type(panel[key]) then panel[key] = value end
 	end
 	if type(saved.Original) == "table" then original = saved.Original end
-	measured = type(saved.Cuts) == "table"
 end)
 
--- Ghi lựa chọn xuống file. Lúc đang đo CPU thì các nút chỉ bật tắt tạm, nên ghi lựa chọn thật đang cất trong measuring.Keep
+-- Ghi lựa chọn xuống file
 local function save()
 	if not running then return end
 	pcall(function()
 		if not isfolder(SAVE_FOLDER) then makefolder(SAVE_FOLDER) end
-		writefile(SAVE_FILE, HttpService:JSONEncode({
-			Items = measuring and measuring.Keep or pick, Fps = fps, Panel = panel, Original = original, Cuts = measured and cuts or nil,
-		}))
+		writefile(SAVE_FILE, HttpService:JSONEncode({ Items = pick, Fps = fps, Panel = panel, Original = original }))
 	end)
 end
 
@@ -216,7 +210,7 @@ end
 ----------------------------------------------------------------------
 -- 4. PHÂN NHÓM ĐỒ TRONG MAP
 ----------------------------------------------------------------------
--- Thư mục trong workspace thuộc nhóm nào. Nhóm trùng tên nút (Key) thì bật nút đó là cả nhóm bị ẩn.
+-- Thư mục trong workspace thuộc nhóm nào. Nhóm trùng tên nút (Key) thì bật nút đó là cả nhóm bị xoá.
 -- Thư mục nào không có ở đây thì tính là đồ cố định trên map
 local FOLDER = {
 	Collectibles = "Tokens", Stations = "Marks", Flowers = "Flowers", Balloons = "Balloons",
@@ -264,7 +258,7 @@ local function topGroup(top, below)
 	return FOLDER[top.Name]
 end
 
--- Leo từ 1 món bất kỳ lên tới workspace để biết nhóm. gone = true nếu món đó đã bị gỡ khỏi map
+-- Leo từ 1 món bất kỳ lên tới workspace để biết nhóm. Giá trị thứ 2 là true nếu món đó đã bị gỡ khỏi map
 local function groupOf(d)
 	local top, below = d, d
 	while true do
@@ -276,76 +270,82 @@ local function groupOf(d)
 end
 
 ----------------------------------------------------------------------
--- 5. ẨN / HIỆN TỪNG MÓN
+-- 5. XOÁ TỪNG MÓN
 ----------------------------------------------------------------------
--- Mỗi bảng dưới đây nhớ những món MÌNH đã đụng tới, để trả lại đúng như cũ
-local dimmed   = {}  -- [khối, hình dán] = true: đang bị làm trong suốt
-local stopped  = {}  -- [hạt, tia, đèn, bảng chữ] = true: đang bị tắt
-local frozen   = {}  -- [khối] = true: đang bị neo lại cho máy khỏi tính vật lý
-local plain    = {}  -- [khối, lưới] = chất liệu và hoạ tiết gốc
-local near     = {}  -- [bảng chữ] = khoảng cách nhìn thấy gốc
-local nameless = {}  -- [Humanoid] = kiểu hiện tên gốc
-local watched  = {}  -- [hạt, tia, đèn] = nhóm: để lâu lâu xem lại, vì game hay tự bật chúng lên
-local dancers  = {}  -- [Animator] = nhóm: để cho NPC, người bị ẩn ngừng múa may
-local dimCount = 0   -- số món đang bị ẩn, để ghi lên bảng
+local dimmed    = {}  -- [món] = true: không gỡ được vì còn cần, nên thành vô hình vĩnh viễn (xem needed)
+local near      = {}  -- [bảng chữ] = khoảng cách nhìn thấy gốc
+local dancers   = {}  -- [Animator] = nhóm: để cho NPC ngừng múa may
+local wipeCount = 0   -- đã xoá bao nhiêu món, để ghi lên bảng
 
--- Khối vừa hiện ra, vừa bị ẩn hoặc bị gỡ khỏi map thì ghi vào đây cho màn hình phụ (mục 6B) sửa theo. nil = đang không dùng
+-- Khối vừa hiện ra hoặc vừa bị xoá thì ghi vào đây cho màn hình phụ (mục 6B) sửa theo. nil = đang không dùng
 local changed = nil
 
--- Làm trong suốt (chỉ trên máy mình) hoặc hiện lại
-local function setDim(d, want)
-	if want == (dimmed[d] == true) then return end
-	dimmed[d] = want or nil
-	dimCount = dimCount + (want and 1 or -1)
-	d.LocalTransparencyModifier = want and 1 or 0
+-- Món nào KHÔNG được gỡ vì còn cần tới (đã dò code của game). Mấy món này thành vô hình vĩnh viễn, mắt thường không phân biệt được.
+-- Nhóm phải giữ nguyên cụm: game còn điều khiển tiếp, và các script tự farm đọc vị trí của chúng để đi nhặt, đứng vào
+local NEEDED = { Tokens = true, Duped = true, Targets = true, Marks = true, Me = true }
+-- Hình dán trong mấy thư mục này bị code của game gọi đích danh, gỡ là báo lỗi
+local PICTURE_KEEP = { Gates = true, Toys = true, HiddenStickers = true, HiveDeco = true, ClassicMinigame = true, RetroEvent = true }
+-- fresh = món vừa sinh ra xong (chứ không phải có sẵn trên map)
+local function needed(d, group, fresh)
+	local top = d
+	while top.Parent and top.Parent ~= workspace do top = top.Parent end -- thư mục ngoài cùng chứa món này
+	-- Đồ trong Particles: vài giây sau khi tạo ra, game vẫn còn gọi tới từng món con
+	if NEEDED[group] or top.Name == "Particles" then return true end
+	if group == "Particles" then return top.Name ~= "Goo" end -- mây, ngọn lửa: đứng vào được thưởng. Vũng Goo thì chỉ để ngắm
+	if group == "Balloons" then return d:FindFirstAncestor("FieldBalloons") ~= nil end -- bóng ở cánh đồng: đứng dưới được thưởng
+
+	local kind = KIND[d.ClassName]
+	if kind == "block" then
+		if group == "Players" then return d.Name == "HumanoidRootPart" end -- để biết người đó đang ở đâu
+		-- Khối cứng thì nhân vật đứng lên hoặc bị chặn lại. TrapTunnel và Stem thì code của game gọi đích danh
+		return group == "Decor" and (d.CanCollide or d.Name == "Stem" or d:FindFirstAncestor("TrapTunnel") ~= nil)
+	elseif group ~= nil and gone[group] then
+		return PICTURE_KEEP[top.Name] == true and kind == "picture"
+	elseif kind == "picture" then
+		return fresh or PICTURE_KEEP[top.Name] == true
+	end
+	-- Hạt, tia, đèn: vừa sinh ra thì game còn dùng, và vài chỗ có sẵn cũng bị gọi đích danh
+	return fresh or top.Name == "Planters" or top.Name == "Honeycombs" or d.Parent.Name == "SparkleBox"
+end
+
+-- Làm 1 món vô hình: khối và hình dán thì trong suốt, còn hạt, tia, đèn, bảng chữ thì tắt đi
+local function hide(d)
+	local kind = KIND[d.ClassName]
+	if kind == "block" or kind == "picture" then
+		if d.LocalTransparencyModifier ~= 1 then d.LocalTransparencyModifier = 1 end
+	elseif kind ~= "mesh" and d.Enabled then
+		d.Enabled = false
+	end
+end
+
+-- Xoá hẳn 1 món, hoặc cho nó vô hình vĩnh viễn nếu còn cần tới. Chỉ đụng tới trên máy mình
+local function wipe(d, group, fresh)
+	if needed(d, group, fresh) then
+		if dimmed[d] then return end
+		dimmed[d] = true
+		hide(d)
+	else
+		-- Viền màu ở tổ và bùa thì phải gỡ nguyên cụm, game mới tự dọn số cấp ong đang gắn trên đó
+		local box = group == "Decor" and (d:FindFirstAncestor("HiveComboBorders") or d:FindFirstAncestor("Amulets"))
+		if box and box.Parent == workspace then
+			while d.Parent ~= box do d = d.Parent end
+		end
+		d:Destroy()
+	end
+	wipeCount = wipeCount + 1
 	if changed then changed[d] = true end
 end
 
--- Tắt hoặc bật lại hạt, tia, đèn, bảng chữ. Món nào game đang tự tắt thì để yên
-local function setStop(d, want)
-	if want then
-		if d.Enabled then
-			stopped[d] = true
-			d.Enabled = false
-		end
-	elseif stopped[d] then
-		stopped[d] = nil
-		d.Enabled = true
-	end
-end
-
--- Neo lại những khối đang lơ lửng mà mình đã ẩn (đuôi ong Tadpole, bóng bay)
-local function setFreeze(d, want)
-	if want then
-		if not d.Anchored then
-			frozen[d] = true
-			d.Anchored = true
-		end
-	elseif frozen[d] then
-		frozen[d] = nil
-		d.Anchored = false
-	end
-end
-
--- Đổi bề mặt thành màu trơn, hoặc trả lại chất liệu và hoạ tiết gốc
-local function setPlain(d, want)
-	local old = plain[d]
-	if want and not old then
-		if d:IsA("SpecialMesh") then
-			if d.TextureId ~= "" then
-				plain[d] = { TextureId = d.TextureId }
-				d.TextureId = ""
-			end
-			return
-		end
-		local texture = d:IsA("MeshPart") and d.TextureID ~= "" and d.TextureID or nil
-		if LIGHT_MATERIAL[d.Material] and not texture then return end
-		plain[d] = { Material = d.Material, TextureID = texture }
-		d.Material = Enum.Material.SmoothPlastic
-		if texture then d.TextureID = "" end
-	elseif old and not want then
-		plain[d] = nil
-		for property, value in pairs(old) do d[property] = value end
+-- Bỏ chất liệu và hoạ tiết, chỉ để lại màu trơn
+local function flatten(d, group, fresh)
+	local kind = KIND[d.ClassName]
+	if kind == "picture" then
+		wipe(d, group, fresh)
+	elseif kind == "mesh" then
+		if d.TextureId ~= "" then d.TextureId = "" end
+	else
+		if not LIGHT_MATERIAL[d.Material] then d.Material = Enum.Material.SmoothPlastic end
+		if d:IsA("MeshPart") and d.TextureID ~= "" then d.TextureID = "" end
 	end
 end
 
@@ -363,61 +363,40 @@ local function setNear(d, range)
 	end
 end
 
--- Ẩn tên trên đầu người chơi khác
-local function setNameless(d, want)
-	if want and nameless[d] == nil then
-		nameless[d] = d.DisplayDistanceType
-		d.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-	elseif not want and nameless[d] ~= nil then
-		d.DisplayDistanceType = nameless[d]
-		nameless[d] = nil
-	end
-end
-
--- Xét 1 món: theo các nút đang bật thì nó phải ẩn hay hiện
-local function judge(d, group)
+-- Xét 1 món: theo các nút đang bật thì nó có bị xoá không
+local function judge(d, group, fresh)
 	local kind    = KIND[d.ClassName]
-	local covered = group ~= nil and pick[group] == true  -- cả nhóm này đang bị ẩn
+	local covered = group ~= nil and gone[group] == true  -- cả nhóm này đã bị xoá
 	local onMap   = group == nil or group == "Decor"      -- đồ cố định trên map
 
-	if kind == "block" then
-		setDim(d, covered)
-		if group == "Balloons" or (group == "Bees" and d.Name:find("^TailSeg")) then setFreeze(d, covered) end
-		if onMap then setPlain(d, pick.Textures and not covered) end
-	elseif kind == "picture" then
-		setDim(d, covered or (onMap and pick.Textures))
-	elseif kind == "mesh" then
-		if onMap then setPlain(d, pick.Textures and not covered) end
-	elseif kind == "effect" then
-		watched[d] = group or "Map"
-		setStop(d, covered or (pick.Particles and group ~= "Keep"))
-	elseif kind == "light" then
-		watched[d] = group or "Map"
-		setStop(d, covered or (pick.Main and group ~= "Keep"))
-	elseif kind == "board" then
-		setStop(d, covered)
-		local range = group == "Hive" and CONFIG.HiveRange or onMap and CONFIG.BoardRange or nil
-		setNear(d, pick.Main and range or nil)
-	elseif kind == "human" then
-		if group == "Players" then setNameless(d, covered) end
+	if kind == "human" then
+		if covered then
+			d.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None -- khỏi hiện tên người đã bị xoá
+			d.RequiresNeck = false -- mất đầu, mất cổ cũng không bị coi là chết
+		end
 	elseif kind == "animator" then
 		dancers[d] = group or "Map"
+	elseif covered then
+		wipe(d, group, fresh)
+	elseif kind == "effect" then
+		if gone.Particles and group ~= "Keep" then wipe(d, group, fresh) end
+	elseif kind == "light" then
+		if pick.Main and group ~= "Keep" then wipe(d, group, fresh) end
+	elseif kind == "board" then
+		local range = group == "Hive" and CONFIG.HiveRange or onMap and CONFIG.BoardRange or nil
+		setNear(d, pick.Main and range or nil)
+	elseif gone.Textures and onMap then
+		flatten(d, group, fresh)
 	end
 end
 
--- Món sắp bị game gỡ khỏi map: trả lại như cũ rồi quên nó đi, để treo máy lâu không tốn bộ nhớ
+-- Món bị gỡ khỏi map thì quên nó đi, để treo máy lâu không tốn bộ nhớ
 local function forget(d)
-	watched[d], dancers[d] = nil, nil
-	if dimmed[d] then setDim(d, false) end
-	if stopped[d] then setStop(d, false) end
-	if frozen[d] then setFreeze(d, false) end
-	if plain[d] then setPlain(d, false) end
-	if near[d] ~= nil then setNear(d, nil) end
-	if nameless[d] ~= nil then setNameless(d, false) end
+	dimmed[d], near[d], dancers[d] = nil, nil, nil
 end
 
--- Khung hình này được dành mấy giây để ẩn / hiện đồ. Khoá FPS rất thấp (1 tới 5) thì mỗi giây chỉ có vài khung hình,
--- nên cho làm tới 1/10 khung, không thì đồ mới dồn lại không kịp ẩn
+-- Khung hình này được dành mấy giây để xoá đồ. Khoá FPS rất thấp (1 tới 5) thì mỗi giây chỉ có vài khung hình,
+-- nên cho làm tới 1/10 khung, không thì đồ mới dồn lại không kịp xoá
 local function scanBudget()
 	return math.max(CONFIG.ScanTime, StatsService.FrameTime / 10)
 end
@@ -428,9 +407,9 @@ local function flush()
 	local began, budget = os.clock(), scanBudget()
 	while running and #queue > 0 do
 		local d = table.remove(queue)
-		local group, gone = groupOf(d)
-		if not gone then
-			pcall(judge, d, group)
+		local group, lost = groupOf(d)
+		if not lost then
+			pcall(judge, d, group, true)
 			if changed then changed[d] = true end
 		end
 		if os.clock() - began > budget then
@@ -450,7 +429,7 @@ track(workspace.DescendantAdded:Connect(function(d)
 end))
 track(workspace.DescendantRemoving:Connect(function(d)
 	if not KIND[d.ClassName] then return end
-	pcall(forget, d)
+	forget(d)
 	if changed then changed[d] = true end
 end))
 
@@ -565,13 +544,12 @@ local function resumeTween(tween) if tween.PlaybackState == Enum.PlaybackState.P
 local function stopSpin(record) if record.Tweens[1] then pauseTween(record.Tweens[1]) end end
 local function startSpin(record) if record.Tweens[1] then resumeTween(record.Tweens[1]) end end
 
--- Mỗi hàm dưới đây ứng với 1 nút: on = true thì cho nghỉ, false thì trả lại như cũ
+-- Mỗi hàm dưới đây ứng với 1 nút. Nút "Xoá" thì chỉ được gọi 1 lần lúc bấm bật, vì xoá rồi là khỏi trả lại.
+-- Các nút kia thì on = true là bật, false là trả lại như cũ
 local deep = {}
 
--- Ẩn hạt: chặn hiệu ứng chỉ để ngắm, số bay lên, tia lấp lánh trên ong
-function deep.Particles(on)
-	unswap("Particles")
-	if not on then return end
+-- Xoá hạt: chặn hiệu ứng chỉ để ngắm, số bay lên, tia lấp lánh trên ong
+function deep.Particles()
 	local count = muteFx("Particles", LOOKS_ONLY)
 	local tools = require(ReplicatedStorage.ParticleTools)
 	for _, name in ipairs(PUFFS) do swap("Particles", tools, name, mute) end
@@ -579,10 +557,8 @@ function deep.Particles(on)
 	if count == 0 then error("không thấy bảng hiệu ứng, chắc game vừa cập nhật") end
 end
 
--- Ẩn vòng ngắm Precise: vòng vẫn được tạo (script khác còn thấy vị trí) nhưng không xoay nữa
-function deep.Targets(on)
-	unswap("Targets")
-	if not on then return end
+-- Xoá vòng ngắm Precise: vòng vẫn được tạo dạng vô hình (script khác còn đọc vị trí) nhưng không xoay nữa
+function deep.Targets()
 	swap("Targets", require(ReplicatedStorage.ParticleTools), "MakeCrosshairDisk", function(old)
 		return function(...)
 			local disk = old(...)
@@ -592,28 +568,25 @@ function deep.Targets(on)
 	end)
 end
 
--- Ẩn token nhân đôi: bỏ luôn hiệu ứng nhiễu sóng quanh token
-function deep.Duped(on)
-	unswap("Duped")
-	if on then swap("Duped", require(ReplicatedStorage.GlitchFX), "AuraAroundToken", mute) end
+-- Xoá token nhân đôi: bỏ luôn hiệu ứng nhiễu sóng quanh token
+function deep.Duped()
+	swap("Duped", require(ReplicatedStorage.GlitchFX), "AuraAroundToken", mute)
 end
 
--- Ẩn biển Mark: game cho mỗi biển xoay liên tục, vẽ vòng tròn, tia nối và đồng hồ. Bỏ hết, biển vẫn nằm đúng chỗ
-function deep.Marks(on)
-	unswap("Marks")
+-- Xoá biển Mark: game cho mỗi biển xoay liên tục, vẽ vòng tròn, tia nối và đồng hồ. Bỏ hết
+function deep.Marks()
 	local actions = require(ReplicatedStorage.ClientScripts.Listeners.StationsListener).Actions
-	-- Các biển đang có sẵn: ngừng xoay hoặc xoay lại
+	-- Các biển đang có sẵn thì ngừng xoay
 	for _, list in pairs(debug.getupvalues(actions.Spawn)) do
 		if type(list) == "table" then
 			for _, mark in pairs(list) do
 				local tweens = type(mark) == "table" and rawget(mark, "Tweens")
 				if type(tweens) == "table" then
-					for _, tween in ipairs(tweens) do pcall(on and pauseTween or resumeTween, tween) end
+					for _, tween in ipairs(tweens) do pcall(pauseTween, tween) end
 				end
 			end
 		end
 	end
-	if not on then return end
 	swap("Marks", actions, "AnimCreate", function()
 		return function(mark) mark.Tweens = mark.Tweens or {} end
 	end)
@@ -628,16 +601,29 @@ function deep.Marks(on)
 	muteFx("Marks", { "MarkMeter" })
 end
 
--- Bỏ bóng bay: khỏi chạy hiệu ứng phồng lên mỗi lần bóng nhận Pollen
-function deep.Balloons(on)
-	unswap("Balloons")
-	if on then swap("Balloons", require(ReplicatedStorage.LocalBalloons), "AnimateInflation", mute) end
+-- Xoá bóng bay: khỏi chạy hiệu ứng phồng lên mỗi lần bóng nhận Pollen
+function deep.Balloons()
+	swap("Balloons", require(ReplicatedStorage.LocalBalloons), "AnimateInflation", mute)
 end
 
--- Bỏ đồ trang trí: bùa (Amulet) đang ẩn thì khỏi tính vị trí và đổi màu
-function deep.Decor(on)
-	unswap("Decor")
-	if not on then return end
+-- Xoá ong: ong mất cánh rồi thì khỏi đổi hình dáng lúc nó lên cấp hay đeo đồ, không chặn là game báo lỗi
+function deep.Bees()
+	swap("Bees", require(ReplicatedStorage.LocalAnimation.LocalBees), "UpdateAppearance", function(old)
+		return function(item, ...)
+			if item.Body and item.Body:FindFirstChild("Wings") then return old(item, ...) end
+		end
+	end)
+end
+
+-- Xoá đồ trang trí: bùa (Amulet) mất rồi thì khỏi tính vị trí và đổi màu
+function deep.Decor()
+	-- Vài khối cứng (xương rồng, khu 30 ong) chỉ đang dính vào khối khác: neo lại trước, kẻo gỡ khối kia là nó rớt
+	for name, group in pairs(FOLDER) do
+		local folder = group == "Decor" and workspace:FindFirstChild(name)
+		for _, d in ipairs(folder and folder:GetDescendants() or {}) do
+			if d:IsA("BasePart") and d.CanCollide and not d.Anchored then d.Anchored = true end
+		end
+	end
 	local amulets = require(ReplicatedStorage.LocalAmulets)
 	swap("Decor", amulets, "UpdateAnimation", mute)
 	swap("Decor", amulets, "UpdateColors", mute)
@@ -696,7 +682,7 @@ local people = {}                      -- [nhân vật gốc] = nhóm riêng c�
 local stillModel, screenFrame, screenCamera = nil, nil, nil
 local screenRate  = nil                -- đang cần bao nhiêu hình mỗi giây, nil = không dùng màn hình phụ
 local screenReady = false              -- đã chép xong hết map chưa
-local screenWait  = math.huge          -- chưa tới giờ này thì khoan chép map (lúc mới chạy: đợi ẩn đồ xong đã, xem mục 13)
+local screenWait  = math.huge          -- chưa tới giờ này thì khoan chép map (lúc mới chạy: đợi xoá đồ xong đã, xem mục 13)
 local nextPicture, checkAt = 0, 0      -- lúc cập nhật hình kế tiếp, khối đứng yên đang xem tới đâu
 local pictureCount, frameCount = 0, 0  -- đã cập nhật hình mấy lần, game đã chạy mấy khung hình, để ghi lên bảng
 
@@ -744,7 +730,7 @@ local function personGroup(source, human)
 	return model
 end
 
--- Chép 1 khối. Hình dán đang bị ẩn thì không chép
+-- Chép 1 khối. Hình dán đang vô hình thì không chép
 local function makeCopy(d)
 	local copy = d:Clone()
 	if not copy then return nil end
@@ -796,8 +782,8 @@ end
 -- Sửa bản chép của 1 khối vừa có thay đổi
 local function settle(d)
 	if KIND[d.ClassName] ~= "block" then return end
-	local entry, group, gone = copies[d], groupOf(d)
-	if gone or dimmed[d] then
+	local entry, group, lost = copies[d], groupOf(d)
+	if lost or dimmed[d] then
 		if entry then dropCopy(entry) end
 	elseif not entry then
 		addCopy(d, group)
@@ -989,8 +975,7 @@ end
 -- 1. FPS thật (fps.Real): nhịp chạy của cả game lẫn hình, do hàm setfpscap của executor giữ.
 -- 2. Hình trên màn hình (fps.Play, fps.Back): thưa hơn FPS thật thì giao cho màn hình phụ (mục 6B), game không bị ảnh hưởng.
 --    Máy tính: cửa sổ game đang được chọn thì dùng Play, không thì dùng Back. Điện thoại chỉ có Play
--- "30" trong danh sách dưới là mức dùng lúc đo CPU
-local baseCap = tonumber(originalOf("FpsCap", getfpscap and getfpscap() or 60, { tostring(fps.Real), "30" })) or 60
+local baseCap = tonumber(originalOf("FpsCap", getfpscap and getfpscap() or 60, { tostring(fps.Real) })) or 60
 local focused = true
 local function checkFocus()
 	if isrbxactive and not isMobile then focused = isrbxactive() end
@@ -998,14 +983,12 @@ end
 checkFocus()
 local function applyFps()
 	local locked = running and pick.Fps
-	-- FPS thật. Đang đo CPU thì ít nhất 30 cho có đủ khung hình mà đo
-	local want = baseCap
-	if locked then want = measuring and math.max(fps.Real, 30) or fps.Real end
+	local want = locked and fps.Real or baseCap -- FPS thật
 	setCatchUp(locked and want < 20)
 
-	-- Hình trên màn hình: chỉ hãm khi chọn thấp hơn FPS thật. Đang đo CPU hoặc không khoá thì vẽ bình thường
+	-- Hình trên màn hình: chỉ hãm khi chọn thấp hơn FPS thật. Không khoá thì vẽ bình thường
 	local pictures = focused and fps.Play or fps.Back
-	if locked and not measuring and not noRender and (isMobile and fps.Play or math.min(fps.Play, fps.Back)) < want then
+	if locked and not noRender and (isMobile and fps.Play or math.min(fps.Play, fps.Back)) < want then
 		setScreen(pictures < want and pictures or nil)
 	else
 		dropScreen()
@@ -1131,7 +1114,7 @@ end
 ----------------------------------------------------------------------
 -- Key = nút nào bật thì áp dụng, Script + Func = tìm hàm nào của game, Rate = mỗi giây chạy mấy lần (0 = nghỉ hẳn)
 local RULES = {
-	-- Tính vị trí và động tác của mọi con ong. Ong đang ẩn nên chỉ cần vị trí gần đúng
+	-- Tính vị trí và động tác của mọi con ong. Đừng cho nghỉ hẳn: hàm này còn dọn ong của người đã rời server
 	{ Key = "Bees",  Signal = "RenderStepped", Script = "LocalAnimation.LocalBees", Rate = CONFIG.BeeRate },
 	-- Tô màu chạy vòng quanh các tổ
 	{ Key = "Decor", Signal = "Heartbeat", Script = "HiveComboBorders", Func = "colorBorders", Rate = 0 },
@@ -1142,7 +1125,8 @@ local slowed = {} -- [luật] = các kết nối của game đang bị mình gi�
 
 local function applyRule(rule)
 	local held = slowed[rule]
-	if not (running and pick[rule.Key]) then
+	-- Nhóm đã xoá thì giữ cho nghỉ luôn, kể cả khi tắt nút hay tắt script
+	if not (gone[rule.Key] or running and pick[rule.Key]) then
 		if held then
 			slowed[rule] = nil
 			for _, h in ipairs(held) do pcall(function() h.Connection:Enable() end) end
@@ -1183,7 +1167,7 @@ local heldTracks = {} -- [động tác] = { Speed = tốc độ gốc, Animator 
 local function wantStill(animator)
 	local group = dancers[animator]
 	if group == nil or group == "Me" or group == "Keep" then return false end
-	if group == "Players" or group == "Bees" then return pick[group] end
+	if WIPE[group] then return gone[group] == true end
 	return pick.Main
 end
 local function holdTracks()
@@ -1212,6 +1196,11 @@ end
 ----------------------------------------------------------------------
 -- Làm theo trạng thái hiện tại của 1 nút
 local function apply(key)
+	if WIPE[key] then
+		-- Nút xoá chỉ có chiều xoá. Tắt nút thì chỉ ghi nhớ để lần sau vào game không xoá nữa
+		if gone[key] or not pick[key] then return end
+		gone[key] = true
+	end
 	if deep[key] then guard(TEXT[key], deep[key], pick[key]) end
 	for _, rule in ipairs(RULES) do
 		if rule.Key == key then guard(TEXT[key] .. " (chạy thưa)", applyRule, rule) end
@@ -1222,32 +1211,23 @@ end
 
 local refresh -- vẽ lại bảng, viết ở mục 11
 local function setItem(key, on)
-	if not running or measuring or pick[key] == nil or pick[key] == on then return end
+	if not running or pick[key] == nil or pick[key] == on then return end
+	local before = gone[key]
 	pick[key] = on
 	apply(key)
-	-- Nút đụng tới hàng nghìn khối trên map: tạm hiện hình thật, đổi xong thì màn hình phụ tự chép lại map từ đầu
-	if key == "Textures" or key == "Decor" or key == "Flowers" then pcall(dropScreen, 1) end
+	-- Vừa xoá hàng nghìn khối trên map: tạm hiện hình thật, xoá xong thì màn hình phụ tự chép lại map từ đầu
+	if gone[key] ~= before and (key == "Textures" or key == "Decor" or key == "Flowers") then pcall(dropScreen, 1) end
 	save()
 	refresh()
 end
 
--- Lâu lâu xem lại: game có tự bật lại hiệu ứng không, có hàm nặng nào mới chạy không
+-- Lâu lâu xem lại: khối vô hình có bị game cho hiện ra không, có hàm nặng nào mới chạy không
 task.spawn(function()
 	while running do
 		task.wait(CONFIG.CheckTime)
 		if not running then break end
-		for d, group in pairs(watched) do
-			if d.Enabled then pcall(judge, d, group ~= "Map" and group or nil) end
-		end
-		-- Mở rồi đóng chế độ ngắm tổ (Hive View) thì game cho mọi thứ hiện ra lại, nên phải ẩn lại
-		if pick.Bees then
-			for _, bee in ipairs(workspace.Bees:GetChildren()) do
-				if dimmed[bee] and bee.LocalTransparencyModifier ~= 1 then
-					for d in pairs(dimmed) do d.LocalTransparencyModifier = 1 end
-					break
-				end
-			end
-		end
+		-- Game hay tự bật lại hạt, đèn. Mở rồi đóng chế độ ngắm tổ (Hive View) thì mọi khối cũng hiện ra lại
+		for d in pairs(dimmed) do pcall(hide, d) end
 		for _, rule in ipairs(RULES) do pcall(applyRule, rule) end
 		pcall(holdTracks)
 		if pick.Main then pcall(screenEffects, true) end
@@ -1256,7 +1236,7 @@ task.spawn(function()
 end)
 
 ----------------------------------------------------------------------
--- 10. TÍNH VÀ ĐO XEM GIẢM ĐƯỢC BAO NHIÊU CPU
+-- 10. TÍNH XEM GIẢM ĐƯỢC BAO NHIÊU CPU
 ----------------------------------------------------------------------
 -- Đếm FPS thật trong mấy giây
 local function countFps(seconds)
@@ -1265,20 +1245,6 @@ local function countFps(seconds)
 	task.wait(seconds)
 	counter:Disconnect()
 	return count / (os.clock() - began)
-end
-
--- Số mili giây CPU phải làm cho 1 khung hình: vẽ hình + vật lý + các hàm chạy mỗi khung.
--- Không tính lúc ngồi chờ, nên khoá FPS mức nào thì đo cũng ra gần như nhau.
--- Lấy khung hình nằm giữa (trung vị) chứ không lấy trung bình, để vài khung bị khựng không làm lệch số
-local function frameCost(seconds)
-	local frames = {}
-	local counter = RunService.Heartbeat:Connect(function()
-		frames[#frames + 1] = StatsService.RenderCPUFrameTime * 1000 + StatsService.HeartbeatTimeMs + StatsService.PhysicsStepTimeMs
-	end)
-	task.wait(seconds)
-	counter:Disconnect()
-	table.sort(frames)
-	return frames[math.ceil(#frames / 2)] or 0
 end
 
 -- FPS lúc chưa bật gì hết, để biết khoá FPS bớt được bao nhiêu. Lần chạy đầu tiên tự đo rồi nhớ luôn
@@ -1294,7 +1260,7 @@ end
 local function totalCut(cap)
 	local work = 100 -- phần việc còn lại của mỗi khung hình, lúc chưa bật gì là 100
 	for _, item in ipairs(ITEMS) do
-		if pick[item.Key] then work = work - (cuts[item.Key] or 0) end
+		if pick[item.Key] or gone[item.Key] then work = work - (item.Cut or 0) end
 	end
 	work = math.max(work, 10) / 100
 	-- Chưa bật script thì game chạy được bấy nhiêu FPS, nhưng không hơn mức đang chọn trong cài đặt của Roblox
@@ -1302,83 +1268,6 @@ local function totalCut(cap)
 	-- Việc mỗi khung ít đi thì máy vẽ được nhiều khung hơn, nên không khoá FPS thì CPU vẫn cao như cũ
 	local now = math.min(cap or baseCap, baseCap > 0 and baseCap or math.huge, before / work)
 	return math.clamp(100 * (1 - now * work / before), 0, 99)
-end
-
--- Bật / tắt 1 nút trong lúc đo: không lưu xuống file, và đợi quét xong
-local SETTLE = { Main = 3.5, Particles = 3.5 } -- đèn tắt hết và hạt cũ tan hết mất chừng 3 giây, đo sớm hơn là sai
-local function setQuiet(key, on)
-	pick[key] = on
-	apply(key)
-	task.wait(SETTLE[key] or 0.3)
-	while running and scanning do task.wait(0.1) end
-	task.wait(0.2)
-end
-
--- Nút ĐO LẠI: tắt hết, rồi bật dần từng nút theo thứ tự, đo sau mỗi lần bật. Đi tới cuối thì tắt dần ngược lại để bù trừ
--- những lúc game tự nặng lên hay nhẹ đi. Bấm lần nữa thì dừng. Đo xong trả lại đúng lựa chọn của bạn
-local function measureAll()
-	if measuring then
-		measuring.Cancel = true
-		refresh()
-		return
-	end
-	local keep = table.clone(pick) -- lựa chọn thật của bạn, đo xong thì trả lại
-	local me = { Done = 0, Total = 1, Cancel = false, Keep = keep }
-	measuring = me
-	pcall(dropScreen) -- đo thì đo hình thật
-
-	-- Nút nào bật sẵn thì đo trước, nút tắt sẵn thì đo sau cùng (cho biết bật THÊM nó thì giảm thêm bao nhiêu)
-	local order = {}
-	for _, item in ipairs(ITEMS) do if item.On and not item.Foot then table.insert(order, item.Key) end end
-	for _, item in ipairs(ITEMS) do if not item.On and not item.Foot then table.insert(order, item.Key) end end
-	me.Total = (#order + 1) * 2 * CONFIG.MeasureLoop + 1
-
-	local cost = table.create(#order + 1, 0) -- cost[i + 1] = tổng số ms đo được lúc đã bật i nút đầu tiên
-	local function sample(i)
-		cost[i + 1] = cost[i + 1] + frameCost(1)
-		me.Done = me.Done + 1
-		refresh()
-	end
-	local function alive() return running and not me.Cancel end
-
-	guard("Đo CPU", function()
-		for _, key in ipairs(order) do pick[key] = false end
-		for _, key in ipairs(order) do apply(key) end
-		task.wait(3)
-		-- Mở khoá FPS một chút để biết máy vẽ được bao nhiêu khung lúc chưa bật gì
-		pick.Fps = false
-		applyFps()
-		task.wait(1.5)
-		local free = countFps(2)
-		pick.Fps = keep.Fps
-		applyFps()
-		task.wait(1)
-		me.Done = me.Done + 1
-
-		for _ = 1, CONFIG.MeasureLoop do
-			for i = 0, #order do
-				if not alive() then break end
-				if i > 0 then setQuiet(order[i], true) end
-				sample(i)
-			end
-			for i = #order, 0, -1 do
-				if not alive() then break end
-				sample(i)
-				if i > 0 then setQuiet(order[i], false) end
-			end
-		end
-		if not alive() then return end
-		for i, key in ipairs(order) do cuts[key] = math.max(0, 100 * (cost[i] - cost[i + 1]) / math.max(cost[1], 0.001)) end
-		measured = true
-		rememberFps(free)
-	end)
-
-	if not running then return end
-	measuring = nil
-	for key, on in pairs(keep) do pick[key] = on end
-	for _, item in ipairs(ITEMS) do apply(item.Key) end
-	save()
-	refresh()
 end
 
 ----------------------------------------------------------------------
@@ -1401,7 +1290,7 @@ local TOP   = 32                      -- danh sách nút cách mép trên bao nh
 -- Các dòng chỉnh FPS, từ trên xuống: { tên số trong bảng fps, chữ ghi trên bảng }
 local LINES = { { "Play", "Hình: đang chơi" }, { "Back", "Hình: cửa sổ khác" }, { "Real", "FPS thật: game + hình" } }
 if isMobile then table.remove(LINES, 2) end -- điện thoại không có chuyện qua cửa sổ khác
-local FOOT  = ROW + #LINES * 28 + 92  -- chiều cao phần nằm dưới danh sách nút
+local FOOT  = ROW + #LINES * 28 + 66  -- chiều cao phần nằm dưới danh sách nút
 
 -- Tạo nhanh 1 vật thể giao diện, radius là độ bo góc
 local function make(class, parent, props, radius)
@@ -1455,7 +1344,7 @@ local title = make("TextLabel", frame, {
 	Text = "   BSS CHỐNG LAG", TextColor3 = COLOR.Text, Font = Enum.Font.GothamBold, TextSize = 14,
 	TextXAlignment = Enum.TextXAlignment.Left,
 }, 8)
-local closeButton = button(title, WIDTH - 28, 3, 24, 20, COLOR.Close, "X", 12) -- tắt hẳn, trả mọi thứ về như cũ
+local closeButton = button(title, WIDTH - 28, 3, 24, 20, COLOR.Close, "X", 12) -- tắt script (đồ đã xoá thì vào lại game mới có)
 
 -- 1 dòng có ô tick: ô vuông, chữ, chú thích bên phải. Bấm chỗ nào trên dòng cũng được
 local rows = {} -- [Key] = các phần của dòng đó
@@ -1486,7 +1375,7 @@ local list = make("ScrollingFrame", frame, {
 	Position = UDim2.fromOffset(0, TOP), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
 	ScrollingDirection = Enum.ScrollingDirection.Y,
 })
--- Phần dưới bảng: khoá FPS, tổng CPU giảm được, trạng thái, nút đo lại
+-- Phần dưới bảng: khoá FPS, tổng CPU giảm được, trạng thái
 local foot = make("Frame", frame, { Size = UDim2.fromOffset(WIDTH, FOOT), BackgroundTransparency = 1 })
 local listHeight = 0
 for _, item in ipairs(ITEMS) do
@@ -1531,11 +1420,11 @@ local under = ROW + #LINES * 28 + 8 -- phần chữ bắt đầu dưới các d�
 local totalLabel = text(foot, 10, under, WIDTH - 20, 18, 13, COLOR.Good, "", true)
 local statusLabel = text(foot, 10, under + 19, WIDTH - 20, 28, 11, COLOR.Dim, "")
 statusLabel.TextWrapped = true
-local measureButton = button(foot, 10, under + 51, WIDTH - 20, 24, COLOR.Off, "", 11, function() task.spawn(measureAll) end)
 
 -- Chú thích giảm bao nhiêu CPU của 1 nút. Dưới 2% thì nhỏ hơn cả sai số lúc đo nên không ghi số cụ thể
 local function cutText(item)
-	local cut = cuts[item.Key]
+	if gone[item.Key] and not pick[item.Key] then return "vào lại game mới hiện" end
+	local cut = item.Cut or 0
 	-- Khoá FPS: so lúc khoá ở mức FPS thật đang chọn với lúc không khoá
 	if item.Foot then cut = 100 - 100 * (100 - totalCut(fps.Real)) / (100 - totalCut(nil)) end
 	if cut < 2 then return item.Rare and "tuỳ lúc" or "dưới 2% CPU" end
@@ -1547,9 +1436,9 @@ end
 local seen = { At = os.clock(), Pictures = 0, Frames = 0, PictureRate = 0, FrameRate = 0 }
 local function countRates()
 	local now = os.clock()
-	local gone = now - seen.At
-	if gone < 0.9 then return end
-	seen.PictureRate, seen.FrameRate = (pictureCount - seen.Pictures) / gone, (frameCount - seen.Frames) / gone
+	local passed = now - seen.At
+	if passed < 0.9 then return end
+	seen.PictureRate, seen.FrameRate = (pictureCount - seen.Pictures) / passed, (frameCount - seen.Frames) / passed
 	seen.At, seen.Pictures, seen.Frames = now, pictureCount, frameCount
 end
 
@@ -1564,8 +1453,8 @@ local function refreshStatus()
 	if #broken > 0 then
 		statusLabel.Text = "Không áp dụng được: " .. table.concat(broken, ", ")
 	else
-		-- Dòng dưới: FPS thật quá thấp thì báo nhân vật đi chậm lại, không thì nói số % lấy từ đâu
-		local note = measured and "Số % đo trên máy này" or "Số % đo sẵn trên 1 máy tính, máy bạn có thể khác"
+		-- Dòng dưới: FPS thật quá thấp thì báo nhân vật đi chậm lại, không thì nhắc là đồ xoá không tự hiện lại
+		local note = "Đồ đã xoá thì thoát game vào lại mới có"
 		local enough = canCatchUp and 10 or 15 -- từ mức này trở lên thì nhân vật đi đủ tốc độ
 		if pick.Fps and fps.Real < enough then
 			note = string.format("FPS thật %d: nhân vật đi chậm, còn ~%d%% tốc độ", fps.Real, math.floor(100 * fps.Real / enough + 0.5))
@@ -1573,11 +1462,8 @@ local function refreshStatus()
 		countRates()
 		-- Không dùng màn hình phụ thì khung hình nào cũng được vẽ ra, nên số hình bằng đúng FPS thật
 		local pictures = noRender and 0 or screenOn and seen.PictureRate or seen.FrameRate
-		statusLabel.Text = string.format("Hình: %.0f   FPS thật: %.0f   Đang ẩn: %d món\n%s", pictures, seen.FrameRate, dimCount, note)
+		statusLabel.Text = string.format("Hình: %.0f   FPS thật: %.0f   Đã xoá: %d món\n%s", pictures, seen.FrameRate, wipeCount, note)
 	end
-	measureButton.Text = not measuring and "ĐO LẠI TRÊN MÁY NÀY (KHOẢNG 2 PHÚT)" or measuring.Cancel and "ĐANG DỪNG..."
-		or string.format("ĐANG ĐO %d%%... (BẤM ĐỂ DỪNG)", math.floor(100 * measuring.Done / measuring.Total))
-	measureButton.BackgroundColor3 = measuring and COLOR.On or COLOR.Off
 end
 
 function refresh()
@@ -1670,23 +1556,20 @@ draggable(toggleButton, toggleButton, "ButtonX", "ButtonY", function() panel.Hid
 track(gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() refresh() end)) -- cửa sổ game đổi cỡ thì chỉnh lại bảng
 
 ----------------------------------------------------------------------
--- 12. TẮT HẲN: trả mọi thứ về như cũ
+-- 12. TẮT SCRIPT
 ----------------------------------------------------------------------
+-- Trả lại những gì trả được: FPS, đồ hoạ, hình 3D, giao diện game, bảng chữ xa. Đồ đã xoá thì vào lại game mới có, nên các hàm chuyên
+-- vẽ chúng cũng để nghỉ luôn
 local function Stop()
 	if not running then return end
 	running = false
 	for key in pairs(pick) do pick[key] = false end -- từ đây không gọi save() nữa nên lựa chọn đã lưu vẫn còn
 	for _, connection in ipairs(conns) do connection:Disconnect() end
 	table.clear(queue)
-	-- Trả lại các hàm của game trước, rồi tới từng món đồ
-	for _, fn in pairs(deep) do pcall(fn, false) end
+	for key, fn in pairs(deep) do if not WIPE[key] then pcall(fn, false) end end
 	for _, rule in ipairs(RULES) do pcall(applyRule, rule) end
 	pcall(holdTracks)
-	for _, list_ in ipairs({ dimmed, stopped, frozen, plain, near, nameless }) do
-		local all = {}
-		for d in pairs(list_) do all[#all + 1] = d end
-		for _, d in ipairs(all) do pcall(forget, d) end
-	end
+	for d in pairs(table.clone(near)) do pcall(setNear, d, nil) end
 	gui:Destroy()
 	getgenv().BSSChongLag = nil
 end
@@ -1697,16 +1580,8 @@ track(closeButton.Activated:Connect(Stop))
 ----------------------------------------------------------------------
 -- Gọi từ script khác: BSSChongLag.Stop() để tắt, BSSChongLag.Set("Bees", true) để bật / tắt 1 nút (tên Key ở mục 1),
 -- BSSChongLag.SetFps("Play", 60) hoặc ("Back", 20) để đổi số hình hiện trên màn hình (đang chơi, cửa sổ khác),
--- BSSChongLag.SetFps("Real", 60) để đổi FPS thật của cả game lẫn hình, BSSChongLag.Measure() để đo lại CPU
-getgenv().BSSChongLag = {
-	Stop = Stop,
-	Set = setItem,
-	SetFps = setFps,
-	Measure = measureAll,
-	Items = pick,
-	Cuts = cuts,
-	Problems = problems,
-}
+-- BSSChongLag.SetFps("Real", 60) để đổi FPS thật của cả game lẫn hình
+getgenv().BSSChongLag = { Stop = Stop, Set = setItem, SetFps = setFps, Items = pick, Wiped = gone, Problems = problems }
 refresh()
 
 -- Lần chạy đầu tiên: xem máy vẽ được bao nhiêu FPS lúc chưa bật gì
@@ -1716,16 +1591,13 @@ if not beforeFps then
 	rememberFps(countFps(1.5))
 end
 
+scanning = true -- khoan quét vội: bật hết các nút đã rồi quét 1 lượt cho nhanh
 for _, item in ipairs(ITEMS) do
-	if running and pick[item.Key] then
-		if deep[item.Key] then guard(item.Text, deep[item.Key], true) end
-		for _, rule in ipairs(RULES) do
-			if rule.Key == item.Key then guard(item.Text .. " (chạy thưa)", applyRule, rule) end
-		end
-	end
+	if running and pick[item.Key] then apply(item.Key) end
 end
+scanning = false
 rescan({ "All" })
-screenWait = 0 -- từ đây, ẩn đồ xong là màn hình phụ được chép map
+screenWait = 0 -- từ đây, xoá đồ xong là màn hình phụ được chép map
 refresh()
 
 -- Mỗi giây xem lại 1 lần
