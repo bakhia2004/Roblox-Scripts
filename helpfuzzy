@@ -1,0 +1,3295 @@
+--[[
+	BSS FUZZY SUPPORT BOT
+	Đưa Fuzzy Bee tới cánh đồng (Field) mà người chơi khác đang farm để nâng hoa lên cấp 4 - 5:
+	- Xem % hoa cấp 4-5 ở chỗ từng người, chỗ nào thấp nhất thì tới trước (có tính đường xa và ai chờ lâu).
+	  Field chỉ có hoa cấp 1 - 2 (FirstFields) thì được ưu tiên hơn.
+	- Tới nơi thì đặt 1 vòi nước rồi lụm token: Token Link và Haste trước, sau đó tới token của Fuzzy Bee
+	  và token giúp được cả người khác.
+	- Đủ % trên thanh kéo thì qua chỗ kế tiếp.
+	- Gần thì đi bộ, xa thì Red Cannon + dù, đang ở trên cao thì nhảy dù xuống. Không Tween, không teleport.
+	  Bờ tường cao 16 studs thì lấy đà nhảy thẳng lên cho gần (Sunflower lên Rose, Mushroom lên Spider...), khỏi vòng qua dốc.
+	- Có Vicious Bee thì đi săn trước, đầy balo thì về tổ đổi mật (bật / tắt được trên bảng).
+	- FIX LAG (bật / tắt được trên bảng): ẩn bớt hình cho nhẹ máy, tính đường rải ra nhiều khung hình cho khỏi khựng.
+	  Bấm mũi tên kế bên nút để mở bảng ANTI LAG, muốn ẩn thứ gì thì tick thứ đó.
+
+	Số liệu đọc trực tiếp từ client Bee Swarm Simulator
+	PlaceId 1537690962, PlaceVersion 2006, ngày 2026-12-31.
+	Tắt hẳn bot: getgenv().FuzzySupportBot.Stop()
+]]
+
+----------------------------------------------------------------------
+-- 1. CẤU HÌNH (sửa số ở đây)
+----------------------------------------------------------------------
+local CONFIG = {
+	MaxPlayers     = 5,     -- hỗ trợ tối đa bao nhiêu người chơi
+	TargetPercent  = 40,    -- đạt bao nhiêu % hoa cấp 4 + 5 thì chuyển người (mặc định, chỉnh bằng thanh kéo trên bảng)
+	PercentMin     = 5,     -- thanh kéo: thấp nhất
+	PercentMax     = 100,   -- thanh kéo: cao nhất
+	ScaleMin       = 0.6,   -- kéo góc bảng: nhỏ nhất (0.6 = 60%)
+	ScaleMax       = 2,     -- kéo góc bảng: to nhất (2 = 200%)
+	MinStay        = 10,    -- ở lại mỗi người ít nhất bao nhiêu giây (tránh chạy qua chạy lại liên tục)
+	MaxStay        = 90,    -- ở lâu cỡ này mà hoa chưa đủ % thì vẫn qua giúp người khác đang chờ (0 = ở tới khi đủ %)
+	LowPercent     = 25,    -- hoa cấp 4-5 dưới mức này là thấp quá, bảng tô chữ đỏ cho dễ thấy
+
+	-- Field được buff TRƯỚC: hoa gốc ở đây chỉ có cấp 1 - 2 nên farm rất lâu (muốn thêm Field nào thì thêm 1 dòng giống vậy)
+	FirstFields    = {
+		["Dandelion Field"]   = true,
+		["Sunflower Field"]   = true,
+		["Mushroom Field"]    = true,
+		["Clover Field"]      = true,
+		["Blue Flower Field"] = true,
+	},
+	FirstBonus     = 60,    -- ưu tiên mạnh cỡ nào: như thể hoa ở đó ít hơn 60%. Người chờ quá lâu ở chỗ khác vẫn được tới lượt
+	FirstStay      = 40,    -- Field ưu tiên đang thấp quá (dưới LowPercent) thì chỗ thường chỉ buff bấy nhiêu giây rồi qua đó liền
+
+	FarmWindow     = 12,    -- quá số giây này mà Pollen không tăng = đã ngừng farm
+	-- Field không bao giờ hỗ trợ (muốn bỏ Field nào thì thêm 1 dòng giống vậy)
+	SkipFields     = {
+		["Stump Field"]   = true,
+		["Coconut Field"] = true,
+	},
+	-- Field nghỉ hỗ trợ trong bao nhiêu phút đầu của MỖI GIỜ (giờ thực), ví dụ 15 = từ 3h00 tới hết 3h14
+	SkipMinutes    = {
+		["Mountain Top Field"] = 15,
+	},
+
+	MinFarmTime    = 10,    -- phải farm liên tục trong 1 Field từ bao nhiêu giây trở lên mới sang hỗ trợ
+	FarmGains      = 3,     -- Pollen phải tăng ít nhất mấy lần trong cùng Field mới tính là đang farm
+	SampleTime     = 0.5,   -- bao nhiêu giây đọc Pollen của mọi người 1 lần
+
+	-- Tốc độ đi bộ (lấy từ script SpeedWalk). Không bao giờ chậm hơn tốc độ gốc của game
+	OutSpeed       = 90,    -- đi giữa các Field
+	FieldSpeed     = 50,    -- trong Field
+	CrabSpeed      = 70,    -- trong Coconut Field lúc có Coconut Crab
+	SlowCap        = 50,    -- sát token thì về tốc độ gốc của game, nhưng tối đa mức này
+	CrabSlowCap    = 55,    -- như trên, lúc có Coconut Crab
+	HasteStacks    = 5,     -- Haste từ mức này trở lên trong Field: để nguyên tốc độ của game
+	BrakeLook      = 0.4,   -- nhìn trước bao nhiêu giây đường đi để phanh
+	BrakeLane      = 2.5,   -- token lệch khỏi đường đi tối đa bao nhiêu studs thì vẫn phanh
+	BrakeHold      = 2,     -- còn cách token bao nhiêu studs thì chậm hẳn
+
+	UseCannon      = true,  -- đường xa thì dùng Red Cannon + dù lượn, gần thì đi bộ (false = luôn đi bộ)
+	CannonFar      = 450,   -- đường đi bộ dài từ mức này (studs) trở lên mới tính là xa
+	CannonSlack    = 2,     -- xa rồi thì Red Cannon được phép chậm hơn đi bộ tối đa bao nhiêu giây
+	LeapSpeed      = 65,    -- Tốc độ lấy đà để nhảy qua khe rộng (lối lên Pepper Patch) và nhảy lên bờ tường, đã thử 50-70 đều qua
+	NoPathTime     = 60,    -- Field không có đường tới thì bỏ qua bao nhiêu giây
+	StuckTime      = 15,    -- có đường nhưng bị vướng thì bỏ qua bao nhiêu giây rồi thử lại
+
+	SprinklerTries = 3,     -- đặt vòi hụt thì thử lại tối đa mấy lần
+	SprinklerRetry = 20,    -- vẫn hụt thì bao nhiêu giây sau mới thử tiếp
+
+	CellSize       = 16,    -- chia Field thành ô vuông cỡ này để chọn chỗ đứng
+	SpotTime       = 4,     -- không có token thì đứng mỗi chỗ bao nhiêu giây rồi chọn chỗ mới
+	ScanTime       = 0.5,   -- bao nhiêu giây đếm lại hoa trong Field 1 lần
+	SwingTool      = true,  -- có vung dụng cụ trong Field không
+	-- Đầy balo thì về tổ đổi phấn thành mật (đo thật: balo đầy là ong ngừng làm việc, không ra token, hoa không lên cấp nữa)
+	BagFull        = 100,   -- balo đầy từ bao nhiêu % thì về đổi
+	BagNearFull    = 85,    -- lúc chưa ai cần giúp hoặc sắp qua chỗ mới thì từ mức này là về đổi luôn, khỏi phải bỏ dở chỗ mới
+	BagRest        = 5,     -- balo hết phấn thì đứng thêm bấy nhiêu giây cho ong đổi nốt phần đang mang
+	BagLimit       = 240,   -- đổi lâu quá bấy nhiêu giây mà chưa hết thì thôi, đi hỗ trợ tiếp
+	-- Săn Vicious Bee
+	ViciousRange   = 22,    -- đứng cách nó tối đa bao nhiêu studs để ong mình đánh
+	ViciousGiveUp  = 60,    -- máu nó không giảm suốt bao nhiêu giây thì bỏ
+	ViciousDeaths  = 3,     -- bị hạ bao nhiêu lần thì bỏ con đó
+	LootTime       = 8,     -- hạ xong mà có Stinger rơi ra thì lụm tối đa bao nhiêu giây
+
+	AutoClaimHive  = true,  -- tự nhận hive trống (chưa có hive thì ong không bay ra)
+
+	-- FIX LAG: mỗi khung hình chỉ tính đường tối đa bấy nhiêu mili giây rồi nhường cho game vẽ.
+	-- Nhỏ hơn thì hình mượt hơn nhưng nhân vật đứng chờ lâu hơn một chút trước khi đi
+	PathBudget     = 8,
+}
+
+-- Texture của hoa theo cấp.
+-- Cấp 1 - 3: thống kê 13685 hoa trong workspace.Flowers.
+-- Cấp 4 (Large) và cấp 5 (Star, có ngôi sao vàng): chỉ có khi được thụ phấn, đo lúc Fuzzy Bee làm việc.
+-- Texture nào KHÔNG có trong bảng này được tính là hoa cấp 4 trở lên.
+local BASE_LEVEL = {
+	["4845898642"] = 1, ["4845899125"] = 2, ["4845899467"] = 3, -- xanh
+	["4845903216"] = 1, ["4845903593"] = 2, ["4845904033"] = 3, -- đỏ
+	["4845910633"] = 1, ["4845911261"] = 2, ["4845911635"] = 3, -- trắng
+	["4845899859"] = 4, ["4845900345"] = 5,                     -- xanh cấp cao
+	["4845904533"] = 4, ["4845904980"] = 5,                     -- đỏ cấp cao
+	["4845912024"] = 4, ["4845912338"] = 5,                     -- trắng cấp cao
+}
+local HIGH_LEVEL = 4 -- mức bắt đầu được tính là "hoa cấp cao"
+
+-- File lưu lựa chọn trên bảng (bật/tắt bot, săn Vicious, đổi mật, fix lag, các ô anti lag, ẩn/hiện bảng, cỡ bảng, mức % hoa, người nào bị tắt)
+local SAVE_FOLDER = "BSS_FuzzySupport"
+local SAVE_FILE   = SAVE_FOLDER .. "/config.json"
+-- Thời gian đi thật giữa các cánh đồng, xoá đi cũng không sao, bot sẽ tự đo lại
+local TRAVEL_FILE = SAVE_FOLDER .. "/travel.json"
+
+-- Token được nhặt TRƯỚC mọi token khác. Số càng lớn càng được chạy tới trước, dù nằm xa hơn
+local FIRST_TOKENS = {
+	["Token Link"] = 300, -- Rage Bee: chạm 1 cái là hút hết token kỹ năng khác đang nằm trong Field (đo thật: 2 tới 11 token mỗi lần)
+	["Haste"]      = 120, -- Hasty Bee: mỗi cái +10% tốc độ, cộng dồn tối đa 10 tầng, 20 giây không nhặt thêm là mất hết
+}
+-- Token kỹ năng của Fuzzy Bee cần lụm. Bot lụm cái gần nhất trước, con số là số studs được cộng ưu tiên
+-- (ví dụ Pollen Haze ở xa hơn 40 studs vẫn được chọn trước Buzz Bomb+)
+local FUZZY_TOKENS = {
+	["Pollen Haze"] = 40,
+	["Fuzz Bombs"]  = 12,
+	["Buzz Bomb+"]  = 0,
+}
+-- Buzz Bomb+ chỉ làm hoa lên cấp khi có Haze, mà trong Haze thì bom tự nổ, nên chỉ lụm cái nằm gần trong tầm này
+local BUZZ_RANGE = 20
+-- Kỹ năng của các ong khác trong tổ mà cả người khác cũng được lợi (đọc từ mô tả trong dữ liệu game), số là độ ưu tiên
+local SUPPORT_TOKENS = {
+	["Surprise Party"] = 90, -- Buoyant Bee: tặng bóng vàng cho mọi người
+	["Festive Gift"]   = 90, -- Festive Bee: rải quà cho cả server
+	["Rain Call"]      = 60, -- Windy Bee: gọi mây qua 1 Field khác, mây làm hoa mọc và cho người đứng gần +25% Pollen
+	["Tornado"]        = 20, -- Windy Bee: lốc xoáy tự lụm token và chạm bom Fuzz giùm mình
+	["Summon Frog"]    = 5,  -- Tadpole Bee: ếch dùng lưỡi lụm token giùm mình
+}
+
+-- Các ô tick trong bảng ANTI LAG, xếp đúng thứ tự hiện trên bảng.
+-- Key = tên dùng trong code (đừng đổi), Text = chữ hiện trên bảng, On = lúc mới dùng lần đầu có tick sẵn không
+local LAG_ITEMS = {
+	{ Key = "Tokens",    Text = "Ẩn token",            On = false }, -- bot vẫn thấy và vẫn lụm bình thường
+	{ Key = "Particles", Text = "Ẩn hạt và hiệu ứng",  On = true },  -- hạt, tia, vệt, sóng, nổ, bong bóng nước, tuyết rơi, gummy goo
+	{ Key = "Targets",   Text = "Ẩn mục tiêu Precise", On = true },  -- vòng ngắm của Precise Bee
+	{ Key = "Duped",     Text = "Ẩn token nhân đôi",   On = true },  -- token nhân bản của Digital Bee
+	{ Key = "Marks",     Text = "Ẩn biển Mark",        On = true },  -- biển và vòng tròn Pollen Mark, Honey Mark...
+	{ Key = "Bees",      Text = "Ẩn ong và ếch",       On = true },
+	{ Key = "Flowers",   Text = "Ẩn hoa",              On = true },  -- bot vẫn đếm được hoa cấp mấy
+	{ Key = "Balloons",  Text = "Ẩn bóng bay",         On = true },
+	{ Key = "Textures",  Text = "Ẩn hoạ tiết bề mặt",  On = true },  -- cỏ, cát, gỗ, đá... thành màu trơn, bỏ hình dán
+	{ Key = "Decor",     Text = "Ẩn đồ trang trí",     On = true },  -- vẫn cản đường như cũ nên bot đi không bị sai
+	{ Key = "NoRender",  Text = "Tắt hình 3D",         On = false }, -- màn hình trống trơn, nhẹ nhất, hợp lúc treo máy
+	{ Key = "Players",   Text = "Ẩn người chơi khác",  On = true },
+	{ Key = "GameUI",    Text = "Ẩn giao diện game",   On = false }, -- ẩn balo, buff, menu của game
+}
+
+----------------------------------------------------------------------
+-- 2. LOGIC THUẦN (không đụng tới game, kiểm tra được ở ngoài)
+----------------------------------------------------------------------
+--#LOGIC_BEGIN
+local Logic = {}
+
+-- Đổi link texture thành cấp hoa. nil = chưa đọc được texture
+function Logic.levelOf(texture, baseLevel, highLevel)
+	local id = type(texture) == "string" and texture:match("%d+")
+	if not id then return nil end
+	return baseLevel[id] or highLevel
+end
+
+-- Tỷ lệ hoa cấp cao trong danh sách cấp hoa. nil = không có hoa nào để tính
+function Logic.coverage(levels, highLevel)
+	local total, high = 0, 0
+	for _, lv in ipairs(levels) do
+		total = total + 1
+		if lv >= highLevel then high = high + 1 end
+	end
+	if total == 0 then return nil end
+	return high / total, high, total
+end
+
+-- Tóm tắt hoa của 1 Field. counts = { [cấp] = số hoa }.
+-- Trả về chữ ghi lên bảng (tổng % hoa cấp 4-5, rồi từng cấp 3, 4, 5, cấp nào 0% thì không ghi) và % hoa cấp 4-5.
+-- % là nil nếu chưa đọc được hoa
+function Logic.flowerSummary(counts)
+	local total, high, shown = 0, 0, {}
+	for level = 1, 5 do total = total + (counts[level] or 0) end
+	if total == 0 then return "", nil end
+	for level = 3, 5 do
+		local percent = math.floor(100 * (counts[level] or 0) / total + 0.5)
+		if level >= 4 then high = high + percent end
+		if percent > 0 then table.insert(shown, "H" .. level .. " " .. percent .. "%") end
+	end
+	local text = "Hoa 4-5: " .. high .. "%"
+	if #shown > 0 then text = text .. "  (" .. table.concat(shown, "  ") .. ")" end
+	return text, 100 * ((counts[4] or 0) + (counts[5] or 0)) / total
+end
+
+-- Tạo hồ sơ theo dõi cho 1 người chơi
+function Logic.newRecord()
+	return {
+		pollen = nil,                              -- Pollen lần đọc trước
+		farmField = nil, farmSince = nil, lastGain = nil, -- đang farm Field nào, từ lúc nào, lần cuối Pollen tăng
+		newField = nil, newSince = nil, newGains = 0, newGainAt = nil, -- Field mới đang chờ xác nhận
+	}
+end
+
+-- Cập nhật hồ sơ: chỉ tính farm khi Pollen TĂNG trong lúc đang đứng trong Field
+function Logic.updateRecord(rec, pollen, field, now, gainsNeeded, window)
+	local old = rec.pollen
+	rec.pollen = pollen
+	if old == nil or not field or pollen <= old then return end
+
+	-- Vẫn farm ở Field cũ
+	if field == rec.farmField and rec.lastGain and now - rec.lastGain <= window then
+		rec.lastGain = now
+		rec.newField, rec.newGains = nil, 0
+		return
+	end
+
+	-- Field mới: phải tăng Pollen đủ số lần mới công nhận (đi ngang qua thì không tính)
+	if rec.newField ~= field or (rec.newGainAt and now - rec.newGainAt > window) then
+		rec.newField, rec.newGains, rec.newSince = field, 0, now
+	end
+	rec.newGains = rec.newGains + 1
+	rec.newGainAt = now
+	if rec.newGains >= gainsNeeded then
+		rec.farmField, rec.farmSince, rec.lastGain = field, rec.newSince, now
+		rec.newField, rec.newGains = nil, 0
+	end
+end
+
+-- Người này còn đang farm không
+function Logic.isFarming(rec, now, window)
+	return rec ~= nil and rec.farmField ~= nil and rec.lastGain ~= nil and now - rec.lastGain <= window
+end
+
+-- Đã farm liên tục trong Field hiện tại được bao nhiêu giây (tính tới lần cuối Pollen tăng)
+function Logic.farmTime(rec)
+	if not rec or not rec.farmSince or not rec.lastGain then return 0 end
+	return rec.lastGain - rec.farmSince
+end
+
+-- Chọn chỗ đứng né đòn trong Field (toạ độ tính theo tâm Field).
+-- hazards = { {x=, z=, r=}, ... } là các vòng nguy hiểm. (goalX, goalZ) là con quái, cần đứng cách nó không quá keep.
+-- Trả về x, z và độ nguy hiểm ở đó (0 = an toàn)
+function Logic.safeSpot(x, z, hazards, halfX, halfZ, circle, goalX, goalZ, keep)
+	local function danger(px, pz)
+		local worst = 0
+		for _, h in ipairs(hazards) do
+			local depth = h.r - math.sqrt((px - h.x) ^ 2 + (pz - h.z) ^ 2)
+			if depth > worst then worst = depth end
+		end
+		return worst
+	end
+	local function toGoal(px, pz) return math.sqrt((px - goalX) ^ 2 + (pz - goalZ) ^ 2) end
+	local here = danger(x, z)
+	if here == 0 and toGoal(x, z) <= keep then return x, z, 0 end -- đang an toàn và đủ gần: đứng yên
+	local bestX, bestZ, bestScore, bestDanger = x, z, here * 20 + math.max(0, toGoal(x, z) - keep) * 0.7, here
+	for _, ring in ipairs({ 4, 8, 12, 16, 22, 30 }) do
+		for k = 0, 15 do
+			local a = k * math.pi / 8
+			local px, pz = x + math.cos(a) * ring, z + math.sin(a) * ring
+			local inside = math.abs(px) <= halfX and math.abs(pz) <= halfZ
+			if circle then inside = px * px + pz * pz <= math.min(halfX, halfZ) ^ 2 end
+			if inside then
+				local there = danger(px, pz)
+				-- Đường đi tới đó cũng không được băng qua chỗ nguy hiểm hơn chỗ đang đứng
+				local cross = math.max(danger((x + px) / 2, (z + pz) / 2), danger((x * 3 + px) / 4, (z * 3 + pz) / 4))
+				local score = ring * 0.5 + there * 20 + math.max(0, cross - here) * 6 + math.max(0, toGoal(px, pz) - keep) * 0.7
+				if score < bestScore then bestX, bestZ, bestScore, bestDanger = px, pz, score, there end
+			end
+		end
+	end
+	return bestX, bestZ, bestDanger
+end
+
+-- CHỌN CÁNH ĐỒNG ĐI BUFF theo hoa cấp 4-5. list = { { Name, High, Cost, Wait, Count } }:
+-- High = % hoa cấp 4-5 đang có, Cost = số giây tới khi ong bay tới nơi, Wait = số giây người ở đó chưa được giúp, Count = số người,
+-- Bonus = điểm cộng của Field ưu tiên (0 = Field thường).
+-- Điểm càng THẤP càng được đi trước: hoa ít thì trước, gần thì trước, chờ lâu thì trước (10 giây chờ = 1 điểm, để không ai bị bỏ quên)
+function Logic.stopScore(e)
+	return (e.High or 0) + e.Cost - e.Wait / 10 - (e.Bonus or 0)
+end
+
+-- Chỗ nên tới nhất trong những chỗ có hoa cấp 4-5 dưới limit %, trừ chỗ tên except. nil = không có chỗ nào
+function Logic.nextStop(list, limit, except)
+	local pick, pickScore
+	for i, e in ipairs(list) do
+		if e.Name ~= except and (e.High or 0) < limit then
+			local score = Logic.stopScore(e)
+			-- Bằng điểm thì chỗ đông người hơn được đi trước
+			if not pick or score < pickScore - 0.01 or (score <= pickScore + 0.01 and e.Count > list[pick].Count) then
+				pick, pickScore = i, score
+			end
+		end
+	end
+	return pick
+end
+
+-- Đang buff ở hereName được stay giây: tới lúc qua chỗ khác chưa. Trả về vị trí chỗ nên tới trong list, nil = ở lại.
+-- rule = { Target = % trên thanh kéo, MinStay, MaxStay, Low, FirstStay } (xem phần CẤU HÌNH).
+-- Không bỏ dở giữa chừng: mỗi lần đổi chỗ phải chờ ong bay theo 15 - 30 giây, đi sớm quá thì hoa của mọi người đều thấp đi
+function Logic.shouldMove(list, hereName, stay, rule)
+	if stay < rule.MinStay then return nil end
+	local here, urgent = nil, false -- urgent = có Field ưu tiên đang thấp quá
+	for _, e in ipairs(list) do
+		if e.Name == hereName then
+			here = e
+		elseif (e.Bonus or 0) > 0 and (e.High or 0) < rule.Low then
+			urgent = true
+		end
+	end
+	if not here then return nil end
+	-- Đang ở Field thường mà Field ưu tiên cần gấp thì ở ngắn lại (vẫn đủ để ong bay tới và buff được một ít)
+	local limit = rule.MaxStay > 0 and rule.MaxStay or math.huge
+	if urgent and (here.Bonus or 0) == 0 then limit = math.min(limit, rule.FirstStay) end
+	-- Chỗ này đủ % rồi, hoặc ở lâu quá rồi: qua chỗ đang cần nhất
+	if (here.High or 0) < rule.Target and stay < limit then return nil end
+	return Logic.nextStop(list, rule.Target, hereName)
+end
+
+-- 2 bậc liền nhau không có chỗ đặt chân thì tính là 1 cú nhảy. climbed = đã leo liền bao nhiêu studs, rise = bậc này cao bao nhiêu.
+-- Trả về số studs đã leo liền (mới), nil = cao quá sức nhảy
+function Logic.climb(climbed, rise, step, jumpMax)
+	if rise <= step then return 0 end
+	local total = climbed + rise
+	return total <= jumpMax and total or nil
+end
+
+-- Nhảy lên bờ tường cao: lúc nào thì bấm nhảy. gap = còn cách tường bao nhiêu studs, speed = đang lao vào tường nhanh cỡ nào,
+-- rise = tường cao bao nhiêu, height = nhảy cao được bao nhiêu, gravity = trọng lực.
+-- "go" = nhảy ngay thì lúc tới tường vừa đúng đỉnh cú nhảy, "wait" = chạy thêm chút nữa,
+-- "late" = sát quá rồi, nhảy có đà sẽ đập vào tường mà rớt, nên áp vào tường rồi nhảy tại chỗ
+function Logic.leapNow(gap, speed, rise, height, gravity)
+	local apex = math.sqrt(2 * height / gravity) -- nhảy xong bao lâu thì lên tới đỉnh
+	-- Quanh đỉnh bao lâu thì người còn cao hơn bờ tường (đáy thân người cách bàn chân 2 studs nên được lợi thêm 2)
+	local spare = math.sqrt(2 * math.max(0, height - rise + 2) / gravity)
+	local t = gap / math.max(speed, 0.1)
+	if t > apex + 0.03 then return "wait" end
+	return t >= apex - spare + 0.05 and "go" or "late"
+end
+
+-- Có nên dùng Red Cannon không. walkLength = độ dài đường đi bộ (nil = không đi bộ tới được), thời gian tính bằng giây
+function Logic.useCannon(walkLength, walkTime, cannonTime, far, slack)
+	if not walkLength then return true end
+	return walkLength >= far and cannonTime <= walkTime + slack
+end
+
+-- Lúc này có bỏ qua Field này không. minute = phút hiện tại của giờ thực (0 - 59)
+function Logic.skipField(name, minute, skipFields, skipMinutes)
+	if skipFields[name] then return true end
+	local rest = skipMinutes[name]
+	return rest ~= nil and minute < rest
+end
+
+-- Chọn ô đứng tốt nhất: ô còn nhiều hoa chưa đạt cấp cao, hoa cấp 3 được ưu tiên hơn cấp 2 và 1
+-- flowers = { {x=, z=, level=}, ... }, trả về toạ độ x, z của giữa cụm hoa
+function Logic.bestSpot(flowers, fromX, fromZ, cellSize, highLevel)
+	local cells = {}
+	for _, f in ipairs(flowers) do
+		if f.level < highLevel then
+			local key = math.floor(f.x / cellSize) .. ":" .. math.floor(f.z / cellSize)
+			local c = cells[key]
+			if not c then
+				c = { score = 0, n = 0, x = 0, z = 0 }
+				cells[key] = c
+			end
+			c.score = c.score + f.level
+			c.n, c.x, c.z = c.n + 1, c.x + f.x, c.z + f.z
+		end
+	end
+	local bestX, bestZ, bestValue
+	for _, c in pairs(cells) do
+		local x, z = c.x / c.n, c.z / c.n
+		local dist = math.sqrt((x - fromX) ^ 2 + (z - fromZ) ^ 2)
+		local value = c.score - dist * 0.2 -- trừ điểm ô ở xa để đỡ chạy vòng vòng
+		if not bestValue or value > bestValue then bestX, bestZ, bestValue = x, z, value end
+	end
+	return bestX, bestZ
+end
+
+-- Tốc độ nên đi lúc này: chạy nhanh (fast), phanh dần về slow khi sắp tới 1 điểm nằm trên đường đang đi.
+-- (mx, mz) là hướng đi dài 1 đơn vị (đứng yên thì 0, 0), points = { {x=, z=}, ... }
+function Logic.brakeSpeed(px, pz, mx, mz, points, fast, slow, look, lane, hold)
+	if fast <= slow then return fast end
+	local reach = fast * look + lane
+	local best
+	for _, p in ipairs(points) do
+		local dx, dz = p.x - px, p.z - pz
+		local d2 = dx * dx + dz * dz
+		if d2 <= reach * reach then
+			local along, gap = dx * mx + dz * mz, nil
+			if d2 <= lane * lane then
+				gap = 0 -- ở sát bên thì tính luôn, hướng nào cũng được
+			elseif along > 0 and d2 - along * along <= lane * lane then
+				gap = along
+			end
+			if gap and (not best or gap < best) then best = gap end
+		end
+	end
+	if not best then return fast end
+	return slow + (fast - slow) * math.clamp((best - hold) / math.max(1, reach - hold), 0, 1)
+end
+
+-- Haste có đủ nhiều để đi theo tốc độ của game không. on = đang đi theo game, stacks = số tầng ở lần nhặt gần nhất,
+-- left = còn bao nhiêu giây nữa thì hết Haste (số âm = đã hết). Đủ need tầng thì bắt đầu, hết hẳn 2 giây mới thôi
+function Logic.hasteOn(on, stacks, left, need)
+	if left > 0 then return on or stacks >= need end
+	return on and left > -2
+end
+
+-- Điểm (lx, ly, lz) tính theo tâm Field có nằm trong Field không
+function Logic.insideField(lx, ly, lz, sizeX, sizeZ, circle)
+	if ly < -6 or ly > 30 then return false end
+	if circle then
+		local r = math.min(sizeX, sizeZ) / 2
+		return lx * lx + lz * lz <= r * r
+	end
+	return math.abs(lx) <= sizeX / 2 and math.abs(lz) <= sizeZ / 2
+end
+--#LOGIC_END
+
+----------------------------------------------------------------------
+-- 3. DỊCH VỤ GAME VÀ TRẠNG THÁI
+----------------------------------------------------------------------
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local LocalPlayer = Players.LocalPlayer
+local ENV = getgenv()
+
+-- Đang có bản cũ chạy thì tắt bản cũ trước
+if ENV.FuzzySupportBot and ENV.FuzzySupportBot.Stop then pcall(ENV.FuzzySupportBot.Stop) end
+
+local Bot = {
+	Running = true,       -- false = tắt hẳn
+	Enabled = true,       -- nút HỖ TRỢ trên bảng
+	Blocked = {},         -- người bị TẮT hỗ trợ: [UserId dạng chữ] = true
+	Status = "Đang khởi động",
+	Scale = 1,            -- cỡ bảng đang chọn (1 = cỡ gốc)
+	Hidden = false,       -- đang ẩn cả bảng (nút ẨN / HIỆN)
+	HuntVicious = true,   -- nút SĂN VICIOUS BEE trên bảng
+	Vicious = nil,        -- Vicious Bee đang thấy (nil = không có)
+	Convert = true,       -- nút ĐẦY BALO ĐỔI MẬT trên bảng
+	FixLag = true,        -- nút FIX LAG trên bảng
+	Lag = {},             -- các ô tick trong bảng ANTI LAG: [Key] = true / false
+	LagOpen = true,       -- bảng ANTI LAG đang mở
+	TargetPercent = CONFIG.TargetPercent, -- mức % hoa cấp 4 + 5 đang chọn trên thanh kéo
+	Coverage = nil,       -- tỷ lệ hoa cấp cao của Field hiện tại
+	Target = nil,         -- người đang được hỗ trợ
+	NextStop = nil,       -- chỗ dự định qua sau khi buff xong chỗ này
+	Order = {},           -- những người đang theo dõi, đúng thứ tự trên bảng
+	Records = {},         -- hồ sơ farm của từng người
+	NewTextures = {},     -- texture hoa cấp 4+ đã gặp (để kiểm tra lại)
+	Stats = {},           -- đếm số token đã lụm được và số vòi đã đặt
+	Trips = {},           -- 20 chuyến đi gần nhất
+	Errors = {},          -- 10 lỗi gần nhất (để kiểm tra khi bot chạy sai)
+	Connections = {},
+	Supporting = false,   -- đang đứng trong Field hỗ trợ (cho vòng vung dụng cụ biết)
+	FastSpeed = nil,      -- tốc độ nhanh nhất đang được phép đi
+	BrakeAt = nil,        -- điểm cần phanh lại (khúc cua gắt, giữa Field lúc đặt vòi)
+	JumpLeg = false,      -- đang đi đoạn phải nhảy thì không chạy quá FieldSpeed
+	Leap = false,         -- đang lấy đà nhảy qua khe rộng thì được chạy tới LeapSpeed
+	Sprinkler = nil,      -- vòi nước đang đứng: { Model, Field }
+	NoPath = {},          -- Field không đi bộ tới được: [tên] = bỏ qua tới lúc nào
+}
+ENV.FuzzySupportBot = Bot
+for _, item in ipairs(LAG_ITEMS) do Bot.Lag[item.Key] = item.On end
+
+-- Ghi lỗi ra console và nhớ lại trong Bot.Errors
+local function report(message)
+	warn("[Fuzzy Support] " .. message)
+	table.insert(Bot.Errors, message)
+	if #Bot.Errors > 10 then table.remove(Bot.Errors, 1) end
+end
+
+-- Đọc lại lựa chọn lần trước, file hỏng hoặc chưa có thì dùng mặc định
+pcall(function()
+	if not isfile(SAVE_FILE) then return end
+	local data = HttpService:JSONDecode(readfile(SAVE_FILE))
+	if type(data.Enabled) == "boolean" then Bot.Enabled = data.Enabled end
+	if type(data.Scale) == "number" then Bot.Scale = math.clamp(data.Scale, CONFIG.ScaleMin, CONFIG.ScaleMax) end
+	if type(data.HuntVicious) == "boolean" then Bot.HuntVicious = data.HuntVicious end
+	if type(data.Convert) == "boolean" then Bot.Convert = data.Convert end
+	if type(data.FixLag) == "boolean" then Bot.FixLag = data.FixLag end
+	if type(data.LagOpen) == "boolean" then Bot.LagOpen = data.LagOpen end
+	if type(data.Lag) == "table" then
+		for _, item in ipairs(LAG_ITEMS) do
+			if type(data.Lag[item.Key]) == "boolean" then Bot.Lag[item.Key] = data.Lag[item.Key] end
+		end
+	end
+	if type(data.Hidden) == "boolean" then Bot.Hidden = data.Hidden end
+	if type(data.TargetPercent) == "number" then
+		Bot.TargetPercent = math.clamp(math.floor(data.TargetPercent + 0.5), CONFIG.PercentMin, CONFIG.PercentMax)
+	end
+	if type(data.Blocked) == "table" then
+		for id, value in pairs(data.Blocked) do
+			if value == true then Bot.Blocked[tostring(id)] = true end
+		end
+	end
+end)
+
+-- Ghi lựa chọn hiện tại ra file
+local function saveChoices()
+	local ok, err = pcall(function()
+		if not isfolder(SAVE_FOLDER) then makefolder(SAVE_FOLDER) end
+		writefile(SAVE_FILE, HttpService:JSONEncode({ Enabled = Bot.Enabled, HuntVicious = Bot.HuntVicious, Convert = Bot.Convert, FixLag = Bot.FixLag, Lag = Bot.Lag, LagOpen = Bot.LagOpen, Hidden = Bot.Hidden, Scale = Bot.Scale, TargetPercent = Bot.TargetPercent, Blocked = Bot.Blocked }))
+	end)
+	if not ok then report("Không lưu được lựa chọn: " .. tostring(err)) end
+end
+
+-- Người này có được bật hỗ trợ không (người mới vào mặc định là BẬT)
+local function isAllowed(p)
+	return not Bot.Blocked[tostring(p.UserId)]
+end
+
+-- Lưu kết nối lại để lúc tắt ngắt cho sạch
+local function track(conn)
+	table.insert(Bot.Connections, conn)
+	return conn
+end
+
+-- Bot còn được phép hoạt động không
+local function active()
+	return Bot.Running and Bot.Enabled
+end
+
+-- Lấy nhân vật của mình, nil nếu đang hồi sinh
+local function getCharacter()
+	local ch = LocalPlayer.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if root and hum and hum.Health > 0 then return root, hum end
+	return nil
+end
+
+----------------------------------------------------------------------
+-- 4. DỮ LIỆU FIELD VÀ HOA
+----------------------------------------------------------------------
+local Fields = {}     -- tên Field -> thông tin
+local FieldsByID = {} -- ID Field -> thông tin
+
+for _, part in ipairs(workspace:WaitForChild("FlowerZones"):GetChildren()) do
+	local id = part:FindFirstChild("ID")
+	-- Bỏ Field ở nơi khác (minigame, Hive Hub) và Field cần vé vào (Ant Field)
+	local blocked = part:FindFirstChild("PlaceType") or part:FindFirstChild("Challenge")
+	if id and part:IsA("BasePart") and not blocked then
+		local field = {
+			Name = part.Name,
+			Part = part,
+			Circle = part:FindFirstChild("Circle") ~= nil,
+			Flowers = {},
+		}
+		Fields[part.Name] = field
+		FieldsByID[id.Value] = field
+	end
+end
+
+-- Tên hoa có dạng FP<ID Field>-<cột>-<hàng>, gom hoa về đúng Field của nó
+for _, flower in ipairs(workspace:WaitForChild("Flowers"):GetChildren()) do
+	local id = tonumber(flower.Name:match("^FP(%d+)%-"))
+	local field = id and FieldsByID[id]
+	if field then table.insert(field.Flowers, flower) end
+end
+
+-- Vị trí này thuộc Field nào (nil = đứng ngoài Field)
+local function fieldAt(position)
+	for _, field in pairs(Fields) do
+		local p = field.Part.CFrame:PointToObjectSpace(position)
+		if Logic.insideField(p.X, p.Y, p.Z, field.Part.Size.X, field.Part.Size.Z, field.Circle) then
+			return field
+		end
+	end
+	return nil
+end
+
+-- Đọc toàn bộ hoa của Field: vị trí, cấp, và tỷ lệ cấp cao
+local function scanField(field)
+	local list, levels = {}, {}
+	for _, flower in ipairs(field.Flowers) do
+		local decal = flower:FindFirstChild("TopTexture")
+		local level = decal and Logic.levelOf(decal.Texture, BASE_LEVEL, HIGH_LEVEL)
+		if level then
+			table.insert(levels, level)
+			table.insert(list, { x = flower.Position.X, z = flower.Position.Z, level = level })
+			if level >= HIGH_LEVEL then
+				Bot.NewTextures[decal.Texture:match("%d+")] = true
+			end
+		end
+	end
+	return list, Logic.coverage(levels, HIGH_LEVEL)
+end
+
+-- Đếm hoa của 1 Field: { Text = chữ ghi lên bảng, High = % hoa cấp 4-5 }. Mỗi Field đếm lại nhiều nhất 1 lần/giây cho nhẹ máy
+local flowerCache = {} -- [Field] = { Text, High, At }
+local function flowerStats(field)
+	local saved = flowerCache[field]
+	if saved and os.clock() - saved.At < 1 then return saved end
+	local counts = {}
+	for _, flower in ipairs(field.Flowers) do
+		local decal = flower:FindFirstChild("TopTexture")
+		local level = decal and Logic.levelOf(decal.Texture, BASE_LEVEL, HIGH_LEVEL)
+		if level then counts[level] = (counts[level] or 0) + 1 end
+	end
+	local text, high = Logic.flowerSummary(counts)
+	flowerCache[field] = { Text = text, High = high, At = os.clock() }
+	return flowerCache[field]
+end
+
+----------------------------------------------------------------------
+-- 5. PHÁT HIỆN NGƯỜI CHƠI ĐANG FARM
+----------------------------------------------------------------------
+-- Cập nhật danh sách tối đa 5 người, giữ nguyên thứ tự cũ
+local function refreshOrder()
+	for i = #Bot.Order, 1, -1 do
+		local p = Bot.Order[i]
+		if p.Parent ~= Players then
+			table.remove(Bot.Order, i)
+			Bot.Records[p] = nil
+		end
+	end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if #Bot.Order >= CONFIG.MaxPlayers then break end
+		if p ~= LocalPlayer and not table.find(Bot.Order, p) then
+			table.insert(Bot.Order, p)
+			Bot.Records[p] = Logic.newRecord()
+		end
+	end
+end
+
+-- Đọc Pollen + vị trí của mọi người rồi cập nhật hồ sơ
+local function samplePlayers()
+	refreshOrder()
+	local now = os.clock()
+	for _, p in ipairs(Bot.Order) do
+		local stats = p:FindFirstChild("CoreStats")
+		local pollen = stats and stats:FindFirstChild("Pollen")
+		local root = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+		if pollen and root then
+			local field = fieldAt(root.Position)
+			Logic.updateRecord(Bot.Records[p], pollen.Value, field and field.Name, now, CONFIG.FarmGains, CONFIG.FarmWindow)
+		end
+	end
+end
+
+-- Phút hiện tại của giờ thực, và Field này lúc này có bị bỏ qua không
+function Bot.Minute() return os.date("*t").min end
+local function isSkipped(fieldName)
+	return Logic.skipField(fieldName, Bot.Minute(), CONFIG.SkipFields, CONFIG.SkipMinutes)
+end
+
+-- Người này có được bật, còn trong server, còn farm (đủ CONFIG.MinFarmTime giây trong cùng Field),
+-- Field đó không bị bỏ qua và có đường tới không
+local function playerFarming(p)
+	if p == nil or p.Parent ~= Players or not isAllowed(p) then return false end
+	local rec, now = Bot.Records[p], os.clock()
+	return Logic.isFarming(rec, now, CONFIG.FarmWindow) and Logic.farmTime(rec) >= CONFIG.MinFarmTime
+		and (Bot.NoPath[rec.farmField] or 0) < now and not isSkipped(rec.farmField)
+end
+
+-- Có ai được bật đang farm ở Field này không. Ưu tiên người đang được giúp, không thì lấy người khác cùng chỗ
+local function farmerAt(fieldName)
+	if playerFarming(Bot.Target) and Bot.Records[Bot.Target].farmField == fieldName then return Bot.Target end
+	for _, p in ipairs(Bot.Order) do
+		if playerFarming(p) and Bot.Records[p].farmField == fieldName then return p end
+	end
+	return nil
+end
+
+-- Thời gian đi thật giữa 2 Field, nhớ lại qua từng chuyến (lưu ra file) để lần sau chọn thứ tự đi cho gần
+local travelTimes = {}
+pcall(function()
+	local data = isfile(TRAVEL_FILE) and HttpService:JSONDecode(readfile(TRAVEL_FILE))
+	for key, value in pairs(type(data) == "table" and data or {}) do
+		if type(key) == "string" and type(value) == "number" then travelTimes[key] = math.clamp(value, 0, 300) end
+	end
+end)
+function Bot.LearnTrip(fromName, toName, seconds)
+	if not fromName or fromName == toName then return end
+	local key = fromName .. ">" .. toName
+	-- Trung bình dần: chuyến mới chiếm 40%
+	travelTimes[key] = math.floor((travelTimes[key] and travelTimes[key] * 0.6 + seconds * 0.4 or seconds) * 10 + 0.5) / 10
+	pcall(function()
+		if not isfolder(SAVE_FOLDER) then makefolder(SAVE_FOLDER) end
+		writefile(TRAVEL_FILE, HttpService:JSONEncode(travelTimes))
+	end)
+end
+
+-- Số giây từ lúc đi tới lúc buff được ở 1 Field. Alt chạy 90 studs/giây nhưng ong chỉ bay theo được khoảng 36 (đo thật),
+-- nên đi xa thì alt tới trước vẫn phải chờ ong. Lấy bên nào lâu hơn
+local BEE_SPEED = 36
+local function tripTime(root, here, field)
+	if here == field then return 0 end
+	local gap = field.Part.Position - root.Position
+	local bees = gap.Magnitude / BEE_SPEED + 3
+	-- Đã đi rồi thì dùng số đo thật, chưa thì tính theo khoảng cách và độ cao
+	local walk = here and travelTimes[here.Name .. ">" .. field.Name]
+		or ((gap * Vector3.new(1, 0, 1)).Magnitude * 1.3 + math.max(0, gap.Y) * 4) / 65
+	return math.max(walk, bees)
+end
+
+-- Pollen Haze chỉ gọi được 3 phút 1 lần ở mỗi Field, gọi sớm hơn thì chỉ ra Fuzz Bombs. Nhớ Field nào vừa có Haze
+-- (của ai gọi cũng tính) để ưu tiên qua Field còn gọi được, vì 1 Haze thụ phấn tới 30 hoa mỗi giây
+local HAZE_REST = 180
+local hazeAt = {} -- [tên Field] = lúc có Haze gần nhất
+local function noteHaze(part)
+	if part.Name ~= "PollenHazePlane" or not part:IsA("BasePart") then return end
+	task.wait() -- chờ game đặt nó vào đúng chỗ
+	local field = fieldAt(part.Position)
+	if field then hazeAt[field.Name] = os.clock() end
+end
+for _, part in ipairs(workspace.Particles:GetChildren()) do task.spawn(noteHaze, part) end
+track(workspace.Particles.ChildAdded:Connect(noteHaze))
+-- Số giây cộng thêm vào chuyến đi khi Field đó chưa gọi lại Haze được: vừa gọi xong là +10 giây, giảm dần về 0
+local function hazeWait(fieldName)
+	local at = hazeAt[fieldName]
+	return at and math.max(0, HAZE_REST - (os.clock() - at)) / HAZE_REST * 10 or 0
+end
+
+-- Lần cuối từng người được giúp, để ai chờ lâu thì được ưu tiên hơn
+local helpedAt = setmetatable({}, { __mode = "k" }) -- [Player] = os.clock()
+
+-- Các Field đang có người farm cần xét (người cùng Field tính chung), xem Logic.stopScore
+local function listStops()
+	local root, list, byName = getCharacter(), {}, {}
+	if not root then return list end
+	local here, now = fieldAt(root.Position), os.clock()
+	for _, p in ipairs(Bot.Order) do
+		if playerFarming(p) then
+			local rec = Bot.Records[p]
+			local name, wait = rec.farmField, now - (helpedAt[p] or rec.farmSince)
+			local e = byName[name]
+			if not e then
+				local field = Fields[name]
+				e = { Name = name, High = flowerStats(field).High, Cost = tripTime(root, here, field) + hazeWait(name), Wait = wait, Count = 0, Player = p,
+					Bonus = CONFIG.FirstFields[name] and CONFIG.FirstBonus or 0 }
+				byName[name] = e
+				table.insert(list, e)
+			end
+			e.Count = e.Count + 1
+			if wait > e.Wait then e.Wait, e.Player = wait, p end
+		end
+	end
+	return list
+end
+
+-- Chọn người đi giúp: chỗ hoa cấp 4-5 thấp nhất trước (có tính đường xa và thời gian chờ)
+local function pickNext()
+	if not getCharacter() then return Bot.Target end
+	local list = listStops()
+	local i = Logic.nextStop(list, Bot.TargetPercent) or Logic.nextStop(list, math.huge)
+	Bot.Target = i and list[i].Player or nil
+	return Bot.Target
+end
+
+-- Ghi nhận mọi người đang farm ở Field này vừa được giúp
+local function markHelped(fieldName)
+	for _, p in ipairs(Bot.Order) do
+		if Bot.Records[p].farmField == fieldName then helpedAt[p] = os.clock() end
+	end
+end
+
+----------------------------------------------------------------------
+-- 6. DI CHUYỂN (đi bộ, nhảy, và Red Cannon của game; không Tween, không teleport)
+----------------------------------------------------------------------
+-- Khoảng cách theo mặt đất (bỏ qua độ cao)
+local function flatDist(a, b)
+	return ((a - b) * Vector3.new(1, 0, 1)).Magnitude
+end
+
+-- TÌM ĐƯỜNG: PathfindingService của Roblox chỉ tìm được ~100 studs trên map này, nên dùng A* riêng
+-- (cách làm và số đo lấy từ BSS_Ultimate). Mỗi bước 16 studs được dò bằng tia xem có đất, có tường không.
+local Nav = {}
+do
+	local STEP, SAMPLE = 16, 4   -- độ dài 1 bước tìm đường, khoảng cách giữa 2 lần dò đất
+	local CLIMB = 2.4            -- cao hơn mức này thì phải nhảy
+	local DROP = 250             -- được nhảy xuống sâu tối đa bao nhiêu
+	local JUMP_COST, TIGHT_COST = 14, 10 -- coi mỗi cú nhảy / chỗ sát mép như phải đi thêm bấy nhiêu studs
+	local HOP_COST = 60          -- nhảy 2 bậc liền nhau trong 1 bước dễ hụt, mỗi bậc thêm tính như đi thêm bấy nhiêu studs
+	local WEIGHT, MAX_POPS = 1.3, 8000 -- độ "tham" khi tìm đường, giới hạn số điểm xét
+	local jumpMax = 6            -- bậc cao nhất nhảy lên được, tính lại theo sức nhảy thật
+	local LEAP_COST, RUN_UP = 24, 30 -- cú nhảy lên bờ tường tính như đi thêm bấy nhiêu studs, đoạn lấy đà dài tối đa
+	local leapHeight, leapMax = 0, 0 -- nhảy hết sức cao bao nhiêu, bờ tường cao nhất còn nhảy lên được
+	local FLAT = Vector3.new(1, 0, 1)
+	local badSpots = {}          -- chỗ từng bị kẹt, tránh leo lại trong 10 phút
+
+	local ray = RaycastParams.new()
+	ray.FilterType = Enum.RaycastFilterType.Exclude
+	ray.RespectCanCollide = true
+	ray.CollisionGroup = "Players" -- va chạm giống nhân vật (hoa, ong không chặn đường)
+
+	-- Tính đường rất nặng: tính một mạch thì hình đứng lại tới 0,15 giây (đo thật). Lúc bật FIX LAG thì mỗi khung hình
+	-- chỉ tính CONFIG.PathBudget mili giây rồi nghỉ cho game vẽ. due = lúc tắt FIX LAG thì đã tới lúc phải nghỉ chưa.
+	-- Trả về true nếu vừa nghỉ
+	local sliceAt, rested = 0, 0 -- lúc bắt đầu tính trong khung hình này, tổng số giây đã nghỉ
+	local function breathe(due)
+		if Bot.FixLag then due = os.clock() - sliceAt >= CONFIG.PathBudget / 1000 end
+		if not due then return false end
+		local from = os.clock()
+		RunService.Heartbeat:Wait()
+		sliceAt = os.clock()
+		rested = rested + sliceAt - from
+		return true
+	end
+
+	-- Cập nhật danh sách bỏ qua và sức nhảy trước mỗi lần tìm đường.
+	-- Bình thường chừa 4 studs cho chắc, full = nhảy hết sức (lối lên khu 35 ong có bậc gần 15 studs)
+	local function prepare(full)
+		local ignore = {}
+		for _, name in ipairs({ "Bees", "Collectibles", "Particles", "Monsters", "Gadgets" }) do
+			table.insert(ignore, workspace:FindFirstChild(name))
+		end
+		for _, p in ipairs(Players:GetPlayers()) do table.insert(ignore, p.Character) end
+		ray.FilterDescendantsInstances = ignore
+		local _, hum = getCharacter()
+		if hum then
+			local height = hum.UseJumpPower and hum.JumpPower ^ 2 / (2 * workspace.Gravity) or hum.JumpHeight
+			jumpMax = math.clamp(height - (full and 0.3 or 4), 6, 18)
+			-- Đo thật: bàn chân lên cao hơn công thức 13% (JumpPower 77 lên được 17,5 studs), chừa lại 1,2 cho chắc
+			leapHeight = height * 1.13
+			leapMax = math.min(leapHeight - 1.2, 18)
+		end
+	end
+
+	-- Mặt đất ngay dưới điểm (x, z), dò từ độ cao fromY xuống
+	local function groundBelow(x, z, fromY)
+		local origin = Vector3.new(x, fromY, z)
+		-- Điểm dò nằm lọt trong khối đặc thì mặt trên của khối đó mới là đất thật
+		local above = workspace:Raycast(origin + Vector3.new(0, 120, 0), Vector3.new(0, -120, 0), ray)
+		if above and above.Position.Y > fromY + 0.05
+			and not workspace:Raycast(origin, Vector3.new(0, above.Position.Y - fromY, 0), ray) then
+			return above.Position
+		end
+		local hit = workspace:Raycast(origin, Vector3.new(0, -(DROP + 12), 0), ray)
+		return hit and hit.Position
+	end
+
+	-- Từ prev lên g là dốc thoai thoải (đi bộ được) hay là bậc dựng đứng (phải nhảy): dò từng stud,
+	-- trong 1 stud mà vọt cao hơn CLIMB thì là bậc
+	local function isLedge(prev, g)
+		local last = prev.Y
+		for k = 1, SAMPLE do
+			local q = prev:Lerp(g, k / SAMPLE)
+			local ground = k == SAMPLE and g or groundBelow(q.X, q.Z, prev.Y + jumpMax + 1)
+			if not ground or ground.Y - last > CLIMB then return true end
+			last = ground.Y
+		end
+		return false
+	end
+
+	-- Đi bộ thẳng từ a tới b được không -> được không, có cần nhảy không, điểm đất cuối, số studs đang leo liền, số bậc phải nhảy.
+	-- climbed = trước khi tới a đã leo liền bao nhiêu studs
+	local function segment(a, b, climbed)
+		local flat = Vector3.new(b.X - a.X, 0, b.Z - a.Z)
+		local n = math.max(1, math.ceil(flat.Magnitude / SAMPLE))
+		local prev, jump, hops = a, false, 0
+		climbed = climbed or 0
+		for i = 1, n do
+			local q = a + flat * (i / n)
+			local g = groundBelow(q.X, q.Z, prev.Y + jumpMax + 1)
+			if not g then return false end
+			local rise = g.Y - prev.Y
+			if rise > jumpMax or rise < -DROP then return false end
+			-- Phía trước là chỗ từng làm mình vướng thì tránh
+			for _, bad in ipairs(badSpots) do
+				if os.clock() < bad.untilTime and math.abs(bad.ahead.Y - g.Y) < 10 and flatDist(g, bad.ahead) < 4 then return false end
+			end
+			if rise > CLIMB and isLedge(prev, g) then
+				-- 2 bậc sát nhau không có chỗ đặt chân thì phải nhảy qua cả 2 trong 1 lần
+				climbed = Logic.climb(climbed, rise, CLIMB, jumpMax)
+				if not climbed then return false end
+				jump, hops = true, hops + 1
+				for _, bad in ipairs(badSpots) do
+					if os.clock() < bad.untilTime and flatDist(prev, bad.pos) < 10 then return false end
+				end
+			else
+				climbed = 0
+				if rise > 5 then jump = true end -- dốc gắt (trên 50 độ): coi như đoạn phải nhảy để đi chậm lại
+			end
+			-- Dò vật cản ở nhiều độ cao: chặn thấp thì nhảy qua được, chặn cao là tường
+			local top = math.max(prev.Y, g.Y)
+			local function blocked(h)
+				local from = Vector3.new(prev.X, top + h, prev.Z)
+				return workspace:Raycast(from, Vector3.new(g.X, top + h, g.Z) - from, ray) ~= nil
+			end
+			if blocked(12) then return false end
+			if blocked(1.5) or blocked(3.5) or blocked(5) then -- 3.5: thanh ngang của hàng rào nằm lọt giữa 2 tia kia
+				-- Phải nhảy qua: phía trên vật cản phải trống đủ cho cả thân người, không phải chỉ là khe hở giữa 2 cọc hàng rào.
+				-- Dò bằng quả cầu to bằng thân người, lùi lại 2 studs vì quả cầu không thấy vật nó đang chạm sẵn
+				local way = Vector3.new(g.X - prev.X, 0, g.Z - prev.Z)
+				local back = way.Magnitude > 0.1 and way.Unit * 2 or Vector3.zero
+				for _, h in ipairs({ 9, 12 }) do
+					if blocked(h) or workspace:Spherecast(Vector3.new(prev.X, top + h, prev.Z) - back, 1.5, way + back, ray) then return false end
+				end
+				jump = true
+			end
+			prev = g
+		end
+		return true, jump, prev, climbed, hops
+	end
+
+	-- LỐI TẮT: bờ tường cao quá sức nhảy thường nhưng nhảy hết sức thì lên được, như từ Sunflower nhảy thẳng lên Rose
+	-- hay từ Mushroom lên khu 5 ong (tường cao 16 studs). Chỉ nhận chỗ sạch sẽ: tường dựng đứng, trước tường có đất phẳng
+	-- trống trải, trên bờ có chỗ phẳng để đáp, và đường bay không vướng gì.
+	-- a = điểm đang đứng, b = điểm trên bờ. Trả về { land = điểm đáp, lip = mép tường, face = hướng mặt tường, run = lấy đà được bao xa }
+	local function wallLeap(a, b)
+		local rise = b.Y - a.Y
+		if rise <= jumpMax or rise > leapMax then return nil end
+		local flat = (b - a) * FLAT
+		local dir = flat.Unit
+		local low = workspace:Raycast(a + Vector3.new(0, 2, 0), flat, ray)
+		local high = workspace:Raycast(a + Vector3.new(0, rise - 1, 0), flat, ray)
+		if not low or not high or math.abs(high.Normal.Y) > 0.1 or flatDist(low.Position, high.Position) > 1 then return nil end
+		if -high.Normal:Dot(dir) < 0.6 then return nil end -- chạy xéo quá thì trượt dọc theo tường
+		local lip = Vector3.new(high.Position.X, b.Y, high.Position.Z)
+		-- Chỗ từng nhảy hụt thì tránh
+		for _, bad in ipairs(badSpots) do
+			if os.clock() < bad.untilTime and flatDist(lip, bad.pos) < 12 then return nil end
+		end
+		-- Trên bờ: 14 studs đầu phải phẳng
+		for s = 2, 14, 4 do
+			local q = lip + dir * s
+			local ground = groundBelow(q.X, q.Z, b.Y + 4)
+			if not ground or math.abs(ground.Y - b.Y) > 1.2 then return nil end
+		end
+		-- Trước tường: đất phẳng tới đâu thì lấy đà được tới đó
+		local run = 0
+		for s = 2, RUN_UP, 4 do
+			local q = lip - dir * s
+			local ground = groundBelow(q.X, q.Z, a.Y + 4)
+			if not ground or math.abs(ground.Y - a.Y) > 1.2 then break end
+			run = s
+		end
+		-- Cả bề ngang thân người (3 tia) phải thông: dưới thấp dò từ tường lùi ra, trên cao dò luôn qua khỏi bờ tường
+		local side = Vector3.new(-dir.Z, 0, dir.X) * 3.5
+		for _, off in ipairs({ Vector3.zero, side, -side }) do
+			local foot = Vector3.new(lip.X, a.Y, lip.Z) + off - dir * 1.5
+			for _, h in ipairs({ 1.5, 3.5, 5, 9 }) do
+				local hit = workspace:Raycast(foot + Vector3.new(0, h, 0), -dir * run, ray)
+				if hit then run = math.min(run, hit.Distance - 2) end
+			end
+			for _, h in ipairs({ 13, rise + 0.5 }) do -- đoạn đang bay lên
+				if workspace:Raycast(foot + Vector3.new(0, h, 0), -dir * 16, ray) then return nil end
+			end
+			for h = rise + 1.5, rise + 6.5, 2.5 do
+				local from = foot + Vector3.new(0, h, 0) - dir * 10
+				if workspace:Raycast(from, dir * 26, ray) then return nil end
+			end
+			if workspace:Raycast(foot + Vector3.new(0, 1, 0), Vector3.new(0, rise + 6, 0), ray) then return nil end -- có trần
+		end
+		local land = groundBelow(lip.X + dir.X * 8, lip.Z + dir.Z * 8, b.Y + 4)
+		if run < 6 or not land then return nil end
+		return { land = land, lip = lip, face = high.Normal, run = run }
+	end
+
+	-- Chỗ này có sát mép vực hoặc sát tường không (nhân vật rộng 2 studs, đi sát mép dễ rớt, sát tường dễ kẹt)
+	local SIDES = { Vector3.new(3, 0, 0), Vector3.new(-3, 0, 0), Vector3.new(0, 0, 3), Vector3.new(0, 0, -3) }
+	local function isTight(pos)
+		for _, side in ipairs(SIDES) do
+			if workspace:Raycast(pos + Vector3.new(0, 4, 0), side, ray)
+				or not workspace:Raycast(pos + side + Vector3.new(0, 4, 0), Vector3.new(0, -9, 0), ray) then return true end
+		end
+		return false
+	end
+
+	-- Như segment nhưng dò thêm 2 bên thân người, dùng lúc đi tắt để không cạ mép
+	local function wideSegment(a, b)
+		local ok, jump, stop = segment(a, b)
+		if not ok then return false end
+		local flat = Vector3.new(b.X - a.X, 0, b.Z - a.Z)
+		if flat.Magnitude < 1 then return true, jump, stop end
+		local side = Vector3.new(-flat.Unit.Z, 0, flat.Unit.X) * 2
+		for _, off in ipairs({ side, -side }) do
+			local from = groundBelow(a.X + off.X, a.Z + off.Z, a.Y + CLIMB)
+			if not from or math.abs(from.Y - a.Y) > CLIMB then return false end
+			local good, _, last = segment(from, b + off)
+			if not good or math.abs(last.Y - stop.Y) > 3 then return false end
+		end
+		return true, jump, stop
+	end
+
+	-- Hàng đợi ưu tiên nhỏ gọn: luôn lấy ra điểm có f nhỏ nhất
+	local function push(heap, node)
+		table.insert(heap, node)
+		local i = #heap
+		while i > 1 do
+			local parent = i // 2
+			if heap[parent].f <= heap[i].f then break end
+			heap[parent], heap[i] = heap[i], heap[parent]
+			i = parent
+		end
+	end
+	local function pop(heap)
+		local top, last = heap[1], table.remove(heap)
+		if #heap > 0 then
+			heap[1] = last
+			local i = 1
+			while true do
+				local l, r, m = i * 2, i * 2 + 1, i
+				if heap[l] and heap[l].f < heap[m].f then m = l end
+				if heap[r] and heap[r].f < heap[m].f then m = r end
+				if m == i then break end
+				heap[m], heap[i] = heap[i], heap[m]
+				i = m
+			end
+		end
+		return top
+	end
+
+	-- Mã ô của 1 điểm, để không xét lại ô đã xét
+	local function cellKey(p)
+		return math.floor(p.X / STEP + 0.5) .. "," .. math.floor(p.Z / STEP + 0.5) .. "," .. math.floor(p.Y / 5 + 0.5)
+	end
+
+	-- A*: trả về danh sách { pos, jump } từ start tới goal, nil = không có đường
+	function Nav.plan(start, goal, cancel, goalField, full)
+		prepare(full)
+		local open, closed, pops, tight = {}, {}, 0, {}
+		push(open, { pos = start, g = 0, f = (goal - start).Magnitude * WEIGHT })
+		while #open > 0 and pops < MAX_POPS do
+			local cur = pop(open)
+			local key = cellKey(cur.pos)
+			if not closed[key] then
+				closed[key] = true
+				pops = pops + 1
+				-- Đã bước vào Field cần tới: lần ngược lại cả đường
+				if goalField and fieldAt(cur.pos + Vector3.new(0, 3, 0)) == goalField then
+					local route, node = {}, cur
+					-- Thêm 1 bước vào hẳn bên trong, để khỏi dừng ngay mép Field rồi phải tính đường lại
+					local into = (goal - cur.pos) * FLAT
+					if into.Magnitude > 12 then
+						local q = cur.pos + into.Unit * 8
+						local ground = groundBelow(q.X, q.Z, cur.pos.Y + jumpMax + 1)
+						local ok, jump, stop = false, nil, nil
+						if ground then ok, jump, stop = segment(cur.pos, ground, cur.climbed) end
+						if ok and not jump then route[1] = { pos = stop } end
+					end
+					while node do
+						table.insert(route, 1, { pos = node.pos, jump = node.jump, leapUp = node.leapUp })
+						node = node.parent
+					end
+					return route, pops
+				end
+				-- Đã sát đích: nối thẳng tới đích rồi lần ngược lại cả đường
+				if flatDist(goal, cur.pos) <= STEP * 1.6 then
+					local ok, jump, stop = segment(cur.pos, goal, cur.climbed)
+					if ok and math.abs(stop.Y - goal.Y) < 6 then -- phải đúng độ cao, không phải tầng trên / dưới của đích
+						local route, node = { { pos = goal, jump = jump } }, cur
+						while node do
+							table.insert(route, 1, { pos = node.pos, jump = node.jump, leapUp = node.leapUp })
+							node = node.parent
+						end
+						return route, pops
+					end
+				end
+				-- Thử 8 hướng xung quanh
+				for dx = -1, 1 do
+					for dz = -1, 1 do
+						if dx ~= 0 or dz ~= 0 then
+							local ground = groundBelow(cur.pos.X + dx * STEP, cur.pos.Z + dz * STEP, cur.pos.Y + jumpMax + 1)
+							if ground and not closed[cellKey(ground)] then
+								local ok, jump, stop, climbed, hops = segment(cur.pos, ground, cur.climbed)
+								local leapUp = not ok and wallLeap(cur.pos, ground) or nil
+								if leapUp then ok, jump, stop, climbed = true, true, leapUp.land, 0 end
+								if ok then
+									local cell = cellKey(stop)
+									if tight[cell] == nil then tight[cell] = isTight(stop) end
+									-- Nhảy và đi sát mép dễ hụt, nên đường vòng dài hơn chút mà chắc thì vẫn chọn
+									local leaping = leapUp and LEAP_COST or jump and JUMP_COST + math.max(0, hops - 1) * HOP_COST or 0
+									local cost = cur.g + (stop - cur.pos).Magnitude + leaping + (tight[cell] and TIGHT_COST or 0)
+									push(open, { pos = stop, g = cost, f = cost + (goal - stop).Magnitude * WEIGHT, parent = cur, jump = jump, climbed = climbed, leapUp = leapUp })
+								end
+							end
+						end
+					end
+				end
+				-- Nghỉ 1 khung hình cho game khỏi đứng, tiện thể xem có bị huỷ không
+				if breathe(pops % 150 == 0) and cancel and cancel() then return nil, pops end
+			end
+		end
+		return nil, pops
+	end
+
+	-- Bỏ bớt điểm ngoằn ngoèo: đi thẳng tới điểm xa nhất còn đi thẳng được
+	function Nav.smooth(route)
+		local out, i = { route[1] }, 1
+		while i < #route do
+			local j = math.min(#route, i + 10)
+			while j > i + 1 do
+				breathe() -- dò đoạn dài cũng nặng nên cũng phải chia nhỏ ra
+				local ok, jump, stop = wideSegment(route[i].pos, route[j].pos)
+				-- Chỉ đi tắt chỗ không phải nhảy. Đoạn nhảy giữ ngắn 16 studs để ngoài đoạn đó vẫn chạy hết tốc độ
+				if ok and not jump and math.abs(stop.Y - route[j].pos.Y) < 4 then
+					route[j].jump, route[j].leapUp = nil, nil
+					break
+				end
+				j = j - 1
+			end
+			table.insert(out, route[j])
+			i = j
+		end
+		return out
+	end
+
+	-- Trước cú nhảy lên bờ tường: đổi điểm đứng sát tường thành điểm lấy đà ở xa tường, để chạy thẳng vào mà nhảy.
+	-- Không lùi ra được thì để nguyên, lúc đó áp vào tường rồi nhảy tại chỗ
+	local function addRunUp(route)
+		for i = 3, #route do
+			local leapUp, before = route[i].leapUp, route[i - 1]
+			if leapUp and not before.leapUp then
+				local dir = ((route[i].pos - leapUp.lip) * FLAT).Unit
+				for run = leapUp.run, 14, -4 do
+					local q = leapUp.lip - dir * run
+					local ground = groundBelow(q.X, q.Z, before.pos.Y + 4)
+					local ok, jump = false, false
+					if ground then ok, jump = wideSegment(route[i - 2].pos, ground) end
+					if ok and not jump then
+						route[i - 1] = { pos = ground }
+						break
+					end
+				end
+			end
+		end
+		return route
+	end
+
+	-- Khúc cua ở điểm i có gắt không (đổi hướng hơn 45 độ)
+	local function sharpTurn(route, i)
+		if i >= #route then return false end
+		local a = (route[i].pos - route[i - 1].pos) * Vector3.new(1, 0, 1)
+		local b = (route[i + 1].pos - route[i].pos) * Vector3.new(1, 0, 1)
+		return a.Magnitude > 1 and b.Magnitude > 1 and a.Unit:Dot(b.Unit) < 0.7
+	end
+
+	-- Đi bộ theo từng điểm của đường, tới bậc cao hoặc bị vướng thì nhảy
+	local function followNodes(route, cancel)
+		local skipTo = 0 -- lỡ nhảy vọt lên bậc cao hơn thì đi tiếp từ điểm thứ mấy
+		for i = 2, #route do
+			if i < skipTo then continue end
+			local node = route[i]
+			local target = node.pos + Vector3.new(0, 3, 0)
+			-- Điểm ngay trước chỗ nhảy qua khe / nhảy lên bờ tường là điểm lấy đà: chạy nhanh hơn và không phanh
+			local after, leapUp = route[i + 1], node.leapUp
+			local runUp = after ~= nil and (after.leap == true or after.leapUp ~= nil)
+			Bot.JumpLeg = node.jump == true or node.exact == true
+			Bot.Leap = node.leap == true or leapUp ~= nil or runUp
+			Bot.BrakeAt = not Bot.Leap and (node.jump or node.exact or sharpTurn(route, i)) and node.pos or nil
+			local best, bestTime = math.huge, os.clock()
+			local leapAt = nil -- lúc rời đất để nhảy qua khe
+			while true do
+				if cancel and cancel() then return false end
+				local root, hum = getCharacter()
+				if not root then return false end
+				local dist = flatDist(target, root.Position)
+				local grounded = hum.FloorMaterial ~= Enum.Material.Air
+				if node.exact then
+					-- Bậc đá: phải đứng hẳn lên đúng bậc mới đi tiếp
+					if dist < 3 and grounded and math.abs(target.Y - root.Position.Y) < 5 then break end
+					-- Nhảy vọt lên thẳng bậc phía trên rồi thì đi tiếp từ bậc đó, khỏi quay xuống
+					if grounded and root.Position.Y - target.Y > 5 then
+						for j = i + 1, math.min(i + 3, #route) do
+							local higher = route[j].pos + Vector3.new(0, 3, 0)
+							if route[j].exact and math.abs(higher.Y - root.Position.Y) < 4 and flatDist(higher, root.Position) < 20 then
+								skipTo = j
+								break
+							end
+						end
+						if skipTo > i then break end
+					end
+				elseif i == #route and (dist >= 2.5 or root.Position.Y - target.Y > 8) then
+					-- Điểm cuối: phải tới hẳn nơi và chạm đất, không dừng lúc còn đang rơi
+					if root.AssemblyLinearVelocity.Y < -95 then bestTime = os.clock() end -- nhảy tại chỗ thì rơi chậm hơn mức này
+				elseif dist < math.max(2.5, hum.WalkSpeed * 0.05) then -- chạy nhanh thì tính tới nơi sớm hơn chút
+					-- Đứng ngay dưới điểm cần tới = đã bị rớt khỏi đường, phải tìm đường lại
+					if target.Y - root.Position.Y > 8 and grounded then
+						-- Nhớ điểm này là chỗ dễ rớt để lần tính sau đi lối khác
+						table.insert(badSpots, { pos = root.Position, untilTime = os.clock() + 600, ahead = node.pos })
+						return false
+					end
+					break
+				end
+				hum:MoveTo(target)
+				if node.leap then
+					-- Nhảy qua khe: đang ở mép là nhảy liền. Đã chạm đất mà vẫn thấp hơn đích = rớt xuống khe, tìm đường lại
+					if not leapAt then
+						hum.Jump = true
+						if not grounded then leapAt = os.clock() end
+					elseif grounded and os.clock() - leapAt > 0.2 and target.Y - root.Position.Y > 6 then
+						return false
+					end
+				elseif leapUp then
+					-- Nhảy lên bờ tường: canh sao cho tới tường là vừa đúng đỉnh cú nhảy. Đã áp sát tường thì nhảy tại chỗ
+					local rise = target.Y - root.Position.Y
+					if grounded and rise > 6 then
+						local gap = (root.Position - leapUp.lip):Dot(leapUp.face)
+						local speed = -root.AssemblyLinearVelocity:Dot(leapUp.face)
+						if (gap < 2.5 and speed < 10) or Logic.leapNow(gap, speed, rise, leapHeight, workspace.Gravity) == "go" then hum.Jump = true end
+					end
+				elseif node.exact then
+					-- Leo bậc đá: chỉ nhảy khi bậc đó còn cao hơn chân. Đã lên tới nơi thì đi bộ vào giữa bậc, nhảy nữa là văng qua bậc khác
+					if node.jump and grounded and dist < 14 and target.Y - root.Position.Y > CLIMB then hum.Jump = true end
+				elseif node.jump and grounded and dist < 8 and target.Y - (root.Position.Y - 3) > CLIMB then hum.Jump = true end
+				if dist < best - 0.5 then best, bestTime = dist, os.clock() end
+				local stalled = os.clock() - bestTime
+				if stalled > (node.jump and 0.35 or 1.2) then hum.Jump = true end
+				if stalled > (node.exact and 4 or 2.5) then
+					local way = (target - root.Position) * Vector3.new(1, 0, 1)
+					table.insert(badSpots, { pos = root.Position, untilTime = os.clock() + 600,
+						ahead = root.Position - Vector3.new(0, 3, 0) + (way.Magnitude > 0.1 and way.Unit * 5 or Vector3.zero) })
+					return false
+				end
+				RunService.Heartbeat:Wait()
+			end
+		end
+		return true
+	end
+
+	function Nav.follow(route, cancel)
+		local done = followNodes(route, cancel)
+		Bot.JumpLeg, Bot.Leap, Bot.BrakeAt = false, false, nil
+		return done
+	end
+
+	-- Tính đường A* giữa 2 vị trí thân người, đã làm thẳng. nil = không có đường.
+	-- goalField: chỉ cần bước vào Field này là coi như tới (giữa Field có vật cản cũng không sao)
+	local trapped = false -- lần tính đường gần nhất: quanh chỗ đứng chỉ có vài ô đi được = đang ở trong hốc kín
+	local SHIFTS = { { 0, 0 }, { 8, 8 }, { 8, 0 }, { 0, 8 } }
+	local PLAN_TIME = 3 -- tính đường lâu hơn mức này thì thôi, để nhân vật khỏi đứng im
+	local fullJump = {} -- đích nào phải nhảy hết sức mới tới được thì lần sau thử cách đó trước
+	local function planBetween(from, target, cancel, goalField)
+		prepare(false)
+		local floor = workspace:Raycast(from, Vector3.new(0, -(DROP + 12), 0), ray)
+		local start = floor and floor.Position or from - Vector3.new(0, 3, 0)
+		local goal = groundBelow(target.X, target.Z, target.Y + 4) or target - Vector3.new(0, 3, 0)
+		local key, began, restedBefore = cellKey(goal), os.clock(), rested
+		trapped = true
+		-- Lưới tìm đường tính từ chỗ đang đứng nên lối hẹp có thể lọt giữa 2 ô: hụt thì dịch lưới nửa ô rồi tìm lại
+		for _, shift in ipairs(SHIFTS) do
+			for _, full in ipairs(fullJump[key] and { true, false } or { false, true }) do
+				prepare(full)
+				local first = start
+				if shift[1] ~= 0 or shift[2] ~= 0 then
+					first = groundBelow(start.X + shift[1], start.Z + shift[2], start.Y + jumpMax + 1)
+					if first and not segment(start, first) then first = nil end
+				end
+				local route, pops = nil, 0
+				if first then route, pops = Nav.plan(first, goal, cancel, goalField, full) end
+				if pops > 40 then trapped = false end
+				if route then
+					if full then fullJump[key] = true end
+					if first ~= start then table.insert(route, 1, { pos = start }) end
+					return addRunUp(Nav.smooth(route)), full
+				end
+				-- Thời gian nghỉ cho game vẽ không tính vào giới hạn, để bật FIX LAG vẫn tìm ra đúng những đường như lúc tắt
+				if (cancel and cancel()) or os.clock() - began - (rested - restedBefore) > PLAN_TIME then return nil end
+			end
+		end
+		return nil
+	end
+
+	-- Lọt vào hốc kín không có đường ra: tìm hướng thoáng ở tầm nhảy rồi vừa chạy vừa nhảy ra. true = đã ra được
+	function Nav.escape(cancel)
+		prepare(true)
+		local root, hum = getCharacter()
+		if not root then return false end
+		local start, dirs = root.Position, {}
+		for k = 0, 15 do
+			local a, free = k * math.pi / 8, 0
+			local dir = Vector3.new(math.cos(a), 0, math.sin(a))
+			for _, y in ipairs({ 0, 5, 9, 12 }) do
+				if y > 0 and workspace:Raycast(start, Vector3.new(0, y, 0), ray) then break end -- đụng trần
+				local hit = workspace:Raycast(start + Vector3.new(0, y, 0), dir * 40, ray)
+				free = math.max(free, hit and hit.Distance or 40)
+			end
+			table.insert(dirs, { Dir = dir, Free = free })
+		end
+		table.sort(dirs, function(a, b) return a.Free > b.Free end)
+		for i = 1, 6 do
+			local began = os.clock()
+			while os.clock() - began < 1.3 do
+				root, hum = getCharacter()
+				if not root or (cancel and cancel()) then return false end
+				hum:MoveTo(root.Position + dirs[i].Dir * 20)
+				hum.Jump = true
+				RunService.Heartbeat:Wait()
+			end
+			if flatDist(root.Position, start) > 18 then return true end
+		end
+		return false
+	end
+
+	-- Tổng độ dài của 1 đường
+	local function routeLength(route)
+		local length = 0
+		for i = 2, #route do length = length + (route[i].pos - route[i - 1].pos).Magnitude end
+		return length
+	end
+
+	-- Đường bạn tự ghi bằng Waypoint Helper (lên khu 5, 10, 15 ong...), không có file thì bỏ qua
+	local recorded = {}
+	for _, path in ipairs({ SAVE_FOLDER .. "/waypoints.json", "BSS_Ultimate/waypoints.json" }) do
+		local ok, data = pcall(function() return isfile(path) and HttpService:JSONDecode(readfile(path)) end)
+		if ok and type(data) == "table" and type(data.routes) == "table" then
+			for _, route in ipairs(data.routes) do
+				local points = {}
+				for _, q in ipairs(route.points or {}) do table.insert(points, Vector3.new(q[1], q[2], q[3])) end
+				if #points >= 2 then table.insert(recorded, points) end
+			end
+			break
+		end
+	end
+	-- Đường leo vách lên khu 35 ong (Coconut, Pepper), ngay cạnh Red Cannon. Đo bằng cách leo thật nhiều lần.
+	-- exact = bậc đá, phải đứng đúng lên từng bậc
+	local cliff = { exact = true }
+	for _, q in ipairs({ { -284, 18, 328 }, { -303, 17, 343 }, { -306, 18, 353 }, { -319, 33, 355 }, { -327, 34, 355 },
+		{ -334, 50, 357 }, { -352, 50, 371 }, { -373, 50, 386 }, { -396, 50, 403 }, { -419, 60, 421 }, { -420, 71, 431 },
+		{ -399, 71, 436 }, { -378, 71, 447 }, { -366, 81, 453 }, { -321, 81, 457 }, { -306, 71, 459 } }) do
+		table.insert(cliff, Vector3.new(q[1], q[2], q[3]))
+	end
+	table.insert(recorded, cliff)
+	-- Đường từ khu Coconut lên Pepper Patch: leo lên đồi đá, lấy đà nhảy qua khe rộng 26 studs, rồi leo 2 bậc cao.
+	-- leap = điểm đáp sau khi nhảy qua khe. oneWay = chỉ đi chiều lên, chiều xuống thì tự tìm đường
+	local pepper = { exact = true, oneWay = true, leap = 5 }
+	for _, q in ipairs({ { -358, 81, 450 }, { -360, 88, 430 }, { -365, 87, 420 }, { -366, 88, 438 }, { -366, 97, 480 },
+		{ -428, 97, 484 }, { -430, 111, 503 }, { -450, 123, 505 } }) do
+		table.insert(pepper, Vector3.new(q[1], q[2], q[3]))
+	end
+	table.insert(recorded, pepper)
+	local pepperGate = pepper[1]
+	Nav.Recorded = recorded
+
+	-- Chân vách hoặc đầu trên của đường leo: cho phép nối với chỗ chênh độ cao nhiều hơn
+	local function isCliffEnd(node)
+		local route = node.ri and recorded[node.ri]
+		return route ~= nil and route.exact == true and (node.pi == 1 or node.pi == #route)
+	end
+
+	-- Dijkstra: ghép đường tự ghi với các đoạn đi bộ cùng độ cao, lấy chuỗi ngắn nhất.
+	-- Trả về danh sách chặng { kind = "walk" / "route", points }, nil = không cần đường tự ghi
+	function Nav.chain(from, target)
+		local nodes = { { p = from }, { p = target } }
+		for ri, points in ipairs(recorded) do
+			for pi, p in ipairs(points) do table.insert(nodes, { p = p, ri = ri, pi = pi }) end
+		end
+		local count = #nodes
+		if count == 2 then return nil end
+		local dist, prev, kind, done = {}, {}, {}, {}
+		for i = 1, count do dist[i] = math.huge end
+		dist[1] = 0
+		for _ = 1, count do
+			local u, best = nil, math.huge
+			for i = 1, count do
+				if not done[i] and dist[i] < best then u, best = i, dist[i] end
+			end
+			if not u or u == 2 then break end
+			done[u] = true
+			local a = nodes[u]
+			for v = 2, count do
+				if not done[v] then
+					local b, cost, how = nodes[v], nil, "walk"
+					if a.ri and a.ri == b.ri then
+						-- 2 điểm liền nhau trên cùng 1 đường tự ghi
+						local step = b.pi - a.pi
+						if step == 1 or (step == -1 and not recorded[a.ri].oneWay) then cost, how = (b.p - a.p).Magnitude, "route" end
+					elseif b.ri and recorded[b.ri].oneWay and b.pi > 1 and b.pi <= recorded[b.ri].leap then
+						cost = nil -- phải vào từ đầu đường để có đủ đà, không được chen ngang ngay trước khe
+					elseif math.abs(b.p.Y - a.p.Y) <= (isCliffEnd(a) and 20 or isCliffEnd(b) and 20 or 10) and flatDist(a.p, b.p) <= 400 then
+						cost = flatDist(a.p, b.p) * 1.4
+					end
+					if cost and dist[u] + cost < dist[v] then dist[v], prev[v], kind[v] = dist[u] + cost, u, how end
+				end
+			end
+		end
+		if dist[2] == math.huge then return nil end
+		-- Lần ngược từ đích về, gom các điểm "route" liền nhau thành 1 chặng
+		local order, v, uses = {}, 2, false
+		while v do
+			table.insert(order, 1, v)
+			if kind[v] == "route" then uses = true end
+			v = prev[v]
+		end
+		if not uses then return nil end
+		local legs = {}
+		for i = 2, #order do
+			local last, how = legs[#legs], kind[order[i]]
+			if how == "route" and last and last.kind == "route" and nodes[order[i]].ri == nodes[order[i - 1]].ri then
+				table.insert(last.points, nodes[order[i]].p)
+			else
+				local ri = how == "route" and nodes[order[i]].ri
+				local leap = ri and recorded[ri].leap and recorded[ri][recorded[ri].leap] -- điểm đáp sau cú nhảy qua khe
+				table.insert(legs, { kind = how, exact = ri and recorded[ri].exact, leap = leap, points = { nodes[order[i - 1]].p, nodes[order[i]].p } })
+			end
+		end
+		return legs
+	end
+
+	-- Nối các chặng ở trên thành 1 đường hoàn chỉnh. nil = có chặng không đi được
+	local function joinLegs(legs, cancel, goalField)
+		local route = {}
+		for n, leg in ipairs(legs) do
+			local part = {}
+			if leg.kind == "walk" then
+				part = planBetween(leg.points[1], leg.points[2], cancel, n == #legs and goalField or nil)
+				if not part then return nil end
+			else
+				for i, p in ipairs(leg.points) do
+					local ground = p - Vector3.new(0, 3, 0) -- điểm ghi là vị trí thân người, cao hơn đất 3 studs
+					part[i] = { pos = ground, jump = i > 1 and ground.Y - part[i - 1].pos.Y > CLIMB, exact = leg.exact, leap = i > 1 and p == leg.leap }
+				end
+			end
+			for _, node in ipairs(part) do table.insert(route, node) end
+		end
+		return route
+	end
+
+	-- Field khó: phải nhảy cao ít nhất bao nhiêu studs (Jump), và đứng thấp hơn độ cao nào (Below)
+	-- thì chỉ có đường ghi sẵn mới lên được, khỏi mất vài giây tự tìm
+	local HARD = { ["Pepper Patch"] = { Jump = 13.8, Below = 92, Gate = pepperGate } }
+
+	-- Tính cả 2 cách (tự tìm đường và đường tự ghi) rồi lấy đường ngắn hơn.
+	-- Dài gần bằng nhau thì ưu tiên đường tự ghi vì chắc chắn đi được, nhất là khi đường kia phải nhảy hết sức
+	function Nav.path(from, target, skipRecorded, cancel, goalField)
+		local hard = goalField and HARD[goalField.Name]
+		if hard and from.Y < hard.Below then
+			local legs = Nav.chain(from, target)
+			local known = legs and joinLegs(legs, cancel, goalField)
+			if known then return known, routeLength(known), "ghi sẵn" end
+		end
+		local direct, full = planBetween(from, target, cancel, goalField)
+		local legs = not skipRecorded and Nav.chain(from, target)
+		local known = legs and joinLegs(legs, cancel, goalField)
+		-- Mỗi cú nhảy trên đường tự tìm có thể hụt, tính như đi thêm 30 studs (nhảy lên bờ tường thì chỗ nhảy đã dò kỹ nên tính ít hơn).
+		-- Đường ghi sẵn đã đi thử rồi nên không tính
+		local risk = 0
+		for _, node in ipairs(direct or {}) do risk = risk + (node.leapUp and 15 or node.jump and 30 or 0) end
+		if known and (not direct or routeLength(known) <= (routeLength(direct) + risk) * (full and 1.8 or 1.1)) then
+			return known, routeLength(known), "tự ghi"
+		end
+		return direct, direct and routeLength(direct), "A*"
+	end
+
+	-- RED CANNON + DÙ LƯỢN cho đường xa (cách làm và số đo lấy từ BSS_Ultimate).
+	-- Đại bác bắn lên cao, tới đỉnh thì mở dù, dù bay theo hướng nhân vật quay mặt
+	local CANNON = "Red Cannon"
+	local cannonOffUntil, cannonUsedAt = 0, -math.huge -- bị game từ chối thì nghỉ tới lúc nào, lần bắn gần nhất
+
+	-- Đỉnh đường bay của đại bác, tính từ nòng súng và lực bắn của chính game
+	local function cannonApex(toy)
+		local back = toy.Model.Barrel.Backplate
+		local mount = back.Mount.WorldPosition
+		local v = (back.ShootAt.WorldPosition - mount).Unit * toy.Force.Value
+		local t = v.Y / workspace.Gravity
+		return mount + Vector3.new(v.X * t, v.Y * t / 2, v.Z * t)
+	end
+
+	-- Đường lượn từ a tới b có vướng vật cố định nào không
+	local function glideClear(a, b)
+		local from = a
+		for _ = 1, 20 do
+			local rest = b - from
+			if rest.Magnitude < 1 then return true end
+			local hit = workspace:Spherecast(from, 4, rest, ray)
+			if not hit then return true end
+			if hit.Instance.Anchored then return false end
+			from = hit.Position + rest.Unit * 0.5 -- vật di động (người, ong) thì bỏ qua
+		end
+		return false
+	end
+
+	-- Các điểm cần lượn qua để tới giữa Field, nil = lượn không tới. Trả thêm quãng đường lượn
+	local function glidePlan(from, field, speed, sink)
+		local goal = field.Part.Position
+		local function check(points)
+			local p, total = from, 0
+			for _, w in ipairs(points) do
+				local dist = flatDist(w, p)
+				local q = Vector3.new(w.X, p.Y - sink * dist / speed, w.Z)
+				if not glideClear(p, q) then return nil end
+				p, total = q, total + dist
+			end
+			return p.Y >= goal.Y + 4 and total or nil
+		end
+		local last = Vector3.new(goal.X, 0, goal.Z)
+		local total = check({ last })
+		if total then return { last }, total end
+		-- Bị chắn thì vòng qua trái / phải 1 điểm
+		local flat = (goal - from) * FLAT
+		if flat.Magnitude < 1 then return nil end
+		local side = Vector3.new(-flat.Unit.Z, 0, flat.Unit.X)
+		for _, part in ipairs({ 0.25, 0.4, 0.55, 0.7 }) do
+			for _, off in ipairs({ 50, -50, 90, -90, 140, -140 }) do
+				local points = { from * FLAT + flat * part + side * off, last }
+				total = check(points)
+				if total then return points, total end
+			end
+		end
+		return nil
+	end
+
+	-- Bấm nhảy qua chính hàm của game: đang rơi thì mở dù, đang mở dù thì đóng dù
+	local function toggleGlider(root, wantOpen)
+		for _ = 1, 4 do
+			if (root:FindFirstChild("SteeringVelocity") ~= nil) == wantOpen then return true end
+			for _, conn in ipairs(getconnections(UserInputService.JumpRequest)) do pcall(function() conn:Fire() end) end
+			task.wait(0.2) -- game bỏ qua 2 lần bấm gần nhau hơn 0,15 giây
+		end
+		return (root:FindFirstChild("SteeringVelocity") ~= nil) == wantOpen
+	end
+
+	-- Tốc độ bay và tốc độ rơi của dù đang đeo, nil = không có dù
+	local function chuteStats()
+		local ok, speed, sink = pcall(function()
+			local chute = require(ReplicatedStorage.ClientStatCache):Get().EquippedParachute
+			local list = require(ReplicatedStorage.Parachutes)
+			return list.GetStat(chute, "Speed"), -list.GetStat(chute, "Float")
+		end)
+		if ok and speed and sink and sink > 0 then return speed, sink end
+		return nil
+	end
+
+	-- Tính chuyến Red Cannon tới Field. nil = nên đi bộ (đường gần, bắn chậm hơn nhiều, hoặc lượn không tới)
+	local WALK_PACE = 60 -- tốc độ đi bộ trung bình đo được trên đường dài (studs/giây)
+	function Nav.cannonPlan(from, field, walkLength, cancel)
+		if os.clock() < cannonOffUntil or (walkLength and walkLength < CONFIG.CannonFar) then return nil end
+		local toy = workspace.Toys:FindFirstChild(CANNON)
+		local speed, sink = chuteStats()
+		if not toy or not speed then return nil end
+		prepare(false)
+		local apex = cannonApex(toy)
+		local points, glide = glidePlan(apex, field, speed, sink)
+		if not points then return nil end
+		-- Đi tới bệ + bắn và rơi (khoảng 4 giây) + lượn
+		local pad = toy.Platform.Position + Vector3.new(0, 4, 0)
+		local fixed = 4 + glide / speed
+		local walkTime = walkLength and walkLength / WALK_PACE or math.huge
+		if not Logic.useCannon(walkLength, walkTime, flatDist(from, pad) / WALK_PACE + fixed, CONFIG.CannonFar, CONFIG.CannonSlack) then return nil end
+		local route, length = Nav.path(from, pad, false, cancel)
+		if not route then return nil end
+		local total = length / WALK_PACE + fixed
+		if not Logic.useCannon(walkLength, walkTime, total, CONFIG.CannonFar, CONFIG.CannonSlack) then return nil end
+		return { Toy = toy, Pad = pad, Speed = speed, Sink = sink, Points = points, Time = total, WalkTime = walkTime }
+	end
+
+	-- NHẢY DÙ TỪ CHỖ CAO (đỉnh núi, ớt...): đi tới mép vực về phía Field cần tới, nhảy ra rồi mở dù lượn thẳng vào.
+	-- Trả về nil nếu không đủ cao, không có mép, hoặc đi bộ nhanh hơn
+	function Nav.glidePath(from, field, walkLength)
+		local goal = field.Part.Position
+		local speed, sink = chuteStats()
+		if not speed or from.Y - goal.Y < 50 then return nil end
+		prepare(false)
+		local floor = groundBelow(from.X, from.Z, from.Y)
+		if not floor then return nil end
+		local toGoal = (goal - from) * FLAT
+		if toGoal.Magnitude < 60 then return nil end
+		local base, best = math.atan2(toGoal.Z, toGoal.X), nil
+		for _, turn in ipairs({ 0, 25, -25, 50, -50, 80, -80 }) do
+			breathe()
+			local a = base + math.rad(turn)
+			local dir, prev = Vector3.new(math.cos(a), 0, math.sin(a)), floor
+			for walked = 6, 180, 6 do
+				local q = floor + dir * walked
+				local ground = groundBelow(q.X, q.Z, prev.Y + 3)
+				if not ground or prev.Y - ground.Y > 30 then
+					-- Tới mép: rơi khoảng 10 studs rồi dù mới mở hẳn
+					local start = prev + dir * 25 - Vector3.new(0, 7, 0)
+					local points, glide = nil, nil
+					if glideClear(prev + Vector3.new(0, 4, 0), start) then points, glide = glidePlan(start, field, speed, sink) end
+					local total = points and walked / 45 + 1 + glide / speed
+					if total and (not best or total < best.Time) then
+						best = { Over = prev + dir * 40, Points = points, Speed = speed, Sink = sink, Time = total }
+					end
+					break
+				end
+				if not segment(prev, ground) then break end
+				prev = ground
+			end
+		end
+		if best and walkLength and best.Time > walkLength / WALK_PACE + 1 then return nil end
+		return best
+	end
+
+	-- Đang rơi: mở dù rồi lái vào Field. true = đã đáp xuống trong hoặc sát Field
+	local function steer(plan, field)
+		local root, hum = getCharacter()
+		if not root or not toggleGlider(root, true) then
+			report("Dù không mở được")
+			return false
+		end
+		local points = glidePlan(root.Position, field, plan.Speed, plan.Sink) or plan.Points
+		local goal, step, started = field.Part.Position, 1, os.clock()
+		hum.AutoRotate = false
+		while Bot.Running and os.clock() - started < 40 do
+			root, hum = getCharacter()
+			if not root or hum.FloorMaterial ~= Enum.Material.Air then break end -- đã chạm đất
+			local to = (points[step] - root.Position) * FLAT
+			if step < #points and to.Magnitude < 20 then
+				step = step + 1
+				to = (points[step] - root.Position) * FLAT
+			end
+			-- Gần giữa Field: đóng dù sớm một chút vì lúc rơi vẫn còn trôi tới
+			local height = math.max(0, root.Position.Y - (goal.Y + 3))
+			if step == #points and to.Magnitude <= plan.Speed * math.sqrt(2 * height / workspace.Gravity) + 6 then
+				toggleGlider(root, false)
+				hum.AutoRotate = true
+				local falling = os.clock()
+				while Bot.Running and os.clock() - falling < 8 do
+					root, hum = getCharacter()
+					if not root or hum.FloorMaterial ~= Enum.Material.Air then break end
+					hum:MoveTo(Vector3.new(goal.X, root.Position.Y, goal.Z))
+					RunService.Heartbeat:Wait()
+				end
+				break
+			end
+			-- Lái: chỉ quay mặt về hướng cần tới, dù tự bay
+			if to.Magnitude > 0.1 then root.CFrame = CFrame.lookAt(root.Position, root.Position + to) end
+			RunService.Heartbeat:Wait()
+		end
+		root = getCharacter()
+		return root ~= nil and flatDist(root.Position, goal) < math.max(field.Part.Size.X, field.Part.Size.Z) / 2 + 20
+	end
+
+	-- Bắn đại bác rồi lượn vào Field. true = đã đáp xuống trong hoặc sát Field
+	local function ride(plan, field, cancel)
+		if Nav.travel(plan.Pad, cancel) ~= "ok" then return false end
+		-- Chờ đại bác hồi (5 giây từ lần bắn trước)
+		while os.clock() - cannonUsedAt < plan.Toy.Cooldown.Value + 0.5 do
+			if cancel and cancel() then return false end
+			task.wait(0.1)
+		end
+		Bot.Status = "Bắn Red Cannon tới " .. field.Name
+		task.spawn(function() pcall(function() require(plan.Toy.ClientEffect)() end) end)
+		ReplicatedStorage.Events.ToyEvent:FireServer(CANNON)
+		local fired = os.clock()
+		local root, hum = getCharacter()
+		while root and root.AssemblyLinearVelocity.Magnitude <= 150 and os.clock() - fired < 1.5 do
+			RunService.Heartbeat:Wait()
+			root, hum = getCharacter()
+		end
+		if not root or root.AssemblyLinearVelocity.Magnitude <= 150 then
+			cannonOffUntil = os.clock() + 600
+			report("Red Cannon không bắn, 10 phút tới sẽ đi bộ")
+			return false
+		end
+		cannonUsedAt = fired
+		-- Chờ tới đỉnh rồi mở dù, tính lại đường lượn từ đúng chỗ dù mở
+		while root and root.AssemblyLinearVelocity.Y > 0 and os.clock() - fired < 4 do
+			RunService.Heartbeat:Wait()
+			root, hum = getCharacter()
+		end
+		return steer(plan, field)
+	end
+
+	-- Chạy ra mép vực, nhảy ra rồi mở dù lượn vào Field. true = đã đáp xuống trong hoặc sát Field
+	local function glideOff(plan, field, cancel)
+		Bot.Status = "Nhảy dù tới " .. field.Name
+		local began = os.clock()
+		while os.clock() - began < 8 do
+			local root, hum = getCharacter()
+			if not root or (cancel and cancel()) then return false end
+			hum:MoveTo(Vector3.new(plan.Over.X, root.Position.Y, plan.Over.Z))
+			if hum.FloorMaterial == Enum.Material.Air and root.AssemblyLinearVelocity.Y < -25
+				and not workspace:Raycast(root.Position, Vector3.new(0, -18, 0), ray) then
+				return steer(plan, field)
+			end
+			RunService.Heartbeat:Wait()
+		end
+		return false
+	end
+
+	-- Đi tới target. Trả về "ok", "cancel" (bị huỷ), "stuck" (bị vướng) hoặc "nopath" (không có đường)
+	function Nav.travel(target, cancel, goalField)
+		local function arrived()
+			local root = getCharacter()
+			return root ~= nil and ((flatDist(root.Position, target) < 8 and math.abs(root.Position.Y - target.Y) < 12)
+				or (goalField ~= nil and fieldAt(root.Position) == goalField))
+		end
+		local hard = goalField and HARD[goalField.Name]
+		local at, body = getCharacter()
+		if hard and at and not arrived() then
+			local height = body.UseJumpPower and body.JumpPower ^ 2 / (2 * workspace.Gravity) or body.JumpHeight
+			if height < hard.Jump then return "nopath" end -- nhảy không tới thì khỏi đi cho mất công
+		end
+		local rode = false -- mỗi chuyến chỉ bắn Red Cannon 1 lần
+		for attempt = 1, 4 do
+			-- Đang ở trên không (vừa nhảy, vừa rớt) thì chờ chạm đất đã, tính đường từ trên không sẽ sai
+			local falling = os.clock()
+			while os.clock() - falling < 1.5 and not arrived() do
+				local _, hum = getCharacter()
+				if not hum or hum.FloorMaterial ~= Enum.Material.Air then break end
+				RunService.Heartbeat:Wait()
+			end
+			if arrived() then return "ok" end
+			if cancel and cancel() then return "cancel" end
+			local root, walker = getCharacter()
+			if not root then return "cancel" end
+			-- Tính đường rải ra nhiều khung hình thì phải đứng yên mà chờ, vừa đi vừa tính là lệch mất điểm xuất phát
+			if Bot.FixLag then walker:MoveTo(root.Position) end
+			-- Vướng 2 lần thì các lần sau tự tìm đường khác từ chỗ đang đứng
+			local route, length, kind = Nav.path(root.Position, target, attempt > 2, cancel, goalField)
+			-- Đi bộ vướng 2 lần mà còn xa thì coi như không có đường bộ, bắn được là bắn
+			local far = flatDist(root.Position, target) > 200
+			local cannon = goalField and not rode and CONFIG.UseCannon
+				and Nav.cannonPlan(root.Position, goalField, not (attempt > 2 and far) and length or nil, cancel)
+			local glide = goalField and not rode and CONFIG.UseCannon and Nav.glidePath(root.Position, goalField, length)
+			if glide and (not cannon or glide.Time <= cannon.Time) then
+				rode = true
+				local ok, landed = pcall(glideOff, glide, goalField, cancel)
+				local _, hum = getCharacter()
+				if hum then hum.AutoRotate = true end
+				if not ok then report("Nhảy dù: " .. tostring(landed)) end
+				if ok and landed then Bot.Stats["Nhảy dù"] = (Bot.Stats["Nhảy dù"] or 0) + 1 end
+				Nav.Last = { Length = length or 0, Kind = "Nhảy dù", Attempt = attempt }
+			elseif cannon then
+				rode = true
+				Nav.Last = { Length = length or 0, Kind = "Red Cannon", Attempt = attempt }
+				local ok, landed = pcall(ride, cannon, goalField, cancel)
+				local _, hum = getCharacter()
+				if hum then hum.AutoRotate = true end
+				if not ok then report("Red Cannon: " .. tostring(landed)) end
+				if ok and landed then Bot.Stats[CANNON] = (Bot.Stats[CANNON] or 0) + 1 end
+				Nav.Last = { Length = length or 0, Kind = "Red Cannon", Attempt = attempt }
+			elseif route then
+				Nav.Last = { Length = length, Kind = kind, Attempt = attempt }
+				Nav.follow(route, cancel)
+			elseif hard and flatDist(root.Position, hard.Gate) > 60 then
+				-- Đang ở chỗ không nối được với đường ghi sẵn (như đỉnh núi): xuống đầu đường đó đã
+				local result = Nav.travel(hard.Gate, cancel)
+				if result ~= "ok" then return result end
+			elseif trapped and not (cancel and cancel()) then
+				Bot.Status = "Đang tự thoát chỗ kẹt"
+				if Nav.escape(cancel) then
+					Bot.Stats["Tự thoát kẹt"] = (Bot.Stats["Tự thoát kẹt"] or 0) + 1
+				elseif attempt == 4 and not (cancel and cancel()) then
+					-- Thử hết cách vẫn kẹt cứng: hồi sinh về tổ
+					local _, hum = getCharacter()
+					report("Kẹt cứng, hồi sinh về tổ")
+					if hum then hum.Health = 0 end
+					return "stuck"
+				end
+			elseif #badSpots > 0 then
+				table.clear(badSpots) -- có thể do mình tự cấm mất lối đi: xoá danh sách chỗ xấu rồi tìm lại
+			else
+				return (cancel and cancel()) and "cancel" or "nopath"
+			end
+		end
+		if arrived() then return "ok" end
+		return (cancel and cancel()) and "cancel" or "stuck"
+	end
+end
+Bot.Nav, Bot.Fields = Nav, Fields
+
+----------------------------------------------------------------------
+-- 7. FUZZY BEE: KIỂM TRA ONG, NHẬN HIVE, NHẶT KỸ NĂNG
+----------------------------------------------------------------------
+-- Đếm số Fuzzy Bee trong tổ. nil = chưa đọc được dữ liệu
+local function countFuzzy()
+	local ok, stats = pcall(function() return require(ReplicatedStorage.ClientStatCache):Get() end)
+	if not ok or type(stats) ~= "table" or type(stats.Honeycomb) ~= "table" then return nil end
+	local n = 0
+	for _, column in pairs(stats.Honeycomb) do
+		if type(column) == "table" then
+			for _, bee in pairs(column) do
+				if type(bee) == "table" and bee.Type == "Fuzzy" then n = n + 1 end
+			end
+		end
+	end
+	return n
+end
+
+-- Mình đã có hive chưa
+local function hasHive()
+	local ref = LocalPlayer:FindFirstChild("Honeycomb")
+	return ref ~= nil and ref.Value ~= nil
+end
+
+-- Nhận hive trống gần nhất để ong bay ra
+local function claimHive()
+	local root = getCharacter()
+	if not root then return false end
+	local best, bestDist
+	for _, platform in ipairs(workspace.HivePlatforms:GetChildren()) do
+		local ref = platform:FindFirstChild("PlayerRef")
+		local hive = platform:FindFirstChild("Hive")
+		local base = platform:FindFirstChild("Platform")
+		if hive and hive.Value and base and not (ref and ref.Value) then
+			local dist = (base.Position - root.Position).Magnitude
+			if not bestDist or dist < bestDist then best, bestDist = platform, dist end
+		end
+	end
+	if not best then return false end
+	if Nav.travel(best.Platform.Position + Vector3.new(0, 4, 0), function() return not active() end) ~= "ok" then return false end
+	task.wait(0.5)
+	ReplicatedStorage.Events.ClaimHive:FireServer(best.Hive.Value.HiveID.Value)
+	local deadline = os.clock() + 6
+	while Bot.Running and not hasHive() and os.clock() < deadline do task.wait(0.2) end
+	return hasHive()
+end
+
+-- Lấy hình icon của token Fuzzy từ chính module trong game (không ghi cứng số)
+local TokenByTexture = {}
+for name, priority in pairs(FUZZY_TOKENS) do
+	local icon, color
+	if name == "Buzz Bomb+" then
+		-- Mọi loại bom cộng dùng chung icon này, Buzz Bomb+ là loại có icon màu trắng
+		local module = ReplicatedStorage.Collectibles:FindFirstChild("PollenBomb")
+		icon = module and module:FindFirstChild("IconPlus")
+		color = Color3.fromRGB(250, 250, 250)
+	else
+		local module = ReplicatedStorage.Collectibles:FindFirstChild(name)
+		icon = module and module:FindFirstChild("Icon")
+	end
+	local id = icon and icon:IsA("Decal") and icon.Texture:match("%d+")
+	if id then
+		TokenByTexture[id] = { Name = name, Priority = priority, Color = color }
+	else
+		warn("[Fuzzy Support] Chưa tìm được icon token: " .. name)
+	end
+end
+-- Icon của Token Link, Haste và các token hỗ trợ khác. Token nào không có module riêng thì dùng icon của buff mà nó cho
+local BUFF_ICON = { ["Festive Gift"] = "Festive Blessing", ["Haste"] = "Haste" }
+for _, list in ipairs({ FIRST_TOKENS, SUPPORT_TOKENS }) do
+	for name, priority in pairs(list) do
+		local ok, id = pcall(function()
+			if BUFF_ICON[name] then return require(ReplicatedStorage.Buffs).Get(BUFF_ICON[name]).Icon:match("%d+") end
+			return ReplicatedStorage.Collectibles[name].Icon.Texture:match("%d+")
+		end)
+		if ok and id then
+			TokenByTexture[id] = { Name = name, Priority = priority }
+		else
+			report("Chưa tìm được icon token: " .. name)
+		end
+	end
+end
+-- Stinger rơi ra khi hạ Vicious Bee, chỉ lụm lúc đi săn
+do
+	local ok, id = pcall(function()
+		return tostring(require(ReplicatedStorage.EggTypes).Get("Stinger").Icon):match("%d+")
+	end)
+	if ok and id then
+		TokenByTexture[id] = { Name = "Stinger", Priority = 0, Loot = true }
+	else
+		report("Chưa tìm được icon Stinger")
+	end
+end
+Bot.TokenByTexture = TokenByTexture
+
+-- Màu icon có đúng loại token cần tìm không (token không cần xét màu thì luôn đúng)
+local function sameColor(info, decal)
+	local c, d = info.Color, decal.Color3
+	return c == nil or (math.abs(c.R - d.R) < 0.03 and math.abs(c.G - d.G) < 0.03 and math.abs(c.B - d.B) < 0.03)
+end
+
+-- Danh sách token Fuzzy đang nằm trên map, ghi nhận ngay lúc token rơi nên không phải quét lại cả map
+local liveTokens = {} -- [token] = { Name, Bonus, Field, Y, Touched, Touches }
+
+-- Vừa chạm vào token này, đang chờ server xác nhận (khoảng 0,2 giây)
+local function justTouched(info)
+	return info.Touched ~= nil and os.clock() - info.Touched < 0.6
+end
+local function addToken(token)
+	local decal = token:FindFirstChild("FrontDecal")
+	local info = decal and TokenByTexture[decal.Texture:match("%d+") or ""]
+	if info and sameColor(info, decal) then
+		liveTokens[token] = { Name = info.Name, Bonus = info.Priority, Loot = info.Loot == true, Field = fieldAt(token.Position), Y = token.Position.Y }
+	end
+end
+for _, token in ipairs(workspace.Collectibles:GetChildren()) do addToken(token) end
+track(workspace.Collectibles.ChildAdded:Connect(addToken))
+track(workspace.Collectibles.ChildRemoved:Connect(function(token) liveTokens[token] = nil end))
+
+-- Chọn token nên lụm: gần nhất (có cộng ưu tiên), còn kịp tới trước khi biến mất.
+-- loot = true thì chỉ tìm đồ rơi khi săn (Stinger), không thì chỉ tìm token Fuzzy.
+-- current là token đang chạy tới, chỉ đổi ý khi có cái tốt hơn hẳn để khỏi chạy giật qua lại
+local function chooseToken(field, root, speed, current, loot)
+	local best, bestScore = nil, math.huge
+	for token, info in pairs(liveTokens) do
+		local dist = flatDist(token.Position, root.Position)
+		if token.Position.Y - info.Y > 0.3 then
+			-- Token bật lên cao = vừa được lụm (ở xa là do Token Link, ếch hoặc lốc xoáy lụm giùm)
+			Bot.Stats[info.Name] = (Bot.Stats[info.Name] or 0) + 1
+			liveTokens[token] = nil
+		elseif info.Field == field and info.Loot == (loot == true) and not justTouched(info)
+			and (info.Name ~= "Buzz Bomb+" or dist <= BUZZ_RANGE) then
+			-- Game làm mờ token trong 2 giây cuối (tới 0.75), nhìn độ mờ là biết còn bao lâu
+			local fade = token.Transparency
+			local inTime = fade <= 0 or dist / math.max(speed, 1) <= 2 * (1 - fade / 0.75) + 0.2
+			local score = dist - info.Bonus - (token == current and 8 or 0)
+			if inTime and score < bestScore then best, bestScore = token, score end
+		end
+	end
+	return best
+end
+
+----------------------------------------------------------------------
+-- 7B. TỐC ĐỘ ĐI BỘ (theo script SpeedWalk)
+----------------------------------------------------------------------
+-- Chia 2 phần cho nhẹ máy: 20 lần/giây tính tốc độ nên đi, còn mỗi khung hình chỉ lướt êm tới tốc độ đó
+local restoreSpeed
+do
+	local hum, humConn = nil, nil    -- nhân vật đang theo dõi
+	local base, baseAt = nil, 0      -- tốc độ gốc của game (đã gồm buff), lúc ghi nhận
+	local mine, writing = nil, false -- tốc độ mình vừa đặt, có phải chính mình đang ghi không
+	local target, rate = nil, 5      -- tốc độ đang hướng tới (nil = để game tự lo), độ nhanh khi tăng tốc
+	local haste, hasteStacks, hasteUntil = false, 0, 0 -- đang đi theo tốc độ game vì nhiều Haste, số tầng, lúc nào hết
+	local calm = nil                 -- tốc độ gốc lúc không có Haste
+
+	-- Game báo mỗi lần nhặt Haste: lệnh, tên buff, lúc bắt đầu, kéo dài bao lâu, đang mấy tầng (tầng 1 thì để trống)
+	track(ReplicatedStorage.Events.ServerBuffEvent.OnClientEvent:Connect(function(action, name, _, duration, combo)
+		if action == "Apply" and name == "Haste" then
+			hasteStacks, hasteUntil = tonumber(combo) or 1, os.clock() + (tonumber(duration) or 20)
+		elseif action == "RemoveAll" or (action == "Remove" and name == "Haste") then
+			hasteUntil = 0
+		end
+	end))
+
+	-- Trả lại tốc độ gốc của game
+	function restoreSpeed()
+		target = nil
+		if hum and hum.Parent and mine and base then
+			mine = nil
+			hum.WalkSpeed = base
+		end
+		mine = nil
+	end
+
+	-- Đặt tốc độ của mình (đánh dấu để không nhầm với lúc game tự đổi)
+	local function setSpeed(v)
+		mine = v
+		if math.abs(hum.WalkSpeed - v) > 0.3 then
+			writing = true
+			hum.WalkSpeed = v
+			writing = false
+		end
+	end
+
+	-- Theo dõi nhân vật mới. Game tự ghi WalkSpeed khi buff đổi: nhớ số đó làm tốc độ gốc rồi đặt lại số của mình
+	local function watch(newHum)
+		if humConn then humConn:Disconnect() end
+		hum, base, baseAt, mine = newHum, newHum.WalkSpeed, os.clock(), nil
+		humConn = track(hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+			if writing or (mine and math.abs(hum.WalkSpeed - mine) <= 0.01) then return end
+			local v, now = hum.WalkSpeed, os.clock()
+			-- Lấy số cao nhất trong 0,75 giây gần nhất để buff không bị số thường đè mất
+			if v > 0 and (v >= base - 0.01 or now - baseAt > 0.75) then base, baseAt = v, now end
+			if mine then
+				writing = true
+				hum.WalkSpeed = mine
+				writing = false
+			end
+		end))
+	end
+
+	-- Coconut Crab có đang ra không
+	local function crabOut()
+		for _, m in ipairs(workspace.Monsters:GetChildren()) do
+			if m.Name:sub(1, 12) == "Coconut Crab" then return true end
+		end
+		return false
+	end
+
+	-- Phần 1: tính tốc độ nên đi, 20 lần/giây
+	local wait = 0
+	track(RunService.Heartbeat:Connect(function(dt)
+		wait = wait + dt
+		if wait < 0.05 then return end
+		wait = 0
+		local root, current = getCharacter()
+		-- Script SpeedWalk riêng đang bật thì nhường cho nó, tránh 2 bên giành nhau
+		local other = ENV.SpeedWalk
+		if not active() or not root or (type(other) == "table" and other.on == true) then
+			if mine then restoreSpeed() end
+			Bot.FastSpeed = nil
+			return
+		end
+		if current ~= hum then watch(current) end
+
+		local field = fieldAt(root.Position)
+		local hasteLeft = hasteUntil - os.clock()
+		haste = Logic.hasteOn(haste, hasteStacks, hasteLeft, CONFIG.HasteStacks)
+		if hasteLeft < -1 then calm = base end
+		if field and haste and not Bot.JumpLeg then -- Haste cao trong Field: đi bằng tốc độ của game
+			restoreSpeed()
+			Bot.FastSpeed = nil
+			return
+		end
+		local crab = field ~= nil and field.Name == "Coconut Field" and crabOut()
+		local fast = field and (crab and CONFIG.CrabSpeed or CONFIG.FieldSpeed) or CONFIG.OutSpeed
+		fast = math.max(fast, base)
+		local slow = math.min(base, crab and CONFIG.CrabSlowCap or CONFIG.SlowCap)
+		-- Đoạn nhảy, leo bậc đá thì đi như lúc không có Haste, nhanh quá dễ nhảy hụt
+		if Bot.JumpLeg then
+			fast = math.min(fast, Bot.Leap and CONFIG.LeapSpeed or CONFIG.FieldSpeed)
+			slow = math.min(slow, calm or slow)
+		end
+		Bot.FastSpeed = fast
+
+		-- Điểm cần phanh: token Fuzzy trong Field + khúc cua / chỗ đặt vòi
+		local points = {}
+		if field then
+			for token, info in pairs(liveTokens) do
+				if info.Field == field and not info.Loot and not justTouched(info) then table.insert(points, { x = token.Position.X, z = token.Position.Z }) end
+			end
+		end
+		if Bot.BrakeAt then table.insert(points, { x = Bot.BrakeAt.X, z = Bot.BrakeAt.Z }) end
+		local dir = hum.MoveDirection
+		local flat = Vector3.new(dir.X, 0, dir.Z)
+		flat = flat.Magnitude > 0.1 and flat.Unit or Vector3.zero
+		target = Logic.brakeSpeed(root.Position.X, root.Position.Z, flat.X, flat.Z, points, fast, slow,
+			CONFIG.BrakeLook, CONFIG.BrakeLane, CONFIG.BrakeHold)
+		rate = crab and 12 or (field and 7 or 5)
+	end))
+
+	-- Phần 2: mỗi khung hình lướt êm tới tốc độ đó, phanh thì nhanh hơn tăng tốc
+	track(RunService.Stepped:Connect(function(_, dt)
+		if not target or not hum or not hum.Parent then return end
+		local now = mine or hum.WalkSpeed
+		local nextSpeed = now + (target - now) * math.min(1, dt * (target < now and 22 or rate))
+		setSpeed(math.abs(nextSpeed - target) < 0.05 and target or nextSpeed)
+	end))
+end
+
+----------------------------------------------------------------------
+-- 8. VÒI NƯỚC: vào Field nào thì đặt 1 cái ở giữa Field đó
+----------------------------------------------------------------------
+-- Vòi của mình có đang đứng trong Field này không
+local function hasSprinkler(field)
+	local s = Bot.Sprinkler
+	return s ~= nil and s.Field == field and s.Model.Parent ~= nil
+end
+
+-- Nhảy lên rồi đặt vòi ngay trước đỉnh cú nhảy (đo trong BSS_Ultimate: đặt lúc này ít bị game từ chối nhất)
+local function jumpAndPlace()
+	local root, hum = getCharacter()
+	if not root then return end
+	hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	hum.Jump = true
+	local rose, deadline = false, os.clock() + 1.5
+	while os.clock() < deadline and root.Parent do
+		RunService.Heartbeat:Wait()
+		local up = root.AssemblyLinearVelocity.Y
+		if up > 9 then rose = true end
+		if rose and up < 6 then break end
+	end
+	ReplicatedStorage.Events.PlayerActivesCommand:FireServer({ Name = "Sprinkler Builder" })
+end
+
+-- Đi tới giữa Field và đặt 1 vòi, thử lại tối đa CONFIG.SprinklerTries lần. true = vòi đã hiện ra
+local function placeSprinkler(field)
+	local ok, stats = pcall(function() return require(ReplicatedStorage.ClientStatCache):Get() end)
+	local kind = ok and type(stats) == "table" and stats.EquippedSprinkler
+	if not kind or kind == "None" then return false end
+	local center = field.Part.Position
+
+	-- Nghe vòi mới xuất hiện gần mình (để không nhầm với vòi của người khác)
+	local placed = nil
+	local conn = workspace.Gadgets.ChildAdded:Connect(function(model)
+		if model.Name ~= kind then return end
+		task.wait(0.1)
+		local root = getCharacter()
+		if root and model.Parent and flatDist(model:GetPivot().Position, root.Position) < 8 then placed = model end
+	end)
+
+	for _ = 1, CONFIG.SprinklerTries do
+		if placed or not active() or not playerFarming(Bot.Target) then break end
+		-- Đi tới đúng giữa Field rồi đứng yên trước khi nhảy
+		local root, hum = getCharacter()
+		local deadline = os.clock() + 6
+		Bot.BrakeAt = center
+		while root and root.Parent and flatDist(center, root.Position) > 1 and os.clock() < deadline
+			and active() and playerFarming(Bot.Target) do
+			hum:MoveTo(Vector3.new(center.X, root.Position.Y, center.Z))
+			RunService.Heartbeat:Wait()
+		end
+		Bot.BrakeAt = nil
+		if root and root.Parent then hum:MoveTo(root.Position) end
+		task.wait(0.3)
+		jumpAndPlace()
+		-- Chờ vòi hiện ra (kỹ năng này hồi 1 giây nên không thử lại sớm hơn)
+		deadline = os.clock() + 1.3
+		while not placed and os.clock() < deadline do task.wait(0.05) end
+	end
+	conn:Disconnect()
+	if placed then
+		Bot.Sprinkler = { Model = placed, Field = field }
+		Bot.Stats["Vòi nước"] = (Bot.Stats["Vòi nước"] or 0) + 1
+	end
+	return placed ~= nil
+end
+
+----------------------------------------------------------------------
+-- 9. HỖ TRỢ TRONG FIELD (chạy liên tục từng khung hình để không bị khựng)
+----------------------------------------------------------------------
+-- Lụm hết token này tới token khác, không có token thì đứng ở cụm còn nhiều hoa cấp 3.
+-- Chạy cho tới khi shouldStop() trả về true
+local function supportField(field, shouldStop, idleStatus)
+	local token = nil                -- token đang chạy tới
+	local flowers, nextScan = nil, 0 -- hoa trong Field, lúc đếm lại
+	local spotX, spotZ, spotUntil = nil, nil, 0
+	while not shouldStop() do
+		local root, hum = getCharacter()
+		if not root then return end
+		local now = os.clock()
+		if now >= nextScan then
+			flowers, Bot.Coverage = scanField(field)
+			nextScan = now + CONFIG.ScanTime
+		end
+
+		token = chooseToken(field, root, Bot.FastSpeed or hum.WalkSpeed, token)
+		if token then
+			-- Chạy xuyên qua token, lụm xong là quẹo sang cái kế ngay
+			local spot, info = token.Position, liveTokens[token]
+			Bot.Status = "Nhặt " .. info.Name
+			hum:MoveTo(Vector3.new(spot.X, root.Position.Y, spot.Z))
+			-- Chạm rồi thì chạy tiếp luôn, không đứng chờ server. Chưa ăn được thì lát quay lại,
+			-- 3 lần vẫn không được (token của người khác) thì bỏ
+			if flatDist(spot, root.Position) < 1.5 then
+				info.Touched, info.Touches = now, (info.Touches or 0) + 1
+				if info.Touches >= 3 then liveTokens[token] = nil end
+			end
+			spotUntil = 0
+		else
+			Bot.Status = idleStatus or "Đang buff Fuzz"
+			if now >= spotUntil then
+				spotX, spotZ = Logic.bestSpot(flowers, root.Position.X, root.Position.Z, CONFIG.CellSize, HIGH_LEVEL)
+				spotUntil = now + CONFIG.SpotTime
+			end
+			if spotX then hum:MoveTo(Vector3.new(spotX, root.Position.Y, spotZ)) end
+		end
+		RunService.Heartbeat:Wait()
+	end
+end
+
+----------------------------------------------------------------------
+-- 9B. SĂN VICIOUS BEE
+----------------------------------------------------------------------
+-- Số đo từ trận thật trong game (Vicious Bee lv 11): vòng đỏ WarningDisk rộng 10 studs báo trước 2 giây,
+-- gai Thorn trồi lên đúng chỗ đó và còn tới giây 3,5. Ong của mình tự đánh khi mình đứng gần nó
+local huntSkip = setmetatable({}, { __mode = "k" }) -- [con ong] = bỏ qua tới lúc nào
+
+-- Tìm Vicious Bee còn sống và đáng đi săn. Trả về { Model, Root, Humanoid, Field } hoặc nil
+local function findVicious()
+	if not Bot.HuntVicious then return nil end
+	for _, model in ipairs(workspace.Monsters:GetChildren()) do
+		if model.Name:find("Vicious Bee", 1, true) and (huntSkip[model] or 0) < os.clock() then
+			local root, hum = model:FindFirstChild("HumanoidRootPart"), model:FindFirstChildOfClass("Humanoid")
+			local field = root and fieldAt(root.Position)
+			if field and hum and hum.Health > 0 then
+				return { Model = model, Root = root, Humanoid = hum, Field = field }
+			end
+		end
+	end
+	-- Chưa vào trận: chỉ thấy thân ong trong Particles, tới gần để nó nhảy ra (phần này chưa gặp để kiểm chứng)
+	local body = workspace.Particles:FindFirstChild("Vicious")
+	if body and body:IsA("BasePart") and (huntSkip[body] or 0) < os.clock() then
+		local awake = false
+		for _, model in ipairs(workspace.Monsters:GetChildren()) do
+			awake = awake or model.Name:find("Vicious Bee", 1, true) ~= nil
+		end
+		local field = fieldAt(body.Position)
+		if field and not awake then return { Model = body, Root = body, Field = field } end
+	end
+	return nil
+end
+
+-- Nó còn đang ngủ không: lúc ngủ nó bất tử và có 1 cái gai lớn (WaitingThorn) cắm ngay chỗ nó, phải chạm vào gai thì nó mới thức
+local function isAsleep(root)
+	local folder = workspace.Particles:FindFirstChild("WTs")
+	for _, thorn in ipairs(folder and folder:GetChildren() or {}) do
+		if thorn.Name == "WaitingThorn" and thorn:IsA("BasePart") and flatDist(thorn.Position, root.Position) < 8 then return true end
+	end
+	return false
+end
+
+-- Các chỗ nguy hiểm trong Field lúc này (toạ độ tính theo tâm Field)
+local function readHazards(field)
+	local list, marked = {}, {}
+	local frame = field.Part.CFrame
+	for _, part in ipairs(workspace.Particles:GetChildren()) do
+		if part.Name == "WarningDisk" and part:IsA("BasePart") and part.Color.R > 0.8 and part.Color.G < 0.3 then
+			local p = frame:PointToObjectSpace(part.Position)
+			marked[math.floor(p.X + 0.5) .. ":" .. math.floor(p.Z + 0.5)] = true
+			table.insert(list, { x = p.X, z = p.Z, r = part.Size.X / 2 + 2 })
+		end
+	end
+	-- Vòng đỏ hết 2 giây thì mất nhưng gai vẫn còn đứng đó
+	for _, part in ipairs(workspace.Particles:GetChildren()) do
+		if part.Name == "Thorn" and part:IsA("BasePart") then
+			local p = frame:PointToObjectSpace(part.Position)
+			if not marked[math.floor(p.X + 0.5) .. ":" .. math.floor(p.Z + 0.5)] then
+				table.insert(list, { x = p.X, z = p.Z, r = part.Size.X / 2 + 3 })
+			end
+		end
+	end
+	return list
+end
+
+-- Lụm Stinger rơi ra trong Field, tối đa bao nhiêu giây. Game thường cộng thẳng Stinger vào túi chứ không rơi ra,
+-- nên 1,5 giây đầu không thấy cái nào thì đi luôn cho đỡ phí thời gian
+local function collectLoot(field, seconds)
+	local began, token = os.clock(), nil
+	while active() and os.clock() - began < seconds do
+		local root, hum = getCharacter()
+		if not root then return end
+		token = chooseToken(field, root, hum.WalkSpeed, token, true)
+		if not token and os.clock() - began > 1.5 then return end
+		if token then
+			Bot.Status = "Lụm Stinger"
+			hum:MoveTo(Vector3.new(token.Position.X, root.Position.Y, token.Position.Z))
+			if flatDist(token.Position, root.Position) < 1.5 then
+				local info = liveTokens[token]
+				info.Touched, info.Touches = os.clock(), (info.Touches or 0) + 1
+				if info.Touches >= 3 then liveTokens[token] = nil end
+			end
+		end
+		RunService.Heartbeat:Wait()
+	end
+end
+
+-- Đi tới và đánh 1 con Vicious Bee cho tới khi nó chết, bay mất, hoặc mình bỏ cuộc
+local function hunt(prey)
+	local field, model = prey.Field, prey.Model
+	local function alive()
+		return model.Parent ~= nil and (not prey.Humanoid or prey.Humanoid.Health > 0)
+	end
+	local root = getCharacter()
+	if not root then return end
+	if fieldAt(root.Position) ~= field then
+		Bot.Status = "Đi săn Vicious Bee ở " .. field.Name
+		local result = Nav.travel(field.Part.Position + Vector3.new(0, 4, 0), function()
+			return not active() or not Bot.HuntVicious or not alive()
+		end, field)
+		if result == "nopath" or result == "stuck" then
+			huntSkip[model] = os.clock() + (result == "nopath" and 300 or 30)
+		end
+		return
+	end
+
+	local frame, size = field.Part.CFrame, field.Part.Size
+	local began, lastHit = os.clock(), os.clock()
+	local lowest = prey.Humanoid and prey.Humanoid.Health or math.huge
+	local nextLook, spot = 0, nil
+	while active() and Bot.HuntVicious and alive() do
+		local hum
+		root, hum = getCharacter()
+		if not root then -- bị hạ: hồi sinh xong bộ não sẽ tự quay lại, thua quá nhiều lần thì thôi
+			Bot.Deaths = (Bot.Deaths or 0) + 1
+			if Bot.Deaths % CONFIG.ViciousDeaths == 0 then
+				huntSkip[model] = os.clock() + 600
+				report("Thua Vicious Bee " .. CONFIG.ViciousDeaths .. " lần, bỏ con này")
+			end
+			return
+		end
+		local now = os.clock()
+		local asleep = isAsleep(prey.Root)
+		if asleep then
+			Bot.Status = "Đánh thức Vicious Bee"
+		elseif prey.Humanoid then
+			if prey.Humanoid.Health < lowest then lowest, lastHit = prey.Humanoid.Health, now end
+			Bot.Status = string.format("Đánh Vicious Bee, còn %d%% máu", math.ceil(100 * lowest / prey.Humanoid.MaxHealth))
+		else
+			Bot.Status = "Tới gần Vicious Bee"
+		end
+		-- Máu nó không giảm suốt một lúc lâu thì ong mình đánh không nổi
+		if now - lastHit > CONFIG.ViciousGiveUp then
+			huntSkip[model] = now + 600
+			report("Đánh Vicious Bee mãi không giảm máu, bỏ con này")
+			return
+		end
+		-- 10 lần/giây chọn lại chỗ đứng: né vòng đỏ + gai, nhưng vẫn ở gần nó cho ong đánh
+		if now >= nextLook then
+			nextLook = now + 0.1
+			local me, bee = frame:PointToObjectSpace(root.Position), frame:PointToObjectSpace(prey.Root.Position)
+			local keep = prey.Humanoid and not asleep and CONFIG.ViciousRange or 0
+			local x, z = Logic.safeSpot(me.X, me.Z, readHazards(field), size.X / 2 - 3, size.Z / 2 - 3, field.Circle, bee.X, bee.Z, keep)
+			spot = asleep and prey.Root.Position or frame:PointToWorldSpace(Vector3.new(x, 0, z)) -- còn ngủ thì đi thẳng vào cái gai
+		end
+		hum:MoveTo(Vector3.new(spot.X, root.Position.Y, spot.Z))
+		RunService.Heartbeat:Wait()
+	end
+	if alive() then return end
+
+	-- Nó đã chết hoặc bay mất: còn rất ít máu thì tính là mình hạ được
+	if prey.Humanoid and (prey.Humanoid.Health <= 0 or lowest <= prey.Humanoid.MaxHealth * 0.05) and os.clock() - began > 1 then
+		Bot.Stats["Vicious Bee"] = (Bot.Stats["Vicious Bee"] or 0) + 1
+	end
+	Bot.Deaths = 0
+	collectLoot(field, CONFIG.LootTime)
+end
+
+----------------------------------------------------------------------
+-- 9C. ĐẦY BALO THÌ VỀ TỔ ĐỔI MẬT
+----------------------------------------------------------------------
+-- Sức chứa của balo mỗi Field một khác (có buff tăng gấp mấy lần ở Field xanh), nên nhớ lại số đo lúc đứng ở từng nơi
+local capacityAt = {} -- [tên Field, "" = ngoài Field] = { Value, At }
+local function bagValues()
+	local stats = LocalPlayer:FindFirstChild("CoreStats")
+	local pollen, capacity = stats and stats:FindFirstChild("Pollen"), stats and stats:FindFirstChild("Capacity")
+	if not pollen or not capacity or capacity.Value <= 0 then return nil end
+	return pollen.Value, capacity.Value
+end
+local function noteCapacity()
+	local root, _, capacity = getCharacter(), bagValues()
+	if not root or not capacity then return end
+	local field = fieldAt(root.Position)
+	capacityAt[field and field.Name or ""] = { Value = capacity, At = os.clock() }
+end
+
+-- Balo đang đầy bao nhiêu % (có thể hơn 100 khi sức chứa vừa giảm) và còn bao nhiêu phấn. nil = chưa đọc được.
+-- place = tên Field: tính theo sức chứa đo ở đó trong 10 phút gần nhất, chưa đo hoặc place = "" thì theo sức chứa ngoài Field
+local function bagPercent(place)
+	local pollen, capacity = bagValues()
+	if not pollen then return nil end
+	if place then
+		local seen = capacityAt[place]
+		if not seen or os.clock() - seen.At > 600 then seen = capacityAt[""] end
+		capacity = seen and seen.Value or capacity
+	end
+	return 100 * pollen / capacity, pollen
+end
+
+-- Có nên về đổi mật không: balo từ limit % trở lên (place: xem bagPercent)
+local bagRetryAt = 0 -- về tổ hụt thì chờ tới lúc này mới thử lại
+local function needConvert(limit, place)
+	if not Bot.Convert or os.clock() < bagRetryAt then return false end
+	local percent = bagPercent(place)
+	return percent ~= nil and percent >= limit
+end
+
+-- Về tổ và đổi cho tới khi balo trống (cách làm lấy từ BSS_Ultimate). true = đã đổi xong
+local function convertBag()
+	local ref = LocalPlayer:FindFirstChild("Honeycomb")
+	local hive = ref and ref.Value
+	local spot, phase = hive and hive:FindFirstChild("SpawnPos"), hive and hive:FindFirstChild("Phase")
+	if not spot or not phase then return false end
+	local pad = spot.Value.Position + Vector3.new(0, 3, 0)
+	local function stop() return not active() or not Bot.Convert end
+
+	Bot.Status, Bot.Coverage = "Đầy balo, về tổ đổi mật", nil
+	if Nav.travel(pad, stop) ~= "ok" then return false end
+	local began, toggledAt, emptyAt = os.clock(), -math.huge, nil
+	while not stop() do
+		local root, hum = getCharacter()
+		local percent, pollen = bagPercent()
+		if not root or not percent then return false end
+		local now = os.clock()
+		Bot.Status = string.format("Đang đổi mật, balo còn %d%%", math.ceil(percent))
+		if pollen <= 0 then
+			-- Balo trống rồi: đứng thêm chút cho ong đổi nốt phấn chúng đang mang, đi liền là mất phần đó
+			emptyAt = emptyAt or now
+			if now - emptyAt >= CONFIG.BagRest then return true end
+		end
+		if now - began > CONFIG.BagLimit then
+			report("Đổi mật quá " .. CONFIG.BagLimit .. " giây chưa xong, đi hỗ trợ tiếp")
+			return true
+		end
+		if flatDist(root.Position, pad) > 2 then hum:MoveTo(pad) end -- đứng đúng giữa bệ tổ
+		-- Lệnh này bấm lần nữa là DỪNG đổi, nên chỉ bấm khi tổ đang nghỉ (Idle)
+		if phase.Value == "Idle" and pollen > 0 and now - toggledAt > 3 and flatDist(root.Position, pad) < 8 then
+			ReplicatedStorage.Events.PlayerHiveCommand:FireServer("ToggleHoneyMaking")
+			toggledAt = now
+		end
+		task.wait(0.2)
+	end
+	return false
+end
+
+----------------------------------------------------------------------
+-- 9D. FIX LAG VÀ BẢNG ANTI LAG
+----------------------------------------------------------------------
+-- Nút FIX LAG là công tắc chính. Bật nó là luôn có: tắt bóng đổ, ẩn bảng chữ dán trên map, và tính đường rải ra nhiều
+-- khung hình (hàm breathe ở mục 6). Phần còn lại làm theo những ô được tick (danh sách LAG_ITEMS ở mục 1).
+-- Chỉ ẨN trên máy mình chứ không xoá thứ gì: bỏ tick là hiện lại y như cũ, tường và đất vẫn cản như thường.
+-- Hoa và token bị ẩn thì bot vẫn đọc được, vì vị trí, hình, màu của chúng còn nguyên, chỉ là không vẽ ra nữa
+local applyLag   -- làm theo nút FIX LAG và các ô tick lúc này
+local restoreLag -- trả lại hết ngay lập tức, dùng lúc tắt hẳn bot
+do
+	local Lighting = game:GetService("Lighting")
+
+	-- Thư mục trong workspace thuộc ô tick nào. "Keep" = không bao giờ đụng tới
+	local FOLDER = {
+		Collectibles = "Tokens", Stations = "Marks", Bees = "Bees", Frogs = "Bees", Flowers = "Flowers", Balloons = "Balloons",
+		Decorations = "Decor", FieldDecos = "Decor", HiveDeco = "Decor", HiveComboBorders = "Decor",
+		Particles = "Particles", Goo = "Particles", Clouds = "Particles", PlayerFlames = "Particles", GlitchParticlesFolder = "Particles",
+		Honeycombs = "Hive", Monsters = "Keep",
+	}
+	-- Vài món nằm trong thư mục Particles nhưng thuộc ô khác. Vòng đỏ, gai và thân Vicious Bee thì luôn để lại cho dễ nhìn
+	local PARTICLE = { Crosshair = "Targets", AreaRing = "Marks", WarningDisk = "Keep", Thorn = "Keep", WTs = "Keep", Vicious = "Keep" }
+
+	-- Các loại vật thể cần xét: khối, hình dán, hiệu ứng, bảng chữ
+	local KIND = {
+		Part = "block", MeshPart = "block", UnionOperation = "block", WedgePart = "block", CornerWedgePart = "block", TrussPart = "block",
+		Decal = "picture", Texture = "picture",
+		ParticleEmitter = "effect", Beam = "effect", Trail = "effect", Smoke = "effect", Fire = "effect", Sparkles = "effect",
+		SurfaceGui = "board", BillboardGui = "board",
+	}
+	-- Chất liệu vốn đã nhẹ thì khỏi đổi
+	local LIGHT = { [Enum.Material.SmoothPlastic] = true, [Enum.Material.Neon] = true, [Enum.Material.ForceField] = true }
+
+	-- Hiệu ứng nặng của game, chặn luôn từ lúc chưa vẽ (thuộc ô "Ẩn hạt và hiệu ứng").
+	-- Đã kiểm tra code từng cái: chỉ vẽ hình, không báo gì cho server.
+	-- KHÔNG thêm PluckedPetal vào đây: cánh hoa đó nhân vật phải chạm vào mới nhặt được
+	local HEAVY_FX = { "AquaWave", "OrbExplode", "WaterRipple", "RingPulse", "PetalShuriken", "SpotlightBeam",
+		"DiamondDrain", "Triangulate", "PorcelainDipperAbility", "Bubble", "FallingSnowflake" }
+
+	local on = false                     -- FIX LAG đang có hiệu lực không
+	local hidden = {}                    -- [vật thể] = true: đang bị mình ẩn
+	local plain = {}                     -- [khối] = chất liệu gốc: đang bị mình đổi thành trơn
+	local queue = {}                     -- vật thể đang chờ xét, mỗi khung hình xét một ít cho khỏi khựng
+	local scan = 0                       -- số thứ tự lần quét map, có lần mới thì lần cũ tự dừng
+	local shadows = nil                  -- bóng đổ gốc của game (nil = chưa đụng tới)
+	local muted = {}                     -- các hàm trả lại hiệu ứng nặng
+	local noRender, noGameUI = false, false
+
+	-- Ẩn hoặc hiện lại 1 vật thể. Khối và hình dán thì dùng độ mờ riêng trên máy mình, không đụng tới độ mờ của game
+	-- (bot nhìn độ mờ đó để biết token sắp biến mất)
+	local function setHidden(d, want)
+		if want == (hidden[d] == true) then return end
+		local kind = KIND[d.ClassName]
+		local byEnabled = kind == "effect" or kind == "board"
+		if want and byEnabled and not d.Enabled then return end -- game đang tự tắt món này thì thôi
+		hidden[d] = want or nil
+		if byEnabled then d.Enabled = not want else d.LocalTransparencyModifier = want and 1 or 0 end
+	end
+
+	-- Đổi chất liệu của khối thành trơn, hoặc trả lại chất liệu gốc
+	local function setPlain(d, want)
+		local old = plain[d]
+		if want and not old and not LIGHT[d.Material] then
+			plain[d] = d.Material
+			d.Material = Enum.Material.SmoothPlastic
+		elseif old and not want then
+			plain[d] = nil
+			d.Material = old
+		end
+	end
+
+	-- Xét 1 vật thể: lúc này phải ẩn hay phải hiện
+	local function judge(d)
+		-- Lần lên tới món nằm ngay trong workspace (top) và món con của nó trên đường đi (below)
+		local top, below = d, d
+		while top.Parent and top.Parent ~= workspace do top, below = top.Parent, top end
+		if not top.Parent then return end -- đã bị gỡ khỏi map
+
+		local group = FOLDER[top.Name]
+		if top:IsA("Camera") then
+			group = below.Name == "DupedTokens" and "Duped" or below.Name == "Collectibles" and "Tokens" or "Keep"
+		elseif top:IsA("Model") then
+			-- Người vừa vào thì game chưa kịp gắn nhân vật, nên tìm thêm theo tên
+			local owner = Players:GetPlayerFromCharacter(top) or Players:FindFirstChild(top.Name)
+			if owner then group = owner == LocalPlayer and "Keep" or "Players" end
+		elseif top.Name == "Particles" then
+			group = PARTICLE[below.Name] or group
+		end
+		if group == "Keep" then return end
+
+		local pick, kind = Bot.Lag, KIND[d.ClassName]
+		local onMap = group == nil or group == "Decor" -- đồ cố định trên map
+		local want = on and (pick[group or ""] == true
+			or (kind == "effect" and group ~= "Players" and pick.Particles)
+			or (kind == "board" and (onMap or group == "Hive"))
+			or (kind == "picture" and onMap and pick.Textures))
+		setHidden(d, want == true)
+		if kind == "block" then setPlain(d, on and onMap and pick.Textures and not hidden[d]) end
+	end
+
+	-- Chặn hoặc trả lại hiệu ứng nặng: đổi hàm vẽ trong bảng hiệu ứng của game thành hàm rỗng
+	local function muteFx(want)
+		if want == (#muted > 0) then return end
+		if not want then
+			for _, back in ipairs(muted) do back() end
+			table.clear(muted)
+			return
+		end
+		local function nothing() end
+		for _, list in pairs(debug.getupvalues(require(ReplicatedStorage.LocalFX).ClientRun)) do
+			if type(list) == "table" and type(rawget(list, "OrbExplode")) == "function" then
+				for _, name in ipairs(HEAVY_FX) do
+					local draw = rawget(list, name)
+					if type(draw) == "function" then
+						list[name] = nothing
+						table.insert(muted, function() list[name] = draw end)
+					end
+				end
+			end
+		end
+		if #muted == 0 then error("không thấy bảng hiệu ứng, chắc game vừa cập nhật") end
+	end
+
+	-- Những thứ chỉ cần gạt 1 lần cho cả game: bóng đổ, hiệu ứng nặng, hình 3D, giao diện game
+	local function setSwitches()
+		if on and shadows == nil then
+			shadows = Lighting.GlobalShadows
+			Lighting.GlobalShadows = false
+		elseif not on and shadows ~= nil then
+			Lighting.GlobalShadows = shadows
+			shadows = nil
+		end
+
+		local ok, err = pcall(muteFx, on and Bot.Lag.Particles)
+		if not ok then report("Fix lag không chặn được hiệu ứng nặng: " .. tostring(err)) end
+
+		if noRender ~= (on and Bot.Lag.NoRender) then
+			noRender = not noRender
+			RunService:Set3dRenderingEnabled(not noRender)
+		end
+		if noGameUI ~= (on and Bot.Lag.GameUI) then
+			noGameUI = not noGameUI
+			local ui = LocalPlayer.PlayerGui:FindFirstChild("ScreenGui")
+			if ui then ui.Enabled = not noGameUI end
+		end
+	end
+
+	-- Đồ mới xuất hiện thì xếp hàng chờ xét
+	track(workspace.DescendantAdded:Connect(function(d)
+		if on and KIND[d.ClassName] then table.insert(queue, d) end
+	end))
+	-- Đồ bị gỡ khỏi map thì trả lại như cũ rồi quên nó đi, để treo máy lâu không tốn bộ nhớ
+	track(workspace.DescendantRemoving:Connect(function(d)
+		if hidden[d] then setHidden(d, false) end
+		if plain[d] then setPlain(d, false) end
+	end))
+	-- Mỗi khung hình xét tối đa 3 mili giây
+	track(RunService.Heartbeat:Connect(function()
+		if #queue == 0 then return end
+		local began = os.clock()
+		while #queue > 0 and os.clock() - began < 0.003 do judge(table.remove(queue)) end
+	end))
+
+	function applyLag()
+		on = Bot.FixLag
+		setSwitches()
+		-- Xét lại mọi vật thể theo các ô tick mới
+		scan = scan + 1
+		local mine = scan
+		table.clear(queue)
+		task.spawn(function()
+			if not on then -- vừa tắt: chỉ cần trả lại những thứ mình đã đụng tới
+				for d in pairs(hidden) do table.insert(queue, d) end
+				for d in pairs(plain) do table.insert(queue, d) end
+				return
+			end
+			local began = os.clock()
+			for _, child in ipairs(workspace:GetChildren()) do
+				if KIND[child.ClassName] then table.insert(queue, child) end
+				for _, d in ipairs(child:GetDescendants()) do
+					if KIND[d.ClassName] then table.insert(queue, d) end
+				end
+				if os.clock() - began > 0.003 then
+					RunService.Heartbeat:Wait()
+					if mine ~= scan then return end
+					began = os.clock()
+				end
+			end
+		end)
+	end
+
+	function restoreLag()
+		on, scan = false, scan + 1
+		table.clear(queue)
+		setSwitches()
+		for d in pairs(hidden) do pcall(setHidden, d, false) end
+		for d in pairs(plain) do pcall(setPlain, d, false) end
+	end
+end
+
+-- FPS hiện tại, để ghi lên nút FIX LAG
+local readFps
+do
+	local frames, countedAt, fps = 0, os.clock(), 0
+	track(RunService.RenderStepped:Connect(function() frames = frames + 1 end))
+	function readFps()
+		local passed = os.clock() - countedAt
+		-- Bấm nút hay kéo thanh thì bảng vẽ lại liên tục, nên chỉ tính lại khi đã đếm đủ lâu
+		if passed >= 0.4 then fps, frames, countedAt = math.floor(frames / passed + 0.5), 0, os.clock() end
+		return fps
+	end
+end
+
+----------------------------------------------------------------------
+-- 10. BẢNG ĐIỀU KHIỂN (cùng kiểu với bảng BSS AutoFarm)
+----------------------------------------------------------------------
+local COLOR = {
+	Back   = Color3.fromRGB(24, 24, 30),    -- nền bảng
+	Title  = Color3.fromRGB(40, 40, 52),    -- thanh tiêu đề
+	Row    = Color3.fromRGB(34, 34, 44),    -- nền mỗi dòng người chơi
+	On     = Color3.fromRGB(50, 150, 70),   -- nút đang bật
+	Off    = Color3.fromRGB(150, 60, 60),   -- nút đang tắt
+	Hunt   = Color3.fromRGB(50, 110, 170),  -- nút săn Vicious Bee đang bật
+	Rest   = Color3.fromRGB(90, 90, 100),   -- nút săn Vicious Bee đang tắt
+	Accent = Color3.fromRGB(255, 190, 40),  -- vạch người đang được hỗ trợ + thanh kéo
+	Bar    = Color3.fromRGB(60, 60, 75),    -- nền thanh kéo
+	Text   = Color3.new(1, 1, 1),           -- chữ chính
+	Dim    = Color3.fromRGB(200, 200, 210), -- chữ phụ
+	Low    = Color3.fromRGB(255, 120, 105), -- hoa cấp 4-5 thấp quá
+	Good   = Color3.fromRGB(120, 225, 135), -- hoa cấp 4-5 đã đủ mức trên thanh kéo
+}
+local PANEL_WIDTH, ROW_HEIGHT, ROW_GAP, ROWS_TOP = 270, 51, 4, 192
+
+-- Tạo nhanh 1 vật thể giao diện, radius là độ bo góc
+local function make(class, parent, props, radius)
+	local object = Instance.new(class)
+	for key, value in pairs(props) do object[key] = value end
+	if radius then
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, radius)
+		corner.Parent = object
+	end
+	object.Parent = parent
+	return object
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "FuzzySupportBot"
+gui.ResetOnSpawn = false
+gui.Parent = (gethui and gethui()) or LocalPlayer:WaitForChild("PlayerGui")
+
+-- Khung bảng + thanh tiêu đề
+local frame = make("Frame", gui, {
+	Position = UDim2.fromOffset(20, 120), Size = UDim2.fromOffset(PANEL_WIDTH, 200),
+	BackgroundColor3 = COLOR.Back, BorderSizePixel = 0,
+}, 8)
+-- Phóng to / thu nhỏ cả bảng cùng lúc (chữ, nút, thanh kéo đều theo)
+local zoom = make("UIScale", frame, { Scale = Bot.Scale })
+local title = make("TextLabel", frame, {
+	Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = COLOR.Title, BorderSizePixel = 0,
+	Text = "BSS Fuzzy Support", TextColor3 = COLOR.Text, Font = Enum.Font.GothamBold, TextSize = 14,
+	Active = true,
+}, 8)
+
+-- Bảng ANTI LAG nằm kế bên bảng chính (đi theo khi kéo, khi đổi cỡ). Mỗi dòng 1 ô tick, bấm chỗ nào trên dòng cũng được
+local LAG_WIDTH, LAG_ROW = 186, 24
+local lagPanel = make("Frame", frame, {
+	Size = UDim2.fromOffset(LAG_WIDTH, 38 + #LAG_ITEMS * LAG_ROW), BackgroundColor3 = COLOR.Back, BorderSizePixel = 0,
+}, 8)
+local lagTitle = make("TextLabel", lagPanel, {
+	Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = COLOR.Title, BorderSizePixel = 0,
+	TextColor3 = COLOR.Text, Font = Enum.Font.GothamBold, TextSize = 13,
+}, 8)
+local lagRows = {}
+for i, item in ipairs(LAG_ITEMS) do
+	local row = make("TextButton", lagPanel, {
+		Position = UDim2.fromOffset(8, 32 + (i - 1) * LAG_ROW), Size = UDim2.new(1, -16, 0, LAG_ROW),
+		BackgroundTransparency = 1, Text = "",
+	})
+	local box = make("Frame", row, {
+		Position = UDim2.fromOffset(0, 3), Size = UDim2.fromOffset(18, 18), BorderSizePixel = 0,
+	}, 4)
+	-- Dấu tick vẽ bằng 2 vạch chéo: vạch ngắn bên trái, vạch dài bên phải
+	local mark = make("Frame", box, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 })
+	for _, line in ipairs({ { X = 6, Y = 10, Length = 6, Turn = 45 }, { X = 11, Y = 8.5, Length = 10, Turn = -50 } }) do
+		make("Frame", mark, {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(line.X, line.Y), Rotation = line.Turn,
+			Size = UDim2.fromOffset(line.Length, 2), BackgroundColor3 = COLOR.Text, BorderSizePixel = 0,
+		})
+	end
+	local label = make("TextLabel", row, {
+		Position = UDim2.fromOffset(26, 0), Size = UDim2.new(1, -26, 1, 0), BackgroundTransparency = 1,
+		Text = item.Text, TextColor3 = COLOR.Text, Font = Enum.Font.Gotham, TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	lagRows[i] = { Key = item.Key, Row = row, Box = box, Mark = mark, Label = label }
+end
+
+-- Nút ẨN / HIỆN cả bảng: nằm ở góc phải thanh tiêu đề nhưng KHÔNG nằm trong khung bảng,
+-- nên bảng ẩn đi thì nút vẫn còn đúng chỗ đó để bấm hiện ra
+local HIDE_WIDTH, HIDE_HEIGHT = 46, 26
+local hideButton = make("TextButton", gui, {
+	Size = UDim2.fromOffset(HIDE_WIDTH, HIDE_HEIGHT), BorderSizePixel = 0, ZIndex = 5,
+	TextColor3 = COLOR.Text, Font = Enum.Font.GothamBold, TextSize = 12,
+}, 8)
+local hideZoom = make("UIScale", hideButton, { Scale = Bot.Scale })
+-- Đặt nút theo vị trí và cỡ của bảng, không cho lọt ra ngoài màn hình (lọt ra là hết đường bấm hiện lại)
+local function placeHideButton()
+	local at, screen = frame.Position, gui.AbsoluteSize
+	local x = at.X.Offset + (PANEL_WIDTH - HIDE_WIDTH) * Bot.Scale
+	local y = at.Y.Offset
+	hideZoom.Scale = Bot.Scale
+	hideButton.Position = UDim2.fromOffset(
+		math.clamp(x, 0, math.max(0, screen.X - HIDE_WIDTH * Bot.Scale)),
+		math.clamp(y, 0, math.max(0, screen.Y - HIDE_HEIGHT * Bot.Scale)))
+	-- Bảng ANTI LAG nằm bên phải. Bên phải hết chỗ mà bên trái còn chỗ thì qua bên trái
+	local room = (LAG_WIDTH + 6) * Bot.Scale
+	local toLeft = at.X.Offset + PANEL_WIDTH * Bot.Scale + room > screen.X and at.X.Offset >= room
+	lagPanel.Position = toLeft and UDim2.fromOffset(-LAG_WIDTH - 6, 0) or UDim2.new(1, 6, 0, 0)
+end
+
+-- Nút bật / tắt toàn bộ bot
+local mainButton = make("TextButton", frame, {
+	Position = UDim2.fromOffset(10, 34), Size = UDim2.new(1, -20, 0, 28), BorderSizePixel = 0,
+	TextColor3 = COLOR.Text, Font = Enum.Font.GothamBold, TextSize = 13,
+}, 6)
+
+-- Nút bật / tắt săn Vicious Bee
+local huntButton = make("TextButton", frame, {
+	Position = UDim2.fromOffset(10, 68), Size = UDim2.new(1, -20, 0, 28), BorderSizePixel = 0,
+	TextColor3 = COLOR.Text, Font = Enum.Font.GothamBold, TextSize = 13,
+}, 6)
+
+-- Nút bật / tắt đầy balo thì về đổi mật, kèm balo đang đầy bao nhiêu %
+local convertButton = make("TextButton", frame, {
+	Position = UDim2.fromOffset(10, 102), Size = UDim2.new(1, -20, 0, 28), BorderSizePixel = 0,
+	TextColor3 = COLOR.Text, Font = Enum.Font.GothamBold, TextSize = 13,
+}, 6)
+
+-- Nút bật / tắt fix lag, kèm FPS đang có
+local lagButton = make("TextButton", frame, {
+	Position = UDim2.fromOffset(10, 136), Size = UDim2.new(1, -54, 0, 28), BorderSizePixel = 0,
+	TextColor3 = COLOR.Text, Font = Enum.Font.GothamBold, TextSize = 13,
+}, 6)
+-- Mũi tên kế bên: mở / đóng bảng ANTI LAG
+local moreButton = make("TextButton", frame, {
+	Position = UDim2.new(1, -40, 0, 136), Size = UDim2.fromOffset(30, 28), BorderSizePixel = 0,
+	BackgroundColor3 = COLOR.Bar, TextColor3 = COLOR.Text, Font = Enum.Font.GothamBold, TextSize = 13,
+}, 6)
+
+-- Dòng chữ phía trên danh sách
+make("TextLabel", frame, {
+	Position = UDim2.fromOffset(10, 170), Size = UDim2.new(1, -20, 0, 18), BackgroundTransparency = 1,
+	Text = "Người chơi (H3-H5 = hoa cấp 3-5):", TextColor3 = COLOR.Text, Font = Enum.Font.Gotham, TextSize = 13,
+	TextXAlignment = Enum.TextXAlignment.Left,
+})
+
+-- Tạo sẵn 5 dòng người chơi, mỗi dòng có nút BẬT / TẮT riêng
+local rows = {}
+for i = 1, CONFIG.MaxPlayers do
+	local row = make("Frame", frame, {
+		Position = UDim2.fromOffset(10, ROWS_TOP + (i - 1) * (ROW_HEIGHT + ROW_GAP)),
+		Size = UDim2.new(1, -20, 0, ROW_HEIGHT), BackgroundColor3 = COLOR.Row, BorderSizePixel = 0, Visible = false,
+	}, 6)
+	-- Vạch vàng: người đang được hỗ trợ
+	local mark = make("Frame", row, {
+		Position = UDim2.fromOffset(4, 6), Size = UDim2.new(0, 3, 1, -12),
+		BackgroundColor3 = COLOR.Accent, BorderSizePixel = 0,
+	}, 2)
+	local name = make("TextLabel", row, {
+		Position = UDim2.fromOffset(13, 3), Size = UDim2.new(1, -74, 0, 15), BackgroundTransparency = 1,
+		TextColor3 = COLOR.Text, Font = Enum.Font.GothamBold, TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local info = make("TextLabel", row, {
+		Position = UDim2.fromOffset(13, 17), Size = UDim2.new(1, -74, 0, 14), BackgroundTransparency = 1,
+		TextColor3 = COLOR.Dim, Font = Enum.Font.Gotham, TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	-- Tỷ lệ từng cấp hoa của Field người đó đang đứng
+	local flowers = make("TextLabel", row, {
+		Position = UDim2.fromOffset(13, 33), Size = UDim2.new(1, -18, 0, 14), BackgroundTransparency = 1,
+		TextColor3 = COLOR.Accent, Font = Enum.Font.Gotham, TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local toggle = make("TextButton", row, {
+		Position = UDim2.new(1, -56, 0, 5), Size = UDim2.fromOffset(50, 24), BorderSizePixel = 0,
+		TextColor3 = COLOR.Text, Font = Enum.Font.GothamBold, TextSize = 12,
+	}, 5)
+	rows[i] = { Row = row, Mark = mark, Name = name, Info = info, Flowers = flowers, Toggle = toggle, Player = nil }
+end
+
+-- Khối dưới cùng: thanh kéo mức % hoa + trạng thái (tự dời theo số người chơi)
+local bottom = make("Frame", frame, { Size = UDim2.new(1, -20, 0, 114), BackgroundTransparency = 1 })
+local percentLabel = make("TextLabel", bottom, {
+	Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, TextColor3 = COLOR.Text,
+	Font = Enum.Font.Gotham, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
+})
+local bar = make("Frame", bottom, {
+	Position = UDim2.fromOffset(0, 21), Size = UDim2.new(1, 0, 0, 14),
+	BackgroundColor3 = COLOR.Bar, BorderSizePixel = 0, Active = true,
+}, 7)
+local fill = make("Frame", bar, { BackgroundColor3 = COLOR.Accent, BorderSizePixel = 0 }, 7)
+local statusLabel = make("TextLabel", bottom, {
+	Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, -16, 0, 66), BackgroundTransparency = 1,
+	TextColor3 = COLOR.Dim, Font = Enum.Font.Gotham, TextSize = 12, TextWrapped = true,
+	TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+})
+
+-- Góc kéo để đổi cỡ bảng (dưới cùng bên phải, vẽ bằng 2 vạch chéo)
+local grip = make("Frame", frame, {
+	AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -2, 1, -2), Size = UDim2.fromOffset(20, 20),
+	BackgroundTransparency = 1, Active = true,
+})
+for i, length in ipairs({ 16, 8 }) do
+	make("Frame", grip, {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -4 - length / 2 + i, 1, -4 - length / 2 + i),
+		Size = UDim2.fromOffset(length, 2), Rotation = -45, BackgroundColor3 = COLOR.Accent, BorderSizePixel = 0,
+	})
+end
+
+-- Vẽ lại toàn bộ bảng theo trạng thái hiện tại
+local function refreshGui()
+	frame.Visible = not Bot.Hidden
+	hideButton.Text = Bot.Hidden and "HIỆN" or "ẨN"
+	hideButton.BackgroundColor3 = Bot.Hidden and COLOR.On or COLOR.Rest
+	placeHideButton()
+	if Bot.Hidden then return end -- bảng đang ẩn thì khỏi vẽ phần còn lại cho nhẹ máy
+
+	mainButton.Text = Bot.Enabled and "HỖ TRỢ: BẬT" or "HỖ TRỢ: TẮT"
+	mainButton.BackgroundColor3 = Bot.Enabled and COLOR.On or COLOR.Off
+	huntButton.Text = Bot.HuntVicious and "SĂN VICIOUS BEE: BẬT" or "SĂN VICIOUS BEE: TẮT"
+	huntButton.BackgroundColor3 = Bot.HuntVicious and COLOR.Hunt or COLOR.Rest
+	convertButton.Text = string.format("ĐẦY BALO ĐỔI MẬT: %s (%d%%)", Bot.Convert and "BẬT" or "TẮT", bagPercent() or 0)
+	convertButton.BackgroundColor3 = Bot.Convert and COLOR.Hunt or COLOR.Rest
+	lagButton.Text = string.format("FIX LAG: %s (%d FPS)", Bot.FixLag and "BẬT" or "TẮT", readFps())
+	lagButton.BackgroundColor3 = Bot.FixLag and COLOR.Hunt or COLOR.Rest
+	moreButton.Text = Bot.LagOpen and "▲" or "▼"
+	lagPanel.Visible = Bot.LagOpen
+	lagTitle.Text = Bot.FixLag and "ANTI LAG" or "ANTI LAG (đang tắt)"
+	for _, row in ipairs(lagRows) do
+		local picked, dim = Bot.Lag[row.Key], Bot.FixLag and 0 or 0.5 -- FIX LAG đang tắt thì làm mờ cả danh sách
+		row.Mark.Visible = picked
+		row.Box.BackgroundColor3 = picked and COLOR.Hunt or COLOR.Bar
+		row.Box.BackgroundTransparency, row.Label.TextTransparency = dim, dim
+	end
+
+	-- Từng dòng người chơi
+	local now = os.clock()
+	for i, row in ipairs(rows) do
+		local p = Bot.Order[i]
+		row.Player = p
+		row.Row.Visible = p ~= nil
+		if p then
+			local rec, allowed = Bot.Records[p], isAllowed(p)
+			row.Name.Text = p.DisplayName
+			-- Đang đứng ở Field nào, kèm ghi chú: bỏ qua / không farm / chưa farm đủ giờ
+			local body = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+			local here = body and fieldAt(body.Position)
+			if here then
+				local farmed, note = math.floor(Logic.farmTime(rec)), ""
+				if isSkipped(here.Name) then
+					note = " (bỏ qua)"
+				elseif rec.farmField ~= here.Name or not Logic.isFarming(rec, now, CONFIG.FarmWindow) then
+					note = " (không farm)"
+				elseif farmed < CONFIG.MinFarmTime then
+					note = " (" .. farmed .. "/" .. CONFIG.MinFarmTime .. "s)"
+				elseif CONFIG.FirstFields[here.Name] then
+					note = " (ưu tiên)"
+				end
+				row.Info.Text = here.Name .. note
+				-- Màu chữ theo % hoa cấp 4-5: đỏ = thấp quá, xanh = đã đủ, vàng = ở giữa, xám = chỗ alt bỏ qua
+				local stats = flowerStats(here)
+				local high = stats.High or 0
+				row.Flowers.Text = stats.Text
+				row.Flowers.TextColor3 = isSkipped(here.Name) and COLOR.Dim or high >= Bot.TargetPercent and COLOR.Good
+					or high < CONFIG.LowPercent and COLOR.Low or COLOR.Accent
+			else
+				row.Info.Text = "Ngoài cánh đồng"
+				row.Flowers.Text = ""
+			end
+			row.Toggle.Text = allowed and "BẬT" or "TẮT"
+			row.Toggle.BackgroundColor3 = allowed and COLOR.On or COLOR.Off
+			row.Name.TextTransparency = allowed and 0 or 0.5
+			row.Info.TextTransparency = allowed and 0 or 0.5
+			row.Flowers.TextTransparency = allowed and 0 or 0.5
+			row.Mark.Visible = Bot.Enabled and p == Bot.Target
+		end
+	end
+
+	-- Bảng cao thấp theo số người trong server
+	local bottomY = ROWS_TOP + #Bot.Order * (ROW_HEIGHT + ROW_GAP) + 4
+	bottom.Position = UDim2.fromOffset(10, bottomY)
+	frame.Size = UDim2.fromOffset(PANEL_WIDTH, bottomY + 114)
+
+	-- Thanh kéo + trạng thái + tỷ lệ hoa hiện tại
+	percentLabel.Text = "Đủ " .. Bot.TargetPercent .. "% hoa cấp 4-5 thì đổi người"
+	fill.Size = UDim2.new((Bot.TargetPercent - CONFIG.PercentMin) / (CONFIG.PercentMax - CONFIG.PercentMin), 0, 1, 0)
+	local percent = Bot.Coverage and math.floor(Bot.Coverage * 100) .. "%" or "-"
+	local function count(name) return Bot.Stats[name] or 0 end
+	statusLabel.Text = (Bot.Enabled and Bot.Status or "Đang tắt")
+		.. "\nHoa cấp 4-5: " .. percent .. " / " .. Bot.TargetPercent .. "%"
+		-- Chỗ đang có ít hoa cấp 4-5 nhất, buff xong chỗ này sẽ qua đó
+		.. "\nKế tiếp: " .. (Bot.NextStop and string.format("%s (%d%%)", Bot.NextStop.Name, Bot.NextStop.High or 0) or "-")
+		-- Từ lúc mở bot: số lượt buff xong 1 cánh đồng, số Haze, quà + bóng vàng cho cả server, mây
+		.. string.format("\nĐã giúp %d lượt, %d Haze, %d quà, %d mây", count("Lượt"), count("Pollen Haze"),
+			count("Festive Gift") + count("Surprise Party"), count("Rain Call"))
+end
+Bot.Refresh = refreshGui
+
+-- Bấm nút HỖ TRỢ
+track(mainButton.MouseButton1Click:Connect(function()
+	Bot.Enabled = not Bot.Enabled
+	refreshGui()
+	saveChoices()
+end))
+
+-- Bấm nút SĂN VICIOUS BEE
+track(huntButton.MouseButton1Click:Connect(function()
+	Bot.HuntVicious = not Bot.HuntVicious
+	if not Bot.HuntVicious then Bot.Vicious = nil end
+	refreshGui()
+	saveChoices()
+end))
+
+-- Bấm nút ĐẦY BALO ĐỔI MẬT
+track(convertButton.MouseButton1Click:Connect(function()
+	Bot.Convert = not Bot.Convert
+	refreshGui()
+	saveChoices()
+end))
+
+-- Bấm nút FIX LAG
+track(lagButton.MouseButton1Click:Connect(function()
+	Bot.FixLag = not Bot.FixLag
+	applyLag()
+	refreshGui()
+	saveChoices()
+end))
+
+-- Bấm mũi tên mở / đóng bảng ANTI LAG
+track(moreButton.MouseButton1Click:Connect(function()
+	Bot.LagOpen = not Bot.LagOpen
+	refreshGui()
+	saveChoices()
+end))
+
+-- Bấm 1 dòng trong bảng ANTI LAG: tick hoặc bỏ tick
+for _, row in ipairs(lagRows) do
+	track(row.Row.MouseButton1Click:Connect(function()
+		Bot.Lag[row.Key] = not Bot.Lag[row.Key]
+		applyLag()
+		refreshGui()
+		saveChoices()
+	end))
+end
+
+-- Bấm nút BẬT / TẮT của từng người
+for _, row in ipairs(rows) do
+	track(row.Toggle.MouseButton1Click:Connect(function()
+		local p = row.Player
+		if not p then return end
+		local id = tostring(p.UserId)
+		Bot.Blocked[id] = not Bot.Blocked[id] or nil
+		refreshGui()
+		saveChoices()
+	end))
+end
+
+-- Kéo thanh tiêu đề để dời bảng, kéo thanh vàng để chọn mức %, kéo góc dưới để đổi cỡ (chuột và cảm ứng)
+local dragStart, frameStart, sliding = nil, nil, false
+local resizeStart, scaleStart = nil, 1 -- vị trí chuột và cỡ bảng lúc bắt đầu kéo góc
+
+local function isPress(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+end
+
+-- Đổi vị trí chuột trên thanh kéo thành mức %
+local function setPercentFromX(x)
+	local ratio = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+	Bot.TargetPercent = math.floor(CONFIG.PercentMin + ratio * (CONFIG.PercentMax - CONFIG.PercentMin) + 0.5)
+	refreshGui()
+end
+
+track(title.InputBegan:Connect(function(input)
+	if isPress(input) then dragStart, frameStart = input.Position, frame.Position end
+end))
+-- Nút ẨN / HIỆN: nắm kéo thì dời cả bảng, bấm một cái thì ẩn hoặc hiện
+local hideFrom = nil -- vị trí bảng lúc bắt đầu nhấn nút
+track(hideButton.InputBegan:Connect(function(input)
+	if isPress(input) then dragStart, frameStart, hideFrom = input.Position, frame.Position, frame.Position end
+end))
+track(hideButton.MouseButton1Click:Connect(function()
+	local at = frame.Position
+	local moved = hideFrom and Vector2.new(at.X.Offset - hideFrom.X.Offset, at.Y.Offset - hideFrom.Y.Offset).Magnitude or 0
+	if moved > 5 then return end -- vừa kéo dời bảng, không tính là bấm
+	Bot.Hidden = not Bot.Hidden
+	refreshGui()
+	saveChoices()
+end))
+track(grip.InputBegan:Connect(function(input)
+	if isPress(input) then resizeStart, scaleStart = input.Position, Bot.Scale end
+end))
+track(bar.InputBegan:Connect(function(input)
+	if isPress(input) then
+		sliding = true
+		setPercentFromX(input.Position.X)
+	end
+end))
+-- Thả tay: kết thúc mọi kiểu kéo, có đổi mức % hoặc cỡ bảng thì lưu lại
+local function endDrag()
+	if sliding or resizeStart then saveChoices() end
+	if dragStart then
+		-- Lỡ kéo bảng ra ngoài màn hình thì đưa về lại mép, để luôn còn thấy nút ẨN / HIỆN
+		local screen, at = gui.AbsoluteSize, frame.Position
+		frame.Position = UDim2.fromOffset(
+			math.clamp(at.X.Offset, (HIDE_WIDTH - PANEL_WIDTH) * Bot.Scale, math.max(0, screen.X - PANEL_WIDTH * Bot.Scale)),
+			math.clamp(at.Y.Offset, 0, math.max(0, screen.Y - HIDE_HEIGHT * Bot.Scale)))
+		placeHideButton()
+	end
+	dragStart, resizeStart, sliding = nil, nil, false
+end
+
+track(UserInputService.InputChanged:Connect(function(input)
+	if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+	-- Thả chuột ở ngoài cửa sổ game thì game không báo: thấy chuột đi mà nút không còn nhấn thì coi như đã thả
+	if input.UserInputType == Enum.UserInputType.MouseMovement and (dragStart or resizeStart or sliding)
+		and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+		endDrag()
+		return
+	end
+	if dragStart then
+		local d = input.Position - dragStart
+		frame.Position = UDim2.fromOffset(frameStart.X.Offset + d.X, frameStart.Y.Offset + d.Y)
+		placeHideButton()
+	elseif resizeStart then
+		-- Lấy trung bình phần kéo ngang và kéo dọc, chia cho cỡ gốc của bảng
+		local d = input.Position - resizeStart
+		local change = (d.X / frame.Size.X.Offset + d.Y / frame.Size.Y.Offset) / 2
+		Bot.Scale = math.clamp(math.floor((scaleStart + change) * 100 + 0.5) / 100, CONFIG.ScaleMin, CONFIG.ScaleMax)
+		zoom.Scale = Bot.Scale
+		placeHideButton()
+	elseif sliding then
+		setPercentFromX(input.Position.X)
+	end
+end))
+track(UserInputService.InputEnded:Connect(function(input)
+	if isPress(input) then endDrag() end
+end))
+
+----------------------------------------------------------------------
+-- 11. TẮT HẲN BOT
+----------------------------------------------------------------------
+function Bot.Stop()
+	Bot.Running, Bot.Enabled, Bot.Supporting = false, false, false
+	for _, conn in ipairs(Bot.Connections) do pcall(function() conn:Disconnect() end) end
+	table.clear(Bot.Connections)
+	local root, hum = getCharacter()
+	if root then hum:MoveTo(root.Position) end -- dừng lệnh đi bộ đang dở
+	restoreSpeed()
+	restoreLag() -- trả lại hình ảnh như cũ
+	gui:Destroy()
+	if ENV.FuzzySupportBot == Bot then ENV.FuzzySupportBot = nil end
+end
+
+----------------------------------------------------------------------
+-- 12. CÁC VÒNG LẶP CHÍNH
+----------------------------------------------------------------------
+-- Vòng 1: theo dõi người chơi + cập nhật bảng
+task.spawn(function()
+	while Bot.Running do
+		local ok, err = pcall(function()
+			samplePlayers()
+			noteCapacity()
+			Bot.Vicious = findVicious()
+		end)
+		if not ok then report("Lỗi theo dõi: " .. tostring(err)) end
+		refreshGui()
+		task.wait(CONFIG.SampleTime)
+	end
+end)
+
+-- Vòng 2: vung dụng cụ khi đang hỗ trợ (hàm của game tự giới hạn tốc độ vung)
+task.spawn(function()
+	local ok, collect = pcall(require, ReplicatedStorage.Collectors.LocalCollect)
+	if not ok then
+		warn("[Fuzzy Support] Không mở được LocalCollect: " .. tostring(collect))
+		return
+	end
+	while Bot.Running do
+		if CONFIG.SwingTool and Bot.Supporting and active() then pcall(collect.Run) end
+		task.wait(0.1)
+	end
+end)
+
+-- Vòng 3: bộ não, quyết định hỗ trợ ai và khi nào chuyển
+local nextThink = 0 -- lúc nào xét lại chuyện đổi chỗ
+local visitStart, visitField = 0, nil
+local sprinklerRetryAt = 0 -- đặt vòi hụt thì chờ tới lúc này mới thử lại
+
+local function brainStep()
+	Bot.Supporting = false
+	if not getCharacter() then
+		Bot.Status = "Chờ nhân vật hồi sinh"
+		return 1
+	end
+
+	-- Không có Fuzzy Bee thì không có gì để hỗ trợ
+	local fuzzy = countFuzzy()
+	if fuzzy == 0 then
+		Bot.Status = "Tổ không có Fuzzy Bee"
+		return 3
+	end
+
+	-- Phải có hive thì ong mới bay ra
+	if not hasHive() then
+		if not CONFIG.AutoClaimHive then
+			Bot.Status = "Chưa nhận hive"
+			return 2
+		end
+		Bot.Status = "Đang nhận hive"
+		claimHive()
+		return 1
+	end
+
+	-- Có Vicious Bee thì đi săn trước, xong rồi mới quay lại hỗ trợ
+	local prey = findVicious()
+	if prey then
+		visitField, Bot.Target = nil, nil -- săn xong thì chọn lại chỗ đang cần nhất
+		hunt(prey)
+		Bot.Vicious = findVicious()
+		return 0
+	end
+
+	-- Về tổ đổi mật, xong thì chọn lại chỗ đang cần nhất
+	local function goConvert()
+		visitField, Bot.Target, Bot.NextStop = nil, nil, nil
+		if convertBag() then
+			Bot.Stats["Đổi mật"] = (Bot.Stats["Đổi mật"] or 0) + 1
+		elseif active() and Bot.Convert then
+			bagRetryAt = os.clock() + 60 -- bị vướng dọc đường hoặc bị hạ: đi hỗ trợ tiếp rồi lát thử lại
+		end
+		return 0
+	end
+	-- Đang buff mà đầy balo thì ong ngừng làm việc, ở lại cũng vô ích
+	if visitField and needConvert(CONFIG.BagFull) then return goConvert() end
+
+	-- Người hiện tại ngừng farm hoặc rời server: ở đây còn người khác farm thì giúp tiếp họ, không thì chọn chỗ mới
+	if not playerFarming(Bot.Target) then
+		Bot.Target = visitField and farmerAt(visitField)
+		if not Bot.Target then
+			pickNext()
+			visitField = nil
+		end
+	end
+	local target = Bot.Target
+	if not target then
+		-- Chưa ai cần giúp: tranh thủ đổi mật
+		if needConvert(CONFIG.BagNearFull, "") then return goConvert() end
+		Bot.Coverage = nil
+		-- Phân biệt "không ai farm" với "mình đã tắt hết mọi người"
+		local anyAllowed = false
+		for _, p in ipairs(Bot.Order) do anyAllowed = anyAllowed or isAllowed(p) end
+		Bot.Status = anyAllowed and "Chờ có người farm" or "Chưa bật người nào"
+		-- Chưa ai farm đủ giờ: đang ở trong Field thì cứ lụm token + buff tại chỗ, đừng đứng im
+		local root = getCharacter()
+		local here = anyAllowed and root and fieldAt(root.Position)
+		-- Có ai đủ điều kiện để qua hỗ trợ chưa
+		local function someoneReady()
+			for _, p in ipairs(Bot.Order) do
+				if playerFarming(p) then return true end
+			end
+			return false
+		end
+		-- Đang đứng ở Field phải bỏ qua thì qua Field gần nhất mà chờ
+		if here and isSkipped(here.Name) then
+			local nearest, best
+			for _, f in pairs(Fields) do
+				local dist = flatDist(f.Part.Position, root.Position)
+				if not isSkipped(f.Name) and (Bot.NoPath[f.Name] or 0) < os.clock() and (not best or dist < best) then
+					nearest, best = f, dist
+				end
+			end
+			if nearest then
+				Bot.Status = "Rời " .. here.Name .. ", qua " .. nearest.Name .. " chờ"
+				local result = Nav.travel(nearest.Part.Position + Vector3.new(0, 4, 0), function()
+					return not active() or someoneReady() or Bot.Vicious ~= nil
+				end, nearest)
+				if result == "nopath" or result == "stuck" then Bot.NoPath[nearest.Name] = os.clock() + CONFIG.StuckTime end
+			end
+			return 0.1
+		end
+		if here then
+			Bot.Supporting = true
+			supportField(here, function()
+				local r = getCharacter()
+				return not active() or not r or fieldAt(r.Position) ~= here or isSkipped(here.Name) or someoneReady() or Bot.Vicious ~= nil or needConvert(CONFIG.BagNearFull, "")
+			end, "Chờ người farm đủ " .. CONFIG.MinFarmTime .. "s, buff tạm")
+			Bot.Supporting = false
+			Bot.Coverage = nil
+			return 0
+		end
+		return 0.3
+	end
+
+	local fieldName = Bot.Records[target].farmField
+	local field = Fields[fieldName]
+
+	-- Chưa ở đúng Field thì đi tới, ở đó hết người farm thì huỷ chuyến đi
+	local root = getCharacter()
+	if not root then return 1 end
+	if fieldAt(root.Position) ~= field then
+		-- Tới đó mà balo gần đầy thì đổi mật trước rồi hẵng đi
+		if needConvert(CONFIG.BagNearFull, fieldName) then return goConvert() end
+		Bot.Status, Bot.Coverage = "Đi tới " .. fieldName, nil
+		local fromField, began = fieldAt(root.Position), os.clock()
+		-- Đang trên đường tới Field thường mà có Field ưu tiên đang thấp quá thì quay qua đó luôn (mỗi giây xét 1 lần)
+		local detour, nextLook = nil, 0
+		local function betterStop()
+			if detour or CONFIG.FirstFields[fieldName] or os.clock() < nextLook then return detour ~= nil end
+			nextLook = os.clock() + 1
+			local list = listStops()
+			local i = Logic.nextStop(list, Bot.TargetPercent)
+			local e = i and list[i]
+			if e and e.Name ~= fieldName and e.Bonus > 0 and (e.High or 0) < CONFIG.LowPercent then detour = e end
+			return detour ~= nil
+		end
+		local result = Nav.travel(field.Part.Position + Vector3.new(0, 4, 0), function()
+			local r = getCharacter()
+			return not active() or not r or not farmerAt(fieldName) or betterStop() -- hết người farm ở đó thì thôi
+				or Bot.Vicious ~= nil -- có Vicious Bee thì bỏ chuyến này để đi săn
+				or fieldAt(r.Position) == field -- đã bước vào Field
+		end, field)
+		if detour then Bot.Target = detour.Player end
+		-- Nhớ chuyến này mất bao lâu để lần sau chọn thứ tự đi cho gần. Đi hụt thì coi như rất xa
+		root = getCharacter()
+		if fromField and root and fieldAt(root.Position) == field then
+			Bot.LearnTrip(fromField.Name, fieldName, os.clock() - began)
+		elseif fromField and (result == "nopath" or result == "stuck") then
+			Bot.LearnTrip(fromField.Name, fieldName, os.clock() - began + 30)
+		end
+		-- Ghi lại 20 chuyến gần nhất để kiểm tra khi cần
+		local last = Nav.Last or {}
+		table.insert(Bot.Trips, string.format("%s: %s, %d studs, %s, lần %d", fieldName, result, last.Length or 0, last.Kind or "?", last.Attempt or 0))
+		if #Bot.Trips > 20 then table.remove(Bot.Trips, 1) end
+		if result == "nopath" or result == "stuck" then
+			local pause = result == "nopath" and CONFIG.NoPathTime or CONFIG.StuckTime
+			Bot.NoPath[fieldName] = os.clock() + pause
+			report((result == "nopath" and "Không có đường tới " or "Bị vướng khi tới ") .. fieldName .. ", bỏ qua " .. pause .. " giây")
+		end
+		return 0
+	end
+
+	-- Vừa tới Field mới thì bắt đầu tính giờ ở lại
+	if visitField ~= fieldName then
+		visitField, visitStart = fieldName, os.clock()
+		sprinklerRetryAt = 0
+	end
+
+	-- Mới vào Field: đặt vòi nước trước rồi mới buff
+	if not hasSprinkler(field) and os.clock() >= sprinklerRetryAt then
+		Bot.Status = "Đặt vòi nước"
+		if not placeSprinkler(field) then sprinklerRetryAt = os.clock() + CONFIG.SprinklerRetry end
+		return 0.1
+	end
+
+	-- Mỗi giây xem hoa cấp 4-5 của mọi người 1 lần: chỗ này đủ % chưa, kế tiếp nên qua chỗ nào
+	local goTo = nil -- chỗ nên qua, nil = cứ ở lại
+	local function moveOn()
+		local now = os.clock()
+		if goTo or now < nextThink then return goTo ~= nil end
+		nextThink = now + 1
+		markHelped(fieldName)
+		local list = listStops()
+		local rule = { Target = Bot.TargetPercent, MinStay = CONFIG.MinStay, MaxStay = CONFIG.MaxStay,
+			Low = CONFIG.LowPercent, FirstStay = CONFIG.FirstStay }
+		local i, after = Logic.shouldMove(list, fieldName, now - visitStart, rule), Logic.nextStop(list, Bot.TargetPercent, fieldName)
+		goTo, Bot.NextStop = i and list[i], after and list[after] -- NextStop để ghi lên bảng
+		return goTo ~= nil
+	end
+
+	-- Lụm token + buff liên tục, dừng khi: tắt bot, hết người farm ở đây, mình ra khỏi Field, mất vòi nước,
+	-- có Vicious Bee, hoặc tới lúc qua chỗ khác
+	Bot.Coverage = nil
+	Bot.Supporting = true
+	supportField(field, function()
+		local r = getCharacter()
+		return not active() or not r or not farmerAt(fieldName)
+			or fieldAt(r.Position) ~= field or moveOn() or Bot.Vicious ~= nil or needConvert(CONFIG.BagFull)
+			or (not hasSprinkler(field) and os.clock() >= sprinklerRetryAt)
+	end)
+	Bot.Supporting, Bot.NextStop = false, nil
+
+	if goTo then
+		Bot.Stats["Lượt"] = (Bot.Stats["Lượt"] or 0) + 1
+		Bot.Target, visitField = goTo.Player, nil
+	end
+	return 0
+end
+
+task.spawn(function()
+	while Bot.Running do
+		if Bot.Enabled then
+			local ok, waitTime = pcall(brainStep)
+			if not ok then
+				report("Lỗi: " .. tostring(waitTime))
+				Bot.BrakeAt, Bot.JumpLeg = nil, false
+				waitTime = 1
+			end
+			task.wait(waitTime)
+		else
+			Bot.Supporting = false
+			task.wait(0.3)
+		end
+	end
+end)
+
+-- Làm theo nút FIX LAG và các ô tick đã lưu
+applyLag()
+
+return Bot
